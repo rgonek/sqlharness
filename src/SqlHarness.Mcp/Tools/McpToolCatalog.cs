@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 
 using Microsoft.Extensions.AI;
 
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -54,6 +55,7 @@ public sealed class McpToolHandlers(
     bool operationAnnotationsEnabled = false,
     int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds)
 {
+    internal McpMutationContinuations Continuations { get; init; } = new();
     private readonly McpScope scope = mcpScope;
     private readonly IMcpClock _clock = clock ?? SystemMcpClock.Instance;
     private readonly CancellationToken _hostShutdown = hostShutdown;
@@ -168,10 +170,17 @@ public sealed class McpToolHandlers(
         int? maxOperationSeconds = null,
         [Description("Offline validation only; no execution or approval request.")]
         bool dryRun = false,
-        CancellationToken ct = default) =>
-        RunDbAsync("sqlharness_mutation", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, _) =>
+        CancellationToken ct = default)
+    {
+        var startedAt = DateTimeOffset.UtcNow;
+        return RunDbAsync("sqlharness_mutation", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
+            var deadline = startedAt + callBudget;
             ThrowIfUnknown(ctx, ["sql", "file", "parameters", "timeout", "maxRows", "expectDatabase", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun"]);
+            if (ctx?.Params?.RequestState is not null)
+                return await ContinueMutationAsync(ctx, token);
+            if (ctx?.Params?.InputResponses is { Count: > 0 })
+                return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid mutation continuation.");
             var operation = await McpOperationMapper.MapMutationAsync(
                 scope, sql, file, parameters, timeout, maxRows, expectDatabase, _mutationSessionKey, token, dryRun, _defaultExecutionTimeoutSeconds);
             var outcome = await module.ExecuteAsync(operation, token);
@@ -184,7 +193,13 @@ public sealed class McpToolHandlers(
             MutationBrokerResult brokerResult;
             try
             {
-                brokerResult = await _mutationBroker.SubmitAsync(prepared.Request with { OperationRef = outcome.Journaled ? outcome.OperationRef : null }, progress: null, token);
+                var request = prepared.Request with { OperationRef = outcome.Journaled ? outcome.OperationRef : null };
+                if (ctx?.Server.ClientCapabilities?.Elicitation?.Form is not null)
+                    brokerResult = _mutationBroker is IMcpMutationBrokerClient mcpBroker
+                        ? await SubmitMcpMutationAsync(ctx, mcpBroker, request, outcome, deadline, token)
+                        : new MutationBrokerResult(MutationStatus.Unavailable, "MCP approval is unavailable.", null);
+                else
+                    brokerResult = await _mutationBroker.SubmitAsync(request, progress: null, token);
             }
             finally
             {
@@ -192,17 +207,111 @@ public sealed class McpToolHandlers(
                 await progressTask.ConfigureAwait(false);
             }
 
-            var status = IsMutationStatus(brokerResult.Status) ? brokerResult.Status : MutationStatus.Failed;
-            brokerResult = brokerResult with { Status = status };
-            var error = status == MutationStatus.Success
-                ? null
-                : new SqlHarnessError(status, "mutation", brokerResult.Message ?? status);
-            return new SqlHarnessOutcome(MutationExitCode(status), brokerResult, brokerResult.Message, Error: error)
-            {
-                OperationRef = outcome.OperationRef,
-                ParentOperationRef = outcome.ParentOperationRef,
-            };
+            return MutationOutcome(brokerResult, outcome);
         }, ct);
+    }
+
+    private async Task<MutationBrokerResult> SubmitMcpMutationAsync(RequestContext<CallToolRequestParams> ctx,
+        IMcpMutationBrokerClient broker, MutationRequest request, SqlHarnessOutcome outcome, DateTimeOffset deadline, CancellationToken token)
+    {
+        var begin = await broker.BeginAsync(request, token);
+        if (begin.Result is not null) return begin.Result;
+        var review = begin.Review ?? throw new InvalidOperationException("Missing mutation review.");
+        ElicitRequestParams prompt;
+        try
+        {
+            prompt = new ElicitRequestParams
+            {
+                Message = $"Approve mutation?\nProfile: {review.Request.Profile}\nDatabase: {review.Request.Database}\nRisk tier: {review.Request.Tier}\nSQL: {review.Request.Sql}\nParameters: {System.Text.Json.JsonSerializer.Serialize(review.Request.Parameters)}",
+                RequestedSchema = new ElicitRequestParams.RequestSchema
+                {
+                    Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
+                    {
+                        ["decision"] = new ElicitRequestParams.UntitledSingleSelectEnumSchema { Enum = ["approve", "deny"] },
+                    },
+                    Required = ["decision"],
+                },
+            };
+            if (ctx.Server.IsMrtrSupported)
+            {
+                var state = Continuations.Add(ctx, broker, review, outcome, deadline, _hostShutdown, token);
+                throw new InputRequiredException(new Dictionary<string, InputRequest> { ["approval"] = InputRequest.ForElicitation(prompt) }, state);
+            }
+        }
+        catch (InputRequiredException) { throw; }
+        catch
+        {
+            await CancelReservationAsync(broker, review.Handle);
+            throw;
+        }
+        ElicitResult answer;
+        try { answer = await ctx.Server.ElicitAsync(prompt, token); }
+        catch
+        {
+            await CancelReservationAsync(broker, review.Handle);
+            throw;
+        }
+        return await DecideMutationAsync(broker, review.Handle, answer, token);
+    }
+
+    private async Task<SqlHarnessOutcome> ContinueMutationAsync(RequestContext<CallToolRequestParams> ctx, CancellationToken token)
+    {
+        var pending = Continuations.Take(ctx);
+        if (pending is null)
+            return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid or expired mutation continuation.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, _hostShutdown);
+        var remaining = pending.Deadline - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            await CancelReservationAsync(pending.Broker, pending.Review.Handle);
+            return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Mutation approval expired.");
+        }
+        deadline.CancelAfter(remaining);
+        ElicitResult? answer = null;
+        try
+        {
+            if (ctx.Params?.InputResponses?.TryGetValue("approval", out var response) == true)
+                answer = response.Deserialize(InputResponse.ElicitResultJsonTypeInfo);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            await CancelReservationAsync(pending.Broker, pending.Review.Handle);
+            return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid mutation approval response.");
+        }
+        var result = await DecideMutationAsync(pending.Broker, pending.Review.Handle, answer, deadline.Token);
+        return MutationOutcome(result, pending.Outcome);
+    }
+
+    private static async Task CancelReservationAsync(IMcpMutationBrokerClient broker, string handle)
+    {
+        try { await broker.CancelAsync(handle, CancellationToken.None); }
+        catch (Exception) { }
+    }
+
+    private static async Task<MutationBrokerResult> DecideMutationAsync(IMcpMutationBrokerClient broker, string handle, ElicitResult? answer, CancellationToken token)
+    {
+        if (answer?.Action != "accept" || answer.Content is null || !answer.Content.TryGetValue("decision", out var value) ||
+            value.ValueKind != System.Text.Json.JsonValueKind.String || value.GetString() is not ("approve" or "deny"))
+        {
+            return await broker.CancelAsync(handle, CancellationToken.None);
+        }
+        if (token.IsCancellationRequested)
+            return await broker.CancelAsync(handle, CancellationToken.None);
+        try { return await broker.DecideAsync(handle, value.GetString() == "approve", token); }
+        catch (Exception) { return new MutationBrokerResult("outcome_unknown", "The decision outcome is unknown.", null); }
+    }
+
+    private static SqlHarnessOutcome MutationOutcome(MutationBrokerResult brokerResult, SqlHarnessOutcome outcome)
+    {
+        var status = IsMutationStatus(brokerResult.Status) ? brokerResult.Status : MutationStatus.Failed;
+        brokerResult = brokerResult with { Status = status };
+        var error = status == MutationStatus.Success ? null : new SqlHarnessError(status, "mutation", brokerResult.Message ?? status);
+        return new SqlHarnessOutcome(MutationExitCode(status), brokerResult, brokerResult.Message, Error: error)
+        {
+            OperationRef = outcome.OperationRef,
+            ParentOperationRef = outcome.ParentOperationRef,
+        };
+    }
 
     public Task<CallToolResult> MeasureAsync(
         RequestContext<CallToolRequestParams> ctx,
@@ -653,14 +762,17 @@ public sealed class McpToolHandlers(
             // Core may translate provider cancellation into a failure outcome
             // after disposing its session. Keep the MCP contract stable by
             // checking the linked request budget before adapting that outcome.
-            linked.Token.ThrowIfCancellationRequested();
-            await progress.ReportAsync(context, command, McpProgressReporter.Finished, linked.Token);
+            if (outcome.Report is not MutationBrokerResult)
+                linked.Token.ThrowIfCancellationRequested();
+            if (outcome.Report is not MutationBrokerResult && !linked.IsCancellationRequested)
+                await progress.ReportAsync(context, command, McpProgressReporter.Finished, linked.Token);
             return await McpResultAdapter.AdaptAndCompleteAsync(outcome, command, budget, querySelection?.Invoke());
         }
         catch (OperationCanceledException)
         {
             return McpCallOutcome.CancelledResult(command, budget);
         }
+        catch (InputRequiredException) { throw; }
         catch (Exception)
         {
             return Fail(SqlHarnessExitCode.SqlExecution, null, command, budget);
@@ -715,7 +827,7 @@ public sealed class McpToolHandlers(
     private static bool IsMutationStatus(string status) => status is
         MutationStatus.Success or MutationStatus.Disabled or MutationStatus.Unavailable or MutationStatus.Timeout or
         MutationStatus.Denied or MutationStatus.Busy or MutationStatus.NotAMutation or MutationStatus.DatabaseMismatch or
-        MutationStatus.PrincipalProtected or MutationStatus.Failed or MutationStatus.OutcomeUnknown;
+        MutationStatus.PrincipalProtected or MutationStatus.Failed or MutationStatus.OutcomeUnknown or "cancelled";
 }
 
 internal sealed class UnavailableMutationBrokerClient : IMutationBrokerClient

@@ -1,4 +1,7 @@
 using System.IO.Pipelines;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -7,6 +10,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
 using SqlHarness.Core;
+using SqlHarness.Core.Mutations;
 using SqlHarness.Mcp;
 
 namespace SqlHarness.Mcp.Tests;
@@ -42,6 +46,210 @@ public sealed class McpStdioSeamTests : IDisposable
         }
         catch (UnauthorizedAccessException)
         {
+        }
+    }
+
+    [Theory]
+    [InlineData("2025-06-18")]
+    [InlineData("2025-11-25")]
+    [InlineData("2026-07-28")]
+    public async Task Host_stdio_routes_form_approval_to_synthetic_broker_once(string version)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var clientToServer = new Pipe();
+        var serverToClient = new Pipe();
+        var broker = new SyntheticFormBroker();
+        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" },
+            clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), new StringWriter(),
+            McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        await using (var client = await McpClient.CreateAsync(
+            new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream(), NullLoggerFactory.Instance),
+            new McpClientOptions
+            {
+                ClientInfo = new Implementation { Name = "synthetic-stdio", Version = "1" },
+                ProtocolVersion = version,
+                Handlers = new McpClientHandlers
+                {
+                    ElicitationHandler = (_, _) => ValueTask.FromResult(new ElicitResult
+                    {
+                        Action = "accept",
+                        Content = new Dictionary<string, JsonElement> { ["decision"] = JsonSerializer.SerializeToElement("approve") },
+                    }),
+                },
+            }, NullLoggerFactory.Instance, cts.Token))
+        {
+            var result = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["sql"] = "INSERT INTO dbo.T VALUES (1)" }, cancellationToken: cts.Token);
+            using var envelope = JsonDocument.Parse(Assert.Single(result.Content.OfType<TextContentBlock>()).Text);
+            Assert.Equal("success", envelope.RootElement.GetProperty("status").GetString());
+            Assert.Equal(1, broker.BeginCount);
+            Assert.Equal(1, broker.ExecutionCount);
+            Assert.Equal(0, broker.SubmitCount);
+        }
+        await clientToServer.Writer.CompleteAsync();
+        Assert.Equal(0, await host.WaitAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task Deadline_remains_bound_across_the_prompt_and_prevents_late_approval()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var input = new Pipe();
+        var output = new Pipe();
+        var broker = new SyntheticFormBroker();
+        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        await using (var client = await McpClient.CreateAsync(
+            new StreamClientTransport(input.Writer.AsStream(), output.Reader.AsStream(), NullLoggerFactory.Instance),
+            new McpClientOptions
+            {
+                ClientInfo = new Implementation { Name = "deadline-test", Version = "1" },
+                ProtocolVersion = "2026-07-28",
+                Handlers = new McpClientHandlers
+                {
+                    ElicitationHandler = async (_, _) =>
+                    {
+                        await broker.Cancelled.Task.WaitAsync(cts.Token);
+                        return new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["decision"] = JsonSerializer.SerializeToElement("approve") } };
+                    },
+                },
+            }, NullLoggerFactory.Instance, cts.Token))
+        {
+            var response = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["sql"] = "INSERT INTO dbo.T VALUES (1)", ["maxOperationSeconds"] = 1 }, cancellationToken: cts.Token);
+            Assert.True(response.IsError == true);
+            Assert.Equal(1, broker.BeginCount);
+            Assert.Equal(0, broker.ExecutionCount);
+            Assert.Equal(0, broker.SubmitCount);
+        }
+        await input.Writer.CompleteAsync();
+        Assert.Equal(0, await host.WaitAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task File_change_during_prompt_cannot_change_the_admitted_mutation()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var file = Path.Combine(_home, "change.sql");
+        await File.WriteAllTextAsync(file, "INSERT INTO dbo.T VALUES (1)", cts.Token);
+        var input = new Pipe();
+        var output = new Pipe();
+        var broker = new SyntheticFormBroker();
+        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3", InputRoots = [_home] }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        await using (var client = await McpClient.CreateAsync(
+            new StreamClientTransport(input.Writer.AsStream(), output.Reader.AsStream(), NullLoggerFactory.Instance),
+            new McpClientOptions
+            {
+                ClientInfo = new Implementation { Name = "file-test", Version = "1" },
+                ProtocolVersion = "2026-07-28",
+                Handlers = new McpClientHandlers
+                {
+                    ElicitationHandler = async (_, token) =>
+                    {
+                        await File.WriteAllTextAsync(file, "INSERT INTO dbo.T VALUES (2)", token);
+                        return new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["decision"] = JsonSerializer.SerializeToElement("approve") } };
+                    },
+                },
+            }, NullLoggerFactory.Instance, cts.Token))
+        {
+            var response = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["file"] = file }, cancellationToken: cts.Token);
+            Assert.False(response.IsError == true);
+            Assert.Equal("INSERT INTO dbo.T VALUES (1)", broker.Request?.Sql);
+            Assert.Equal(1, broker.ExecutionCount);
+        }
+        await input.Writer.CompleteAsync();
+        Assert.Equal(0, await host.WaitAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task Raw_mrtr_binds_arguments_and_consumes_concurrent_replay_once()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var input = new Pipe();
+        var output = new Pipe();
+        var broker = new SyntheticFormBroker();
+        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        using var writer = new StreamWriter(input.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        using var reader = new StreamReader(output.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
+        static async Task Send(StreamWriter destination, int id, string sql, string? state = null)
+        {
+            var args = new JsonObject { ["sql"] = sql };
+            var parameters = new JsonObject
+            {
+                ["name"] = "sqlharness_mutation",
+                ["arguments"] = args,
+                ["_meta"] = new JsonObject
+                {
+                    ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                    ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "raw-test", ["version"] = "1" },
+                    ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } },
+                },
+            };
+            if (state is not null)
+            {
+                parameters["requestState"] = state;
+                parameters["inputResponses"] = new JsonObject { ["approval"] = new JsonObject { ["action"] = "accept", ["content"] = new JsonObject { ["decision"] = "approve" } } };
+            }
+            await destination.WriteLineAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = "tools/call", ["params"] = parameters }.ToJsonString());
+        }
+        const string sql = "INSERT INTO dbo.T VALUES (1)";
+        await Send(writer, 1, sql);
+        using var first = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        var result = first.RootElement.GetProperty("result");
+        Assert.Equal("input_required", result.GetProperty("resultType").GetString());
+        var state = result.GetProperty("requestState").GetString()!;
+        await Send(writer, 2, "INSERT INTO dbo.T VALUES (2)", state);
+        using var changed = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        Assert.Equal(0, broker.ExecutionCount);
+        var otherInput = new Pipe();
+        var otherOutput = new Pipe();
+        var otherBroker = new SyntheticFormBroker();
+        var otherHost = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, otherInput.Reader.AsStream(), otherOutput.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: otherBroker);
+        using var otherWriter = new StreamWriter(otherInput.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        using var otherReader = new StreamReader(otherOutput.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
+        await Send(otherWriter, 9, sql, state);
+        using var foreign = JsonDocument.Parse((await otherReader.ReadLineAsync(cts.Token))!);
+        Assert.Equal(0, otherBroker.BeginCount);
+        Assert.Equal(0, otherBroker.ExecutionCount);
+        await otherInput.Writer.CompleteAsync();
+        Assert.Equal(0, await otherHost.WaitAsync(cts.Token));
+        await Send(writer, 3, sql, state);
+        await Send(writer, 4, sql, state);
+        using var answer1 = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        using var answer2 = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        Assert.Equal(1, broker.BeginCount);
+        Assert.Equal(1, broker.ExecutionCount);
+        await Send(writer, 5, sql);
+        using var pending = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        Assert.Equal("input_required", pending.RootElement.GetProperty("result").GetProperty("resultType").GetString());
+        await input.Writer.CompleteAsync();
+        Assert.Equal(0, await host.WaitAsync(cts.Token));
+        await broker.Cancelled.Task.WaitAsync(cts.Token);
+        Assert.Equal(1, broker.ExecutionCount);
+    }
+
+    private sealed class SyntheticFormBroker : IMutationBrokerClient, IMcpMutationBrokerClient
+    {
+        public int BeginCount, ExecutionCount, SubmitCount;
+        public MutationRequest? Request { get; private set; }
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<MutationBrokerResult> SubmitAsync(MutationRequest request, IProgress<string>? progress, CancellationToken ct)
+        {
+            SubmitCount++;
+            return Task.FromResult(new MutationBrokerResult(MutationStatus.Unavailable, null, null));
+        }
+        public Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct)
+        {
+            BeginCount++;
+            Request = request;
+            return Task.FromResult(new McpMutationBeginResult(new McpMutationReview("fake", request, "synthetic", false, DateTimeOffset.UtcNow.AddMinutes(1)), null));
+        }
+        public Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct)
+        {
+            if (approve) ExecutionCount++;
+            return Task.FromResult(new MutationBrokerResult(approve ? MutationStatus.Success : MutationStatus.Denied, null, null));
+        }
+        public Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct)
+        {
+            Cancelled.TrySetResult();
+            return Task.FromResult(new MutationBrokerResult("cancelled", null, null));
         }
     }
 
