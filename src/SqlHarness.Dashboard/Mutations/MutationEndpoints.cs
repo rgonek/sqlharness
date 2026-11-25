@@ -37,7 +37,10 @@ internal static class MutationEndpoints
 {
     internal static void Map(IEndpointRouteBuilder routes, MutationEndpointServices services, JournalReader reader)
     {
-        routes.MapMethods("/mutations", [HttpMethods.Post], (Delegate)((HttpContext context) => SubmitAsync(context, services)));
+        routes.MapMethods("/mutations", [HttpMethods.Post], (Delegate)((HttpContext context) => SubmitAsync(context, services, false)));
+        routes.MapMethods("/mutations/mcp", [HttpMethods.Post], (Delegate)((HttpContext context) => SubmitAsync(context, services, true)));
+        routes.MapMethods("/mutations/mcp/{id}/decide", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideMcpAsync(context, id, false, services)));
+        routes.MapMethods("/mutations/mcp/{id}/cancel", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideMcpAsync(context, id, true, services)));
         routes.MapMethods("/mutations/events", [HttpMethods.Get], (Delegate)((HttpContext context) => EventsAsync(context, services, reader)));
         routes.MapMethods("/mutations/{id}/approve", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideAsync(context, id, true, services)));
         routes.MapMethods("/mutations/{id}/deny", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideAsync(context, id, false, services)));
@@ -45,7 +48,7 @@ internal static class MutationEndpoints
             Results.Json(reader.MutationRequests(cursor, limit ?? JournalReader.MutationHistoryPageLimit), services.Json)));
     }
 
-    private static async Task<IResult> SubmitAsync(HttpContext context, MutationEndpointServices services)
+    private static async Task<IResult> SubmitAsync(HttpContext context, MutationEndpointServices services, bool mcp)
     {
         MutationRequest? request;
         string? preparationToken;
@@ -137,6 +140,25 @@ internal static class MutationEndpoints
             report.Tier, mode.ToString().ToLowerInvariant(), request.Digest,
             request.Sql, JsonSerializer.Serialize(request.Parameters, services.Json), services.Time.GetUtcNow(), profile.Environment));
 
+        if (mcp)
+        {
+            if (decision.Kind == MutationDecisionKind.AskOperator)
+                services.Journal.UpdateMutation(id, "pending", null, "mcp", services.Time.GetUtcNow());
+            var begin = services.Broker.BeginMcp(request, decision.Kind,
+                TimeSpan.FromSeconds(config.Mutations.ApprovalTimeoutSeconds), view, services.Stopping,
+                () => services.Journal.LinkMutation(id, operationRef, request.Digest, preparationToken));
+            if (begin.Pending is { } pending)
+            {
+                var registration = context.RequestAborted.Register(() => _ = services.Broker.CancelMcpAsync(pending.RequestId));
+                context.Response.OnCompleted(() => { registration.Dispose(); return Task.CompletedTask; });
+                return Results.Json(new McpMutationBeginResult(new McpMutationReview(pending.RequestId, pending.Request,
+                    pending.Environment, pending.WriterSameAsReader, pending.ExpiresAt), null), services.Json);
+            }
+            var terminal = await begin.Result!.ConfigureAwait(false);
+            PersistTerminal(services, id, terminal.Status);
+            return Results.Json(new McpMutationBeginResult(null, terminal), services.Json);
+        }
+
         MutationBrokerResult brokerResult;
         try
         {
@@ -151,6 +173,29 @@ internal static class MutationEndpoints
         }
         PersistTerminal(services, id, brokerResult.Status);
         return Results.Json(brokerResult, services.Json);
+    }
+
+    private static async Task<IResult> DecideMcpAsync(HttpContext context, string id, bool cancel, MutationEndpointServices services)
+    {
+        if (id.Length != 32 || id.Any(character => !Uri.IsHexDigit(character)) || id != id.ToLowerInvariant())
+            return Error(StatusCodes.Status400BadRequest, "invalid_request_id");
+        bool approve = false;
+        try
+        {
+            using var body = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+            if (body.RootElement.ValueKind != JsonValueKind.Object) return Error(StatusCodes.Status400BadRequest, "invalid_decision");
+            var properties = body.RootElement.EnumerateObject().ToArray();
+            if (cancel ? properties.Length != 0 : properties.Length != 1 || properties[0].Name != "approve" ||
+                properties[0].Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return Error(StatusCodes.Status400BadRequest, "invalid_decision");
+            if (!cancel) approve = properties[0].Value.GetBoolean();
+        }
+        catch (JsonException) { return Error(StatusCodes.Status400BadRequest, "invalid_decision"); }
+        var result = cancel ? await services.Broker.CancelMcpAsync(id).ConfigureAwait(false)
+            : await services.Broker.DecideMcpAsync(id, approve).ConfigureAwait(false);
+        if (result is null) return Results.Conflict(new { error = "request_not_pending" });
+        if (result.Status != "cancelled") PersistTerminal(services, id, result.Status);
+        return Results.Json(result, services.Json);
     }
 
     private static async Task<IResult> DecideAsync(HttpContext context, string id, bool approve, MutationEndpointServices services)
@@ -241,7 +286,8 @@ internal static class MutationEndpoints
                 MutationState.Cancelled => null,
                 _ => null,
             };
-            var verification = removed.State is MutationState.Approved or MutationState.Denied ? "click" : null;
+            var verification = removed.Channel == MutationChannel.Mcp ? "mcp" :
+                removed.State is MutationState.Approved or MutationState.Denied ? "click" : null;
             services.Journal.UpdateMutation(removed.RequestId, StateName(removed.State), status, verification, services.Time.GetUtcNow());
         }
     }
