@@ -60,6 +60,57 @@ public sealed class McpMutationToolTests
     }
 
     [Fact]
+    public async Task Form_capable_client_uses_mcp_broker_and_dismissal_cancels_reservation()
+    {
+        var broker = new FormBroker();
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker, form: true);
+        var result = await host.CallMutationAsync(Args());
+        Assert.True(broker.Cancels == 1, string.Join(";", result.Content.OfType<TextContentBlock>().Select(x => x.Text)));
+        Assert.Equal(1, broker.Begins);
+        Assert.Equal(1, broker.Cancels);
+        Assert.Equal(0, broker.Submits);
+    }
+
+    [Theory]
+    [InlineData("2025-06-18", "approve", "success")]
+    [InlineData("2025-11-25", "deny", "denied_by_operator")]
+    [InlineData("2026-07-28", "approve", "success")]
+    public async Task Form_decision_is_sent_once_and_returns_terminal_envelope(string version, string decision, string status)
+    {
+        var broker = new FormBroker();
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker, form: true, decision: decision, version: version);
+        var result = await host.CallMutationAsync(Args());
+        Assert.Equal(status, Envelope(result).RootElement.GetProperty("status").GetString());
+        Assert.Equal(1, broker.Begins);
+        Assert.Equal(1, broker.Decisions);
+        Assert.Equal(0, broker.Submits);
+    }
+
+    [Fact]
+    public async Task Invalid_broker_review_cancels_reserved_mutation()
+    {
+        var broker = new FormBroker { InvalidReview = true };
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker, form: true);
+        var result = await host.CallMutationAsync(Args());
+        Assert.True(result.IsError == true);
+        Assert.Equal(1, broker.Begins);
+        Assert.Equal(1, broker.Cancels);
+        Assert.Equal(0, broker.Submits);
+    }
+
+    [Fact]
+    public async Task Interrupted_decision_reports_unknown_outcome_without_resubmission()
+    {
+        var broker = new FormBroker { InterruptDecision = true };
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker, form: true, decision: "approve", version: "2026-07-28");
+        var result = await host.CallMutationAsync(Args());
+        Assert.Equal("outcome_unknown", Envelope(result).RootElement.GetProperty("status").GetString());
+        Assert.Equal(1, broker.Begins);
+        Assert.Equal(1, broker.Decisions);
+        Assert.Equal(0, broker.Submits);
+    }
+
+    [Fact]
     public async Task Approval_timeout_is_error_and_keeps_the_mutation_status()
     {
         var broker = new FakeBroker(_ => Task.FromResult(new MutationBrokerResult(MutationStatus.Timeout, "Approval expired.", null)));
@@ -239,6 +290,34 @@ public sealed class McpMutationToolTests
         }
     }
 
+    private sealed class FormBroker : IMutationBrokerClient, IMcpMutationBrokerClient
+    {
+        public int Begins, Cancels, Submits, Decisions;
+        public bool InterruptDecision { get; init; }
+        public bool InvalidReview { get; init; }
+        public Task<MutationBrokerResult> SubmitAsync(MutationRequest request, IProgress<string>? progress, CancellationToken ct)
+        {
+            Submits++;
+            return Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, QueryResult()));
+        }
+        public Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct)
+        {
+            Begins++;
+            return Task.FromResult(new McpMutationBeginResult(new McpMutationReview("opaque", InvalidReview ? null! : request, "test", false, DateTimeOffset.UtcNow.AddMinutes(1)), null));
+        }
+        public Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct)
+        {
+            Decisions++;
+            if (InterruptDecision) throw new OperationCanceledException();
+            return Task.FromResult(new MutationBrokerResult(approve ? MutationStatus.Success : MutationStatus.Denied, null, approve ? QueryResult() : null));
+        }
+        public Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct)
+        {
+            Cancels++;
+            return Task.FromResult(new MutationBrokerResult("cancelled", null, null));
+        }
+    }
+
     private sealed class HostedServer : IAsyncDisposable
     {
         private readonly CancellationTokenSource _cts;
@@ -258,15 +337,15 @@ public sealed class McpMutationToolTests
             _cts = cts;
         }
 
-        public static Task<HostedServer> CreateAsync(McpScope scope, IMutationBrokerClient broker) =>
+        public static Task<HostedServer> CreateAsync(McpScope scope, IMutationBrokerClient broker, bool form = false, string? decision = null, string? version = null) =>
             CreateAsync(options => McpToolCatalog.Wire(options, scope, scope.CreateModule(),
-                mutationBroker: broker, mutationSessionKey: "mcp:stable-test"));
+                mutationBroker: broker, mutationSessionKey: "mcp:stable-test"), form, decision, version);
 
         public static Task<HostedServer> CreateAsync(McpProcessContext process, IMutationBrokerClient broker) =>
             CreateAsync(options => McpToolCatalog.Wire(options, process,
                 mutationBroker: broker, mutationSessionKey: "mcp:stable-test"));
 
-        private static async Task<HostedServer> CreateAsync(Action<ModelContextProtocol.Server.McpServerOptions> wire)
+        private static async Task<HostedServer> CreateAsync(Action<ModelContextProtocol.Server.McpServerOptions> wire, bool form = false, string? decision = null, string? version = null)
         {
             var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var clientToServer = new Pipe();
@@ -274,7 +353,7 @@ public sealed class McpMutationToolTests
             var options = new ModelContextProtocol.Server.McpServerOptions
             {
                 ServerInfo = new Implementation { Name = "mutation-test-server", Version = "1" },
-                ProtocolVersion = McpHost.FallbackProtocolVersion,
+                ProtocolVersion = null,
             };
             wire(options);
             var server = McpServer.Create(
@@ -288,7 +367,8 @@ public sealed class McpMutationToolTests
                 new McpClientOptions
                 {
                     ClientInfo = new Implementation { Name = "mutation-tests", Version = "1" },
-                    ProtocolVersion = McpHost.FallbackProtocolVersion,
+                    Handlers = form ? new McpClientHandlers { ElicitationHandler = (_, _) => ValueTask.FromResult(decision is null ? new ElicitResult { Action = "cancel" } : new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["decision"] = JsonSerializer.SerializeToElement(decision) } }) } : new McpClientHandlers(),
+                    ProtocolVersion = version ?? McpHost.FallbackProtocolVersion,
                 },
                 NullLoggerFactory.Instance,
                 cts.Token);
