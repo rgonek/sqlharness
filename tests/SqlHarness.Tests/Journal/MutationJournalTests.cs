@@ -17,6 +17,22 @@ public sealed class MutationJournalTests
         "UPDATE accounts SET secret = 'marker'", "{\"secret\":\"marker\"}", createdAt ?? JournalTestData.T0);
 
     [Fact]
+    public void Late_dashboard_approval_preserves_click_without_changing_terminal_state_or_times()
+    {
+        using var temp = new JournalTempDirectory();
+        var journal = Open(temp);
+        journal.RecordMutation(Record("dashboard-late"));
+        journal.UpdateMutation("dashboard-late", "succeeded", "success", null, JournalTestData.T0.AddSeconds(1));
+        var before = JournalDb.Rows(temp.DatabasePath, "SELECT state, decided_at, finished_at FROM mutation_requests").Single();
+        journal.UpdateMutation("dashboard-late", "approved", null, "click", JournalTestData.T0.AddSeconds(2));
+        var after = JournalDb.Rows(temp.DatabasePath, "SELECT state, verification, decided_at, finished_at FROM mutation_requests").Single();
+        Assert.Equal("click", after["verification"]);
+        Assert.Equal(before["state"], after["state"]);
+        Assert.Equal(before["decided_at"], after["decided_at"]);
+        Assert.Equal(before["finished_at"], after["finished_at"]);
+    }
+
+    [Fact]
     public async Task Late_queued_approval_event_cannot_replace_a_completed_mcp_result()
     {
         using var temp = new JournalTempDirectory();
