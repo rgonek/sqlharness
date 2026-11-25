@@ -1,6 +1,8 @@
 using Microsoft.Data.Sqlite;
 
 using SqlHarness.Core;
+using SqlHarness.Core.Mutations;
+using SqlHarness.Dashboard.Mutations;
 
 namespace SqlHarness.Tests.Journal;
 
@@ -13,6 +15,63 @@ public sealed class MutationJournalTests
     private static MutationJournalRecord Record(string requestId, DateTimeOffset? createdAt = null) => new(
         requestId, "mcp:caller", "local", "postgres", "db.example", "app", "dml", "operator", "digest-" + requestId,
         "UPDATE accounts SET secret = 'marker'", "{\"secret\":\"marker\"}", createdAt ?? JournalTestData.T0);
+
+    [Fact]
+    public async Task Late_queued_approval_event_cannot_replace_a_completed_mcp_result()
+    {
+        using var temp = new JournalTempDirectory();
+        var journal = Open(temp);
+        journal.RecordMutation(Record("mcp"));
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var broker = new MutationBroker(TimeProvider.System, (MutationRequest _, CancellationToken _) =>
+        {
+            journal.UpdateMutation("mcp", "succeeded", "success", null, JournalTestData.T0.AddSeconds(1));
+            return Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, null));
+        });
+        broker.Changed += change =>
+        {
+            if (change is MutationAdded) { started.Set(); release.Wait(); }
+            if (change is MutationRemoved { RequestId: "mcp", State: MutationState.Approved })
+                journal.UpdateMutation("mcp", "approved", null, "mcp", JournalTestData.T0.AddSeconds(2));
+        };
+        var dashboard = RequestForRace("dashboard");
+        var blocker = Task.Run(() =>
+        {
+            _ = broker.SubmitAsync(dashboard, MutationDecisionKind.AskOperator,
+            TimeSpan.FromMinutes(1), new PendingMutationView("dashboard", dashboard, "test", true, default), default);
+        });
+        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            var request = RequestForRace("mcp");
+            broker.BeginMcp(request, MutationDecisionKind.AskOperator, TimeSpan.FromMinutes(1),
+                new PendingMutationView("mcp", request, "test", true, default), default);
+            Assert.Equal(MutationStatus.Success, (await broker.DecideMcpAsync("mcp", true))!.Status);
+        }
+        finally { release.Set(); }
+        await blocker;
+        var row = JournalDb.Rows(temp.DatabasePath, "SELECT state, finished_at FROM mutation_requests").Single();
+        Assert.Equal("succeeded", row["state"]);
+        Assert.Equal(JournalTestData.T0.AddSeconds(1).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"), row["finished_at"]);
+    }
+
+    private static MutationRequest RequestForRace(string session) => new("local", new Dictionary<string, string>(),
+        "postgres", "db.example", "app", "UPDATE x SET y = 1", [], 30, 10, "dml", [], session);
+
+    [Fact]
+    public void Late_approval_and_duplicate_terminal_updates_cannot_regress_history()
+    {
+        using var temp = new JournalTempDirectory();
+        var journal = Open(temp);
+        journal.RecordMutation(Record("race"));
+        journal.UpdateMutation("race", "succeeded", "success", null, JournalTestData.T0.AddSeconds(1));
+        journal.UpdateMutation("race", "approved", null, "mcp", JournalTestData.T0.AddSeconds(2));
+        journal.UpdateMutation("race", "succeeded", "success", null, JournalTestData.T0.AddSeconds(3));
+        var row = JournalDb.Rows(temp.DatabasePath, "SELECT state, finished_at FROM mutation_requests").Single();
+        Assert.Equal("succeeded", row["state"]);
+        Assert.Equal(JournalTestData.T0.AddSeconds(1).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"), row["finished_at"]);
+    }
 
     [Fact]
     public void Fresh_schema_includes_mutation_requests_after_older_journal_backup()

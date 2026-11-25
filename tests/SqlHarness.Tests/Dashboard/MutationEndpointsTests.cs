@@ -28,6 +28,40 @@ public sealed class MutationEndpointsTests
             MutationPreparationDigest: request.Digest, MutationPreparationTokenHash: Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(PreparationToken))))));
 
+    [Theory]
+    [InlineData(500, "{}", MutationStatus.OutcomeUnknown)]
+    [InlineData(200, "{}", MutationStatus.OutcomeUnknown)]
+    [InlineData(200, "{\"status\":\"success\"}", MutationStatus.OutcomeUnknown)]
+    [InlineData(500, "{\"status\":\"approval_unavailable\"}", MutationStatus.OutcomeUnknown)]
+    [InlineData(400, "{}", MutationStatus.OutcomeUnknown)]
+    [InlineData(400, "{\"error\":\"invalid_decision\"}", MutationStatus.Unavailable)]
+    [InlineData(401, "{}", MutationStatus.Unavailable)]
+    [InlineData(409, "{\"error\":\"request_not_pending\"}", MutationStatus.Unavailable)]
+    public async Task Mcp_decision_transport_distinguishes_ambiguous_outcomes(int statusCode, string body, string expected)
+    {
+        using var home = new TempHome();
+        var token = DashboardToken.LoadOrCreate(home.Path);
+        using var held = DashboardLock.TryAcquire(home.Path)!;
+        var current = ProcessInfo.Current.Get(Environment.ProcessId);
+        held.Publish(new DashboardEndpoint(Environment.ProcessId, current?.StartedAt, 47899, token));
+        var client = new HttpMutationBrokerClient(() => new SqlHarnessConfig(), home.Path, ProcessInfo.Current,
+            new RecordingLauncher(), handlerFactory: () => new FixedResponseHandler((HttpStatusCode)statusCode, body));
+        Assert.Equal(expected, (await client.DecideAsync(new string('a', 32), true, default)).Status);
+    }
+
+    [Fact]
+    public async Task Mcp_begin_rejects_invalid_empty_result()
+    {
+        using var home = new TempHome();
+        var token = DashboardToken.LoadOrCreate(home.Path);
+        using var held = DashboardLock.TryAcquire(home.Path)!;
+        var current = ProcessInfo.Current.Get(Environment.ProcessId);
+        held.Publish(new DashboardEndpoint(Environment.ProcessId, current?.StartedAt, 47899, token));
+        var client = new HttpMutationBrokerClient(() => new SqlHarnessConfig(), home.Path, ProcessInfo.Current,
+            new RecordingLauncher(), handlerFactory: () => new FixedResponseHandler(HttpStatusCode.OK, "{}"));
+        Assert.Equal(MutationStatus.OutcomeUnknown, (await client.BeginAsync(Request(), default)).Result!.Status);
+    }
+
     [Fact]
     public async Task Mcp_channel_requires_bearer_and_cannot_be_decided_by_dashboard()
     {
@@ -740,6 +774,12 @@ public sealed class MutationEndpointsTests
             CorrelationPresent = document.RootElement.GetProperty("preparationToken").GetString() == PreparationToken;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new MutationBrokerResult(MutationStatus.Success, null, null)) };
         }
+    }
+
+    private sealed class FixedResponseHandler(HttpStatusCode status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
     }
 
     private sealed class StatusResponseHandler(string status) : HttpMessageHandler

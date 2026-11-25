@@ -189,29 +189,62 @@ internal sealed class MutationBroker
         return new(pending.View, null);
     }
 
-    internal async Task<MutationBrokerResult?> DecideMcpAsync(string handle, bool approve)
-    {
-        PendingRequest? pending;
-        lock (_gate)
-        {
-            if (!_mcpHandles.Remove(handle, out pending)) return null;
-        }
-        pending.HandleTimer?.Dispose();
-        if (approve) TryApproveChannel(handle, "click", MutationChannel.Mcp);
-        else TryDenyChannel(handle, MutationChannel.Mcp);
-        try { return await pending.Completion.Task.ConfigureAwait(false); }
-        catch (OperationCanceledException) { return new MutationBrokerResult("cancelled", null, null); }
-    }
+    internal Task<MutationBrokerResult?> DecideMcpAsync(string handle, bool approve) => DecideMcpCoreAsync(handle, approve);
 
-    internal async Task<MutationBrokerResult?> CancelMcpAsync(string handle)
+    internal Task<MutationBrokerResult?> CancelMcpAsync(string handle) => DecideMcpCoreAsync(handle, null);
+
+    private async Task<MutationBrokerResult?> DecideMcpCoreAsync(string handle, bool? approve)
     {
-        PendingRequest? pending;
+        PendingRequest pending;
+        MutationState? transition = null;
+        var dispatchEvents = false;
+        var busy = false;
         lock (_gate)
         {
-            if (!_mcpHandles.Remove(handle, out pending)) return null;
+            if (!_mcpHandles.TryGetValue(handle, out pending!) || pending.Channel != MutationChannel.Mcp)
+                return null;
+            if (pending.State == MutationState.Pending)
+            {
+                if (!_pendingById.TryGetValue(handle, out var current) || !ReferenceEquals(current, pending))
+                    return null;
+                var now = time.GetUtcNow();
+                transition = now >= pending.View.ExpiresAt ? MutationState.Expired : approve switch
+                {
+                    true => MutationState.Approved,
+                    false => MutationState.Denied,
+                    null => MutationState.Cancelled,
+                };
+                Transition(pending, transition.Value);
+                if (transition == MutationState.Approved)
+                {
+                    busy = !_executingProfiles.Add(pending.Request.Profile);
+                    if (!busy) pending.State = MutationState.Executing;
+                }
+                else if (transition == MutationState.Denied)
+                    _deniedDigests[pending.Request.Digest] = now;
+                dispatchEvents = QueueEventUnderLock(new MutationRemoved(handle, transition.Value, pending.Channel));
+            }
+            _mcpHandles.Remove(handle);
         }
         pending.HandleTimer?.Dispose();
-        Cancel(pending);
+        if (dispatchEvents) DispatchEvents();
+        if (transition == MutationState.Expired) CompleteExpired(pending);
+        else if (transition == MutationState.Cancelled)
+        {
+            DisposePendingSignals(pending);
+            pending.Completion.TrySetCanceled();
+        }
+        else if (transition == MutationState.Denied)
+        {
+            DisposePendingSignals(pending);
+            pending.Completion.TrySetResult(Result(MutationStatus.Denied));
+        }
+        else if (transition == MutationState.Approved)
+        {
+            DisposePendingSignals(pending);
+            if (busy) pending.Completion.TrySetResult(Result(MutationStatus.Busy));
+            else _ = RunExecutionAsync(pending.Request, handle, MutationExecutionOrigin.Operator, pending);
+        }
         try { return await pending.Completion.Task.ConfigureAwait(false); }
         catch (OperationCanceledException) { return new MutationBrokerResult("cancelled", null, null); }
     }

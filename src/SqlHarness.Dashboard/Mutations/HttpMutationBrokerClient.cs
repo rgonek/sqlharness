@@ -137,8 +137,14 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
         ArgumentNullException.ThrowIfNull(request);
         var (response, failure) = await SendMcpAsync("/api/mutations/mcp", new TrackedJsonContent(request), ct).ConfigureAwait(false);
         if (failure is not null) return new(null, failure);
-        try { return JsonSerializer.Deserialize<McpMutationBeginResult>(response!, Json) ?? new(null, Result(MutationStatus.OutcomeUnknown, null)); }
-        catch (JsonException) { return new(null, Result(MutationStatus.OutcomeUnknown, null)); }
+        try
+        {
+            var value = JsonSerializer.Deserialize<McpMutationBeginResult>(response!, Json);
+            if (value is not null && ((value.Review is not null && value.Result is null && ValidReview(value.Review)) ||
+                (value.Review is null && ValidResult(value.Result)))) return value;
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException or NullReferenceException) { }
+        return new(null, Result(MutationStatus.OutcomeUnknown, null));
     }
 
     public Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct) =>
@@ -156,8 +162,13 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
         }
         var (response, failure) = await SendMcpAsync($"/api/mutations/mcp/{handle}/{action}", content, ct).ConfigureAwait(false);
         if (failure is not null) return failure;
-        try { return JsonSerializer.Deserialize<MutationBrokerResult>(response!, Json) ?? Result(MutationStatus.OutcomeUnknown, null); }
-        catch (JsonException) { return Result(MutationStatus.OutcomeUnknown, null); }
+        try
+        {
+            var result = JsonSerializer.Deserialize<MutationBrokerResult>(response!, Json);
+            if (ValidResult(result)) return result!;
+        }
+        catch (JsonException) { }
+        return Result(MutationStatus.OutcomeUnknown, null);
     }
 
     private async Task<(string? Response, MutationBrokerResult? Failure)> SendMcpAsync(string path, HttpContent content, CancellationToken ct)
@@ -194,7 +205,12 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
                 using var response = await client.SendAsync(message, ct).ConfigureAwait(false);
                 var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
-                    return (null, Result(ReadErrorCode(body) ?? MutationStatus.Unavailable, null));
+                {
+                    var knownRejection = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound ||
+                        (response.StatusCode == HttpStatusCode.BadRequest && IsKnownBadRequest(body)) ||
+                        (response.StatusCode == HttpStatusCode.Conflict && IsNotPending(body));
+                    return (null, Result(knownRejection ? ReadErrorCode(body) ?? MutationStatus.Unavailable : MutationStatus.OutcomeUnknown, null));
+                }
                 return (body, null);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -203,6 +219,48 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
                 return (null, Result(MutationStatus.OutcomeUnknown, "The dashboard connection ended; check mutation history before retrying."));
             }
         }
+    }
+
+    private static bool ValidReview(McpMutationReview review) => review.Request is not null &&
+        !string.IsNullOrWhiteSpace(review.Request.Profile) && !string.IsNullOrWhiteSpace(review.Request.Engine) &&
+        !string.IsNullOrWhiteSpace(review.Request.Server) && !string.IsNullOrWhiteSpace(review.Request.Database) &&
+        !string.IsNullOrWhiteSpace(review.Request.Sql) && !string.IsNullOrWhiteSpace(review.Request.Tier) &&
+        !string.IsNullOrWhiteSpace(review.Request.SessionKey) && review.Request.Parameters is not null &&
+        review.Handle is { Length: 32 } && review.Handle.All(Uri.IsHexDigit) &&
+        review.Handle == review.Handle.ToLowerInvariant() && review.ExpiresAt != default &&
+        !string.IsNullOrWhiteSpace(review.Environment);
+
+    private static bool ValidResult(MutationBrokerResult? result) => result is not null &&
+        (result.Status == MutationStatus.Success ? result.Result is not null : result.Status is
+            MutationStatus.Disabled or MutationStatus.Unavailable or MutationStatus.Timeout or
+            MutationStatus.Denied or MutationStatus.Busy or MutationStatus.NotAMutation or MutationStatus.DatabaseMismatch or
+            MutationStatus.PrincipalProtected or MutationStatus.Failed or MutationStatus.OutcomeUnknown or "cancelled");
+
+    private static bool IsKnownBadRequest(string body)
+    {
+        if (ReadErrorCode(body) is not null) return true;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String &&
+                error.GetString() is "invalid_request_id" or "invalid_decision" or "invalid_request" or
+                    "invalid_mutation_configuration" or "invalid_mutation_mode" or "production_yolo_acknowledgement_required" or
+                    "tier_mismatch" or "request_mismatch";
+        }
+        catch (JsonException) { return false; }
+    }
+
+    private static bool IsNotPending(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String &&
+                error.GetString() == "request_not_pending";
+        }
+        catch (JsonException) { return false; }
     }
 
     private async Task<DashboardEndpoint?> WaitForDashboardAsync(CancellationToken ct)
@@ -229,7 +287,8 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
         try
         {
             using var document = JsonDocument.Parse(body);
-            if (document.RootElement.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String)
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String)
             {
                 var wireStatus = status.GetString();
                 if (wireStatus is MutationStatus.Unavailable or MutationStatus.DatabaseMismatch or MutationStatus.NotAMutation or MutationStatus.PrincipalProtected)
