@@ -10,3 +10,14 @@ public sealed record MutationBrokerResult(string Status, string? Message, SqlHar
 
 /// <summary>Module result for an unapproved, non-dry-run mutation.</summary>
 public sealed record SqlHarnessMutationPrepared(MutationRequest Request);
+/// <summary>Local authenticated, broker-owned MCP approval channel.</summary>
+public interface IMcpMutationBrokerClient
+{
+    Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct);
+    Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct);
+    Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct);
+}
+
+public sealed record McpMutationReview(string Handle, MutationRequest Request, string Environment,
+    bool WriterSameAsReader, DateTimeOffset ExpiresAt);
+public sealed record McpMutationBeginResult(McpMutationReview? Review, MutationBrokerResult? Result);

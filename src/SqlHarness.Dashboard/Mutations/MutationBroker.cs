@@ -6,13 +6,15 @@ namespace SqlHarness.Dashboard.Mutations;
 
 internal enum MutationState { Pending, Approved, Denied, Expired, Cancelled, Executing, Succeeded, Failed, OutcomeUnknown }
 internal enum MutationApprovalResult { Accepted, Busy, NotPending }
+internal enum MutationChannel { Dashboard, Mcp }
+internal sealed record McpBrokerBegin(PendingMutationView? Pending, Task<MutationBrokerResult>? Result);
 
 internal sealed record PendingMutationView(string RequestId, MutationRequest Request, string Environment, bool WriterSameAsReader,
     DateTimeOffset ExpiresAt);
 
 internal abstract record BrokerEvent;
 internal sealed record MutationAdded(PendingMutationView View) : BrokerEvent;
-internal sealed record MutationRemoved(string RequestId, MutationState State) : BrokerEvent;
+internal sealed record MutationRemoved(string RequestId, MutationState State, MutationChannel Channel = MutationChannel.Dashboard) : BrokerEvent;
 internal sealed record MutationEventEnvelope(long Sequence, BrokerEvent Event);
 
 internal sealed class MutationBrokerSubscription(MutationBroker broker, ChannelReader<MutationEventEnvelope> events) : IDisposable
@@ -40,6 +42,7 @@ internal sealed class MutationBroker
 
     private readonly object _gate = new();
     private readonly Dictionary<string, PendingRequest> _pendingById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PendingRequest> _mcpHandles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _deniedDigests = new(StringComparer.Ordinal);
     private readonly HashSet<string> _executingProfiles = new(StringComparer.Ordinal);
     private readonly Queue<MutationEventEnvelope> _events = new();
@@ -56,7 +59,7 @@ internal sealed class MutationBroker
             var channel = Channel.CreateUnbounded<MutationEventEnvelope>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
             var subscription = new MutationBrokerSubscription(this, channel.Reader)
             {
-                Snapshot = _pendingById.Values.Where(pending => pending.State == MutationState.Pending)
+                Snapshot = _pendingById.Values.Where(pending => pending.State == MutationState.Pending && pending.Channel == MutationChannel.Dashboard)
                     .Select(pending => pending.View).ToArray(),
                 Sequence = _eventSequence,
             };
@@ -79,7 +82,7 @@ internal sealed class MutationBroker
         get
         {
             lock (_gate) return _pendingById.Values
-                .Where(pending => pending.State == MutationState.Pending)
+                .Where(pending => pending.State == MutationState.Pending && pending.Channel == MutationChannel.Dashboard)
                 .Select(pending => pending.View)
                 .ToArray();
         }
@@ -117,7 +120,7 @@ internal sealed class MutationBroker
                 string.Equals(pending.Request.SessionKey, request.SessionKey, StringComparison.Ordinal));
             if (sessionPending is not null)
             {
-                if (string.Equals(sessionPending.Request.Digest, request.Digest, StringComparison.Ordinal))
+                if (sessionPending.Channel == MutationChannel.Dashboard && string.Equals(sessionPending.Request.Digest, request.Digest, StringComparison.Ordinal))
                     join = sessionPending;
                 else
                     rejection = Result(MutationStatus.Busy);
@@ -126,13 +129,18 @@ internal sealed class MutationBroker
             {
                 join = _pendingById.Values.FirstOrDefault(pending => pending.State == MutationState.Pending &&
                     string.Equals(pending.Request.Digest, request.Digest, StringComparison.Ordinal));
-                if (join is null && _deniedDigests.TryGetValue(request.Digest, out var deniedAt) && now - deniedAt <= DenialCooldown)
+                if (join is not null && join.Channel != MutationChannel.Dashboard)
+                {
+                    rejection = Result(MutationStatus.Busy);
+                    join = null;
+                }
+                else if (join is null && _deniedDigests.TryGetValue(request.Digest, out var deniedAt) && now - deniedAt <= DenialCooldown)
                     rejection = Result(MutationStatus.Denied);
                 else if (join is null)
                 {
                     NotifyAccepted(onAccepted);
                     var expiresAt = now + ttl;
-                    created = new PendingRequest(request, view with { Request = request, ExpiresAt = expiresAt });
+                    created = new PendingRequest(request, view with { Request = request, ExpiresAt = expiresAt }, MutationChannel.Dashboard);
                     _pendingById.Add(view.RequestId, created);
                     dispatchEvents = QueueEventUnderLock(new MutationAdded(created.View));
                     created.Timer = time.CreateTimer(_ => Expire(created), null, ttl, Timeout.InfiniteTimeSpan);
@@ -153,11 +161,69 @@ internal sealed class MutationBroker
         return pending.Completion.Task;
     }
 
+    internal McpBrokerBegin BeginMcp(MutationRequest request, MutationDecisionKind kind, TimeSpan ttl,
+        PendingMutationView view, CancellationToken stopping, Action? onAccepted = null)
+    {
+        stopping.ThrowIfCancellationRequested();
+        if (kind != MutationDecisionKind.AskOperator)
+            return new(null, SubmitAsync(request, kind, ttl, view, stopping, onAccepted));
+        PendingRequest pending;
+        lock (_gate)
+        {
+            stopping.ThrowIfCancellationRequested();
+            var now = time.GetUtcNow();
+            RemoveExpiredDenials(now);
+            if (_pendingById.Values.Any(p => p.State == MutationState.Pending &&
+                (p.Request.SessionKey == request.SessionKey || p.Request.Digest == request.Digest)))
+                return new(null, Task.FromResult(Result(MutationStatus.Busy)));
+            if (_deniedDigests.ContainsKey(request.Digest))
+                return new(null, Task.FromResult(Result(MutationStatus.Denied)));
+            NotifyAccepted(onAccepted);
+            pending = new PendingRequest(request, view with { Request = request, ExpiresAt = now + ttl }, MutationChannel.Mcp);
+            _pendingById.Add(view.RequestId, pending);
+            _mcpHandles.Add(view.RequestId, pending);
+            pending.Timer = time.CreateTimer(_ => Expire(pending), null, ttl, Timeout.InfiniteTimeSpan);
+            pending.HandleTimer = time.CreateTimer(_ => ForgetMcpHandle(pending), null, ttl + TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
+        }
+        pending.CancellationRegistration = stopping.Register(() => Cancel(pending));
+        return new(pending.View, null);
+    }
+
+    internal async Task<MutationBrokerResult?> DecideMcpAsync(string handle, bool approve)
+    {
+        PendingRequest? pending;
+        lock (_gate)
+        {
+            if (!_mcpHandles.Remove(handle, out pending)) return null;
+        }
+        pending.HandleTimer?.Dispose();
+        if (approve) TryApproveChannel(handle, "click", MutationChannel.Mcp);
+        else TryDenyChannel(handle, MutationChannel.Mcp);
+        try { return await pending.Completion.Task.ConfigureAwait(false); }
+        catch (OperationCanceledException) { return new MutationBrokerResult("cancelled", null, null); }
+    }
+
+    internal async Task<MutationBrokerResult?> CancelMcpAsync(string handle)
+    {
+        PendingRequest? pending;
+        lock (_gate)
+        {
+            if (!_mcpHandles.Remove(handle, out pending)) return null;
+        }
+        pending.HandleTimer?.Dispose();
+        Cancel(pending);
+        try { return await pending.Completion.Task.ConfigureAwait(false); }
+        catch (OperationCanceledException) { return new MutationBrokerResult("cancelled", null, null); }
+    }
+
     /// <summary>False when the request is no longer Pending (expired, cancelled, decided).</summary>
     internal bool TryApprove(string requestId, string verification)
         => TryApproveWithResult(requestId, verification) == MutationApprovalResult.Accepted;
 
     internal MutationApprovalResult TryApproveWithResult(string requestId, string verification)
+        => TryApproveChannel(requestId, verification, MutationChannel.Dashboard);
+
+    private MutationApprovalResult TryApproveChannel(string requestId, string verification, MutationChannel channel)
     {
         PendingRequest? approved = null;
         PendingRequest? expired = null;
@@ -165,14 +231,16 @@ internal sealed class MutationBroker
         bool busy;
         lock (_gate)
         {
-            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending)
+            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending || pending.Channel != channel)
                 return MutationApprovalResult.NotPending;
-            if (time.GetUtcNow() > pending.View.ExpiresAt)
+            var now = time.GetUtcNow();
+            if (now > pending.View.ExpiresAt ||
+                (channel == MutationChannel.Mcp && now == pending.View.ExpiresAt))
             {
                 if (Transition(pending, MutationState.Expired))
                 {
                     expired = pending;
-                    dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Expired));
+                    dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Expired, pending.Channel));
                 }
                 busy = false;
             }
@@ -185,7 +253,7 @@ internal sealed class MutationBroker
                 approved = pending;
                 busy = !_executingProfiles.Add(pending.Request.Profile);
                 if (!busy) pending.State = MutationState.Executing;
-                dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Approved));
+                dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Approved, pending.Channel));
             }
         }
 
@@ -200,21 +268,25 @@ internal sealed class MutationBroker
         return approved is null ? MutationApprovalResult.NotPending : busy ? MutationApprovalResult.Busy : MutationApprovalResult.Accepted;
     }
 
-    internal bool TryDeny(string requestId)
+    internal bool TryDeny(string requestId) => TryDenyChannel(requestId, MutationChannel.Dashboard);
+
+    private bool TryDenyChannel(string requestId, MutationChannel channel)
     {
         PendingRequest? denied = null;
         PendingRequest? expired = null;
         var dispatchEvents = false;
         lock (_gate)
         {
-            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending)
+            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending || pending.Channel != channel)
                 return false;
-            if (time.GetUtcNow() > pending.View.ExpiresAt)
+            var now = time.GetUtcNow();
+            if (now > pending.View.ExpiresAt ||
+                (channel == MutationChannel.Mcp && now == pending.View.ExpiresAt))
             {
                 if (Transition(pending, MutationState.Expired))
                 {
                     expired = pending;
-                    dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Expired));
+                    dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Expired, pending.Channel));
                 }
             }
             else if (!Transition(pending, MutationState.Denied))
@@ -223,7 +295,7 @@ internal sealed class MutationBroker
             {
                 _deniedDigests[pending.Request.Digest] = time.GetUtcNow();
                 denied = pending;
-                dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Denied));
+                dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Denied, pending.Channel));
             }
         }
 
@@ -276,6 +348,12 @@ internal sealed class MutationBroker
         return result;
     }
 
+    private void ForgetMcpHandle(PendingRequest pending)
+    {
+        lock (_gate) _mcpHandles.Remove(pending.View.RequestId);
+        pending.HandleTimer?.Dispose();
+    }
+
     private void Expire(PendingRequest pending)
     {
         var dispatchEvents = false;
@@ -283,7 +361,7 @@ internal sealed class MutationBroker
         {
             if (pending.State != MutationState.Pending || time.GetUtcNow() < pending.View.ExpiresAt) return;
             if (!Transition(pending, MutationState.Expired)) return;
-            dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Expired));
+            dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Expired, pending.Channel));
         }
         if (dispatchEvents) DispatchEvents();
         CompleteExpired(pending);
@@ -295,7 +373,7 @@ internal sealed class MutationBroker
         lock (_gate)
         {
             if (!Transition(pending, MutationState.Cancelled)) return;
-            dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Cancelled));
+            dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Cancelled, pending.Channel));
         }
         if (dispatchEvents) DispatchEvents();
         DisposePendingSignals(pending);
@@ -383,13 +461,15 @@ internal sealed class MutationBroker
         _ => MutationState.Failed,
     };
 
-    private sealed class PendingRequest(MutationRequest request, PendingMutationView view)
+    private sealed class PendingRequest(MutationRequest request, PendingMutationView view, MutationChannel channel)
     {
         internal MutationRequest Request { get; } = request;
+        internal MutationChannel Channel { get; } = channel;
         internal PendingMutationView View { get; } = view;
         internal MutationState State { get; set; } = MutationState.Pending;
         internal TaskCompletionSource<MutationBrokerResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ITimer? Timer { get; set; }
+        internal ITimer? HandleTimer { get; set; }
         internal CancellationTokenRegistration CancellationRegistration { get; set; }
     }
 }

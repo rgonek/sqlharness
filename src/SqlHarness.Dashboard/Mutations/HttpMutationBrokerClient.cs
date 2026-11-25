@@ -12,7 +12,7 @@ using SqlHarness.Core.Mutations;
 namespace SqlHarness.Dashboard.Mutations;
 
 /// <summary>Submits a prepared mutation to the local dashboard and waits for its terminal broker result.</summary>
-public sealed class HttpMutationBrokerClient : IMutationBrokerClient
+public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutationBrokerClient
 {
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan StartupPoll = TimeSpan.FromMilliseconds(100);
@@ -129,6 +129,79 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient
         {
             return Result(content.SerializationStarted ? MutationStatus.OutcomeUnknown : MutationStatus.Unavailable,
                 content.SerializationStarted ? "The dashboard connection ended after submission; check mutation history before retrying." : null);
+        }
+    }
+
+    public async Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (response, failure) = await SendMcpAsync("/api/mutations/mcp", new TrackedJsonContent(request), ct).ConfigureAwait(false);
+        if (failure is not null) return new(null, failure);
+        try { return JsonSerializer.Deserialize<McpMutationBeginResult>(response!, Json) ?? new(null, Result(MutationStatus.OutcomeUnknown, null)); }
+        catch (JsonException) { return new(null, Result(MutationStatus.OutcomeUnknown, null)); }
+    }
+
+    public Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct) =>
+        SendMcpDecisionAsync(handle, "decide", JsonContent.Create(new { approve }), ct);
+
+    public Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct) =>
+        SendMcpDecisionAsync(handle, "cancel", JsonContent.Create(new { }), ct);
+
+    private async Task<MutationBrokerResult> SendMcpDecisionAsync(string handle, string action, HttpContent content, CancellationToken ct)
+    {
+        if (handle.Length != 32 || handle.Any(c => !Uri.IsHexDigit(c)) || handle != handle.ToLowerInvariant())
+        {
+            content.Dispose();
+            return Result(MutationStatus.Unavailable, null);
+        }
+        var (response, failure) = await SendMcpAsync($"/api/mutations/mcp/{handle}/{action}", content, ct).ConfigureAwait(false);
+        if (failure is not null) return failure;
+        try { return JsonSerializer.Deserialize<MutationBrokerResult>(response!, Json) ?? Result(MutationStatus.OutcomeUnknown, null); }
+        catch (JsonException) { return Result(MutationStatus.OutcomeUnknown, null); }
+    }
+
+    private async Task<(string? Response, MutationBrokerResult? Failure)> SendMcpAsync(string path, HttpContent content, CancellationToken ct)
+    {
+        using (content)
+        {
+            var config = _loadConfig();
+            var endpoint = DashboardLock.ReadRunning(_home, _processes);
+            if (endpoint is null && config.Dashboard.AutoStart)
+            {
+                try
+                {
+                    SqlHarnessPaths.EnsureHomeFor(_home);
+                    Directory.CreateDirectory(_home);
+                    _launcher.Launch(_command, _home);
+                    endpoint = await WaitForDashboardAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception) { return (null, Result(MutationStatus.Unavailable, null)); }
+            }
+            if (endpoint is null) return (null, Result(MutationStatus.Unavailable, null));
+            string token;
+            try { token = DashboardToken.LoadOrCreate(_home); }
+            catch (Exception) { return (null, Result(MutationStatus.Unavailable, null)); }
+            if (!TokenMatches(endpoint.Token, token)) return (null, Result(MutationStatus.Unavailable, null));
+            using var handler = _handlerFactory();
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(config.Mutations.ApprovalTimeoutSeconds + 630) };
+            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint.OpenUri, path));
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            message.Content = content;
+            try
+            {
+                using var response = await client.SendAsync(message, ct).ConfigureAwait(false);
+                var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    return (null, Result(ReadErrorCode(body) ?? MutationStatus.Unavailable, null));
+                return (body, null);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException)
+            {
+                return (null, Result(MutationStatus.OutcomeUnknown, "The dashboard connection ended; check mutation history before retrying."));
+            }
         }
     }
 

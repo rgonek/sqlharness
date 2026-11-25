@@ -29,6 +29,27 @@ public sealed class MutationEndpointsTests
                 System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(PreparationToken))))));
 
     [Fact]
+    public async Task Mcp_channel_requires_bearer_and_cannot_be_decided_by_dashboard()
+    {
+        using var home = new TempHome();
+        ConfigureHome(home);
+        await using var dashboard = await StartMutationDashboard(home);
+        var (server, client) = dashboard;
+        using var unauthorized = await client.PostAsJsonAsync("/api/mutations/mcp", Wire(Request()));
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
+        using var begin = await client.PostAsJsonAsync("/api/mutations/mcp", Wire(Request()));
+        Assert.Equal(HttpStatusCode.OK, begin.StatusCode);
+        var payload = await begin.Content.ReadFromJsonAsync<McpMutationBeginResult>();
+        var review = Assert.IsType<McpMutationReview>(payload!.Review);
+        using var decision = await client.PostAsJsonAsync($"/api/mutations/mcp/{review.Handle}/decide", new { approve = false });
+        Assert.Equal(HttpStatusCode.OK, decision.StatusCode);
+        Assert.Equal(MutationStatus.Denied, (await decision.Content.ReadFromJsonAsync<MutationBrokerResult>())!.Status);
+        using var duplicate = await client.PostAsJsonAsync($"/api/mutations/mcp/{review.Handle}/decide", new { approve = true });
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+    }
+
+    [Fact]
     public async Task Inherited_production_yolo_without_acknowledgement_is_rejected_at_submission()
     {
         using var home = new TempHome();

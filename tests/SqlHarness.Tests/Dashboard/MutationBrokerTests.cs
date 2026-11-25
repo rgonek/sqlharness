@@ -10,6 +10,68 @@ public sealed class MutationBrokerTests
     private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(5);
 
     [Fact]
+    public async Task Mcp_operations_cannot_consume_dashboard_reservation()
+    {
+        var broker = Broker(new ManualTimeProvider(Start), (_, _) => Task.FromResult(Success()));
+        var request = Request();
+        var submit = broker.SubmitAsync(request, MutationDecisionKind.AskOperator, Ttl, View("dashboard", request), default);
+        Assert.Null(await broker.CancelMcpAsync("dashboard"));
+        Assert.Null(await broker.DecideMcpAsync("dashboard", true));
+        Assert.True(broker.TryApprove("dashboard", "click"));
+        Assert.Equal(MutationStatus.Success, (await submit).Status);
+    }
+
+    [Fact]
+    public async Task Mcp_cancel_and_shutdown_remove_pending_without_execution()
+    {
+        var calls = 0;
+        var broker = Broker(new ManualTimeProvider(Start), (_, _) => { calls++; return Task.FromResult(Success()); });
+        var first = Request();
+        broker.BeginMcp(first, MutationDecisionKind.AskOperator, Ttl, View("first", first), default);
+        Assert.Equal("cancelled", (await broker.CancelMcpAsync("first"))!.Status);
+        Assert.Null(await broker.DecideMcpAsync("first", true));
+        using var stopping = new CancellationTokenSource();
+        var second = Request(session: "second");
+        broker.BeginMcp(second, MutationDecisionKind.AskOperator, Ttl, View("second", second), stopping.Token);
+        stopping.Cancel();
+        Assert.Equal("cancelled", (await broker.DecideMcpAsync("second", true))!.Status);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task Mcp_reservation_rejects_dashboard_decisions_and_executes_only_once()
+    {
+        var calls = 0;
+        var broker = Broker(new ManualTimeProvider(Start), (_, _) => { Interlocked.Increment(ref calls); return Task.FromResult(Success()); });
+        var request = Request();
+        var begin = broker.BeginMcp(request, MutationDecisionKind.AskOperator, Ttl, View("mcp", request), default);
+        Assert.NotNull(begin.Pending);
+        Assert.Empty(broker.Pending);
+        Assert.False(broker.TryApprove("mcp", "click"));
+        Assert.False(broker.TryDeny("mcp"));
+        var decisions = await Task.WhenAll(Task.Run(() => broker.DecideMcpAsync("mcp", true)), Task.Run(() => broker.DecideMcpAsync("mcp", true)));
+        Assert.Equal(1, calls);
+        Assert.Single(decisions, result => result is not null);
+        Assert.Equal(MutationStatus.Success, decisions.Single(result => result is not null)!.Status);
+    }
+
+    [Fact]
+    public async Task Mcp_expiry_and_denial_never_execute()
+    {
+        var clock = new ManualTimeProvider(Start);
+        var calls = 0;
+        var broker = Broker(clock, (_, _) => { calls++; return Task.FromResult(Success()); });
+        var first = Request();
+        broker.BeginMcp(first, MutationDecisionKind.AskOperator, Ttl, View("first", first), default);
+        Assert.Equal(MutationStatus.Denied, (await broker.DecideMcpAsync("first", false))!.Status);
+        var second = Request(session: "other");
+        broker.BeginMcp(second, MutationDecisionKind.AskOperator, Ttl, View("second", second), default);
+        clock.Advance(Ttl, dispatchTimers: false);
+        Assert.Equal(MutationStatus.Timeout, (await broker.DecideMcpAsync("second", true))!.Status);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
     public async Task Journal_link_failure_does_not_change_approval_or_execution()
     {
         var broker = new MutationBroker(TimeProvider.System, (_, _) => Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, null)));
