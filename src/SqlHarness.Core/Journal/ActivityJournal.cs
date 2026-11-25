@@ -524,8 +524,13 @@ public sealed class ActivityJournal : IActivityJournal
                 UPDATE mutation_requests
                 SET state = $state, status = COALESCE($status, status), verification = COALESCE($verification, verification),
                     decided_at = COALESCE(decided_at, CASE WHEN $state <> 'pending' THEN $at END),
-                    finished_at = CASE WHEN $status IS NOT NULL THEN $at ELSE finished_at END
-                WHERE request_id = $requestId AND ($state <> 'cancelled' OR state = 'pending');
+                    finished_at = CASE WHEN $status IS NOT NULL THEN COALESCE(finished_at, $at) ELSE finished_at END
+                WHERE request_id = $requestId
+                  AND finished_at IS NULL
+                  AND state NOT IN ('cancelled', 'denied', 'expired', 'succeeded', 'failed', 'outcome_unknown')
+                  AND ($state <> 'cancelled' OR state = 'pending')
+                  AND ($state <> 'approved' OR state = 'pending')
+                  AND ($state <> 'executing' OR state IN ('pending', 'approved'));
                 """;
             update.Parameters.AddWithValue("$requestId", requestId);
             update.Parameters.AddWithValue("$state", state);

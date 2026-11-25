@@ -11,6 +11,23 @@ namespace SqlHarness.Tests.Dashboard;
 
 public sealed class MutationExecutorTests
 {
+    [Fact]
+    public async Task Pending_mcp_approval_rechecks_changed_policy_before_database_access()
+    {
+        var module = new FakeModule();
+        var profile = Profile(null!, new MutationWriter(SameAsReader: true)) with { Auth = "integrated" };
+        var config = new SqlHarnessConfig { Mutations = new MutationsConfig { DefaultMode = "operator" } };
+        var executor = new MutationExecutor(module, () => new Dictionary<string, TargetProfile> { ["local"] = profile },
+            () => config, new RecordingJournal(), TimeProvider.System);
+        var broker = new MutationBroker(TimeProvider.System, (request, context, ct) => executor.ExecuteAsync(request, context, ct));
+        var request = Request();
+        var view = new PendingMutationView("id", request, "test", true, DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.NotNull(broker.BeginMcp(request, MutationDecisionKind.AskOperator, TimeSpan.FromMinutes(1), view, default).Pending);
+        config = new SqlHarnessConfig { Mutations = new MutationsConfig { DefaultMode = "never" } };
+        Assert.Equal(MutationStatus.Disabled, (await broker.DecideMcpAsync("id", true))!.Status);
+        Assert.Empty(module.Operations);
+    }
+
     [Theory]
     [InlineData("prod")]
     [InlineData("production")]
