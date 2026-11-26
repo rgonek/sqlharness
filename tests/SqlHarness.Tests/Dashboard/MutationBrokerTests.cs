@@ -72,6 +72,43 @@ public sealed class MutationBrokerTests
     }
 
     [Fact]
+    public async Task Mcp_decision_arriving_after_operation_deadline_does_not_execute()
+    {
+        var clock = new ManualTimeProvider(Start);
+        var calls = 0;
+        var broker = Broker(clock, (_, _) => { calls++; return Task.FromResult(Success()); });
+        var request = Request();
+        var deadline = Start + TimeSpan.FromSeconds(1);
+        var begin = broker.BeginMcp(request, MutationDecisionKind.AskOperator, Ttl, View("mcp-deadline", request), default, operationDeadline: deadline);
+        Assert.Equal(deadline, begin.Pending!.ExpiresAt);
+        // The operator sends approval before the deadline; transport delivers it afterward.
+        var approvalSentAt = clock.GetUtcNow();
+        clock.Advance(TimeSpan.FromSeconds(2), dispatchTimers: false);
+        Assert.True(approvalSentAt < deadline);
+        Assert.Equal(MutationStatus.Timeout, (await broker.DecideMcpAsync("mcp-deadline", true))!.Status);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task Mcp_begin_enforces_the_earlier_deadline_for_immediate_execution_and_reservation()
+    {
+        var clock = new ManualTimeProvider(Start);
+        var calls = 0;
+        var broker = Broker(clock, (_, _) => { calls++; return Task.FromResult(Success()); });
+        var request = Request();
+        var expired = Start - TimeSpan.FromSeconds(1);
+        var immediate = broker.BeginMcp(request, MutationDecisionKind.Execute, Ttl, View("immediate", request), default, operationDeadline: expired);
+        Assert.Equal(MutationStatus.Timeout, (await immediate.Result!).Status);
+        var alreadyExpired = broker.BeginMcp(request, MutationDecisionKind.AskOperator, Ttl, View("expired", request), default, operationDeadline: expired);
+        Assert.Null(alreadyExpired.Pending);
+        Assert.Equal(MutationStatus.Timeout, (await alreadyExpired.Result!).Status);
+        var later = broker.BeginMcp(request, MutationDecisionKind.AskOperator, Ttl, View("later", request), default, operationDeadline: Start + TimeSpan.FromMinutes(1));
+        Assert.Equal(Start + Ttl, later.Pending!.ExpiresAt);
+        Assert.Equal(0, calls);
+        await broker.CancelMcpAsync("later");
+    }
+
+    [Fact]
     public async Task Journal_link_failure_does_not_change_approval_or_execution()
     {
         var broker = new MutationBroker(TimeProvider.System, (_, _) => Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, null)));

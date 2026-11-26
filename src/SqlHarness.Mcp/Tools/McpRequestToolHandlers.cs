@@ -22,7 +22,7 @@ public sealed class McpRequestToolHandlers(
     string? mutationSessionKey = null)
 {
     private static readonly JsonSerializerOptions ScopeJsonOptions = new(JsonSerializerDefaults.Web);
-    private readonly McpMutationContinuations _continuations = new();
+    internal McpMutationContinuations Continuations { get; init; } = new();
     private readonly IMcpClock _clock = clock ?? SystemMcpClock.Instance;
     private readonly Func<McpScope, ISqlHarnessModule> _moduleFactory = moduleFactory ?? (scope => process.Decorate(scope.CreateModule(process.CompareConfig, process.Config.Connection)));
     private readonly IMutationBrokerClient _mutationBroker = mutationBroker ?? UnavailableMutationBrokerClient.Instance;
@@ -267,7 +267,7 @@ public sealed class McpRequestToolHandlers(
             compareConfig: process.CompareConfig, mutationBroker: _mutationBroker, mutationSessionKey: _mutationSessionKey,
             operationAnnotationsEnabled: process.Config.Journal.OperationAnnotations,
             defaultExecutionTimeoutSeconds: process.Config.Execution.DefaultTimeoutSeconds)
-        { Continuations = _continuations };
+        { Continuations = Continuations };
         return invoke(handlers);
     }
 

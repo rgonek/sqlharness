@@ -132,10 +132,10 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
         }
     }
 
-    public async Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct)
+    public async Task<McpMutationBeginResult> BeginAsync(MutationRequest request, DateTimeOffset deadline, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var (response, failure) = await SendMcpAsync("/api/mutations/mcp", new TrackedJsonContent(request), ct).ConfigureAwait(false);
+        var (response, failure) = await SendMcpAsync("/api/mutations/mcp", new TrackedJsonContent(request, deadline), ct).ConfigureAwait(false);
         if (failure is not null) return new(null, failure);
         try
         {
@@ -302,14 +302,15 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
         }
     }
 
-    private sealed class TrackedJsonContent(MutationRequest request) : HttpContent
+    private sealed class TrackedJsonContent(MutationRequest request, DateTimeOffset? deadline = null) : HttpContent
     {
-        private readonly byte[] _json = SerializeRequest(request);
+        private readonly byte[] _json = SerializeRequest(request, deadline);
 
-        private static byte[] SerializeRequest(MutationRequest request)
+        private static byte[] SerializeRequest(MutationRequest request, DateTimeOffset? deadline)
         {
             var json = JsonSerializer.SerializeToNode(request, Json)!.AsObject();
             if (request.PreparationToken is { } token) json["preparationToken"] = token;
+            if (deadline is { } limit) json["mcpDeadline"] = limit;
             return JsonSerializer.SerializeToUtf8Bytes(json, Json);
         }
         private int _serializationStarted;

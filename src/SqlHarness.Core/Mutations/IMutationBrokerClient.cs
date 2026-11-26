@@ -13,7 +13,7 @@ public sealed record SqlHarnessMutationPrepared(MutationRequest Request);
 /// <summary>Local authenticated, broker-owned MCP approval channel.</summary>
 public interface IMcpMutationBrokerClient
 {
-    Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct);
+    Task<McpMutationBeginResult> BeginAsync(MutationRequest request, DateTimeOffset deadline, CancellationToken ct);
     Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct);
     Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct);
 }

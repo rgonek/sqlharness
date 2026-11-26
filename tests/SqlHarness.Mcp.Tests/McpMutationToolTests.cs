@@ -300,7 +300,7 @@ public sealed class McpMutationToolTests
             Submits++;
             return Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, QueryResult()));
         }
-        public Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct)
+        public Task<McpMutationBeginResult> BeginAsync(MutationRequest request, DateTimeOffset deadline, CancellationToken ct)
         {
             Begins++;
             return Task.FromResult(new McpMutationBeginResult(new McpMutationReview("opaque", InvalidReview ? null! : request, "test", false, DateTimeOffset.UtcNow.AddMinutes(1)), null));
