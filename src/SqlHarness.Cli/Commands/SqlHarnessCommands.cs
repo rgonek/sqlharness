@@ -275,7 +275,7 @@ public sealed class QueryCommand(ISqlHarnessModule module, OutputContext output,
         [Description("SQL execution timeout in seconds (1..300); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [Description("Presentation-only row cap (0..500). The server still computes the full result; canonical hashes and equivalence cover all rows.")]
         [CommandOption("--max-rows <COUNT>")][DefaultValue(50)] public int MaxRows { get; set; } = 50;
-        [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; exit 0 when allowed, 2 when rejected.")]
+        [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; missing SQL parameters are named. Exit 0 when allowed, 2 when rejected.")]
         [CommandOption("--dry-run")] public bool DryRun { get; set; }
     }
     protected override async Task<int> ExecuteAsync(CommandContext context, Settings settings, CancellationToken ct)
@@ -324,7 +324,7 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--repeat <COUNT>")][DefaultValue(5)] public int Repeat { get; set; } = 5;
         [Description("SQL execution timeout in seconds (1..300); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [CommandOption("--json-summary")] public bool JsonSummary { get; set; }
-        [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; exit 0 when allowed, 2 when rejected.")]
+        [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; missing SQL parameters are named. Exit 0 when allowed, 2 when rejected.")]
         [CommandOption("--dry-run")] public bool DryRun { get; set; }
     }
     protected override async Task<int> ExecuteAsync(CommandContext context, Settings s, CancellationToken ct)
@@ -414,7 +414,7 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--compare-nullability")]
         public bool CompareNullability { get; set; }
         [CommandOption("--json-summary")] public bool JsonSummary { get; set; }
-        [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; exit 0 when allowed, 2 when rejected.")]
+        [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; missing SQL parameters are named. Exit 0 when allowed, 2 when rejected.")]
         [CommandOption("--dry-run")] public bool DryRun { get; set; }
     }
     protected override async Task<int> ExecuteAsync(CommandContext context, Settings s, CancellationToken ct)

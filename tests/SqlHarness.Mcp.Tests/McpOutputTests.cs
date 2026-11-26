@@ -48,6 +48,95 @@ public sealed class McpOutputTests
     private static void AssertOmitted(JsonElement envelope, string name) =>
         Assert.False(envelope.TryGetProperty(name, out _), $"optional field '{name}' must be omitted when empty");
 
+    [Theory]
+    [InlineData(10, true)]
+    [InlineData(5000, false)]
+    public void Next_artifact_call_preserves_request_scope_when_it_fits(int variableLength, bool fits)
+    {
+        const int budget = 4096;
+        var page = new ArtifactMatrixCellsSection("sample", [], 5, 1);
+        var report = new SqlHarnessArtifactReadReport(page, null);
+        var target = JsonSerializer.SerializeToElement(new { profile = "test", vars = new { tenant = new string('x', variableLength) } });
+        var result = McpResultAdapter.Adapt(new(SqlHarnessExitCode.Success, report, null), "sqlharness_artifact",
+            new McpResultBudget(budget), arguments: new Dictionary<string, JsonElement>
+            {
+                ["target"] = target,
+                ["pageSize"] = JsonSerializer.SerializeToElement(2),
+                ["maxResultBytes"] = JsonSerializer.SerializeToElement(budget),
+            });
+
+        Assert.InRange(Encoding.UTF8.GetByteCount(Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text), 1, budget);
+        var envelope = EnvelopeOf(result);
+        Assert.Equal(5, envelope.GetProperty("result").GetProperty("continuation").GetInt32());
+        Assert.Equal(fits, envelope.TryGetProperty("nextCall", out var call));
+        if (fits)
+        {
+            var args = call.GetProperty("arguments");
+            Assert.Equal(target.GetRawText(), args.GetProperty("target").GetRawText());
+            Assert.Equal(2, args.GetProperty("pageSize").GetInt32());
+            Assert.Equal(budget, args.GetProperty("maxResultBytes").GetInt32());
+        }
+    }
+
+    [Fact]
+    public void Query_inventory_does_not_count_explicitly_unselected_sets_as_projection_omissions()
+    {
+        var set = new SqlHarnessResultSetReport([new(0, "id", "int", false)], [new object?[] { 1 }], 1, 0);
+        var report = new SqlHarnessQueryReport(Target, "read-only", [set], [], 0, 1, "hash", new OutputFootprint(0, 0));
+        var result = AgentOutputProjection.Project(report, 2048, 0, out var omitted, 4096,
+            AgentProjectionProfile.Mcp, querySelection: new AgentQuerySelection(1, [], "hash"));
+
+        var query = Assert.IsType<AgentCompactQuery>(result);
+        Assert.Empty(query.ResultSets);
+        Assert.Equal(1, query.OmittedResultSetCount);
+        Assert.Equal(0, omitted);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(3, false)]
+    public void Query_envelope_distinguishes_empty_selected_and_wholly_omitted_results(long totalRows, bool selectNone)
+    {
+        var rows = selectNone ? new[] { new object?[] { 1 } } : Array.Empty<object?[]>();
+        var set = new SqlHarnessResultSetReport([new(0, "id", "int", false)], rows, totalRows, totalRows - rows.Length);
+        var report = new SqlHarnessQueryReport(Target, "read-only", [set], [], 0, 1, "hash", new OutputFootprint(0, 0));
+        var selection = selectNone ? new AgentQuerySelection(1, [], "hash") : null;
+        var envelope = EnvelopeOf(McpResultAdapter.Adapt(new(SqlHarnessExitCode.Success, report, null),
+            "sqlharness_query", querySelection: selection));
+        var result = envelope.GetProperty("result");
+
+        Assert.Equal("success", envelope.GetProperty("status").GetString());
+        AssertOmitted(envelope, "truncation");
+        var sets = result.GetProperty("resultSets").EnumerateArray();
+        if (selectNone)
+        {
+            Assert.Empty(sets);
+            Assert.Equal(1, result.GetProperty("sourceResultSetCount").GetInt32());
+            Assert.Empty(result.GetProperty("selectedResultSetOrdinals").EnumerateArray());
+            return;
+        }
+
+        var projected = Assert.Single(sets);
+        Assert.Empty(projected.GetProperty("rows").EnumerateArray());
+        Assert.Equal(totalRows, projected.GetProperty("rowCount").GetInt64());
+        if (totalRows > 0)
+            Assert.Equal(totalRows, projected.GetProperty("sourceOmittedRowCount").GetInt64());
+        else
+            AssertOmitted(projected, "sourceOmittedRowCount");
+    }
+
+    [Fact]
+    public void Source_row_omission_names_the_query_row_limit()
+    {
+        var set = new SqlHarnessResultSetReport([new(0, "id", "int", false)], [new object?[] { 1 }], 3, 2);
+        var report = new SqlHarnessQueryReport(Target, "read-only", [set], [], 0, 1, "hash", new OutputFootprint(0, 0));
+        var envelope = EnvelopeOf(McpResultAdapter.Adapt(new(SqlHarnessExitCode.Success, report, null), "sqlharness_query"));
+
+        Assert.Contains("maxRows", envelope.GetProperty("help").GetString(), StringComparison.Ordinal);
+        AssertOmitted(envelope, "truncation");
+    }
+
     [Fact]
     public void Mcp_v3_projection_preserves_session_safety_report_warnings()
     {
@@ -1251,6 +1340,8 @@ public sealed class McpOutputTests
         Assert.True(sets[0].GetProperty("omittedColumnCount").GetInt32() > 0);
         Assert.Equal(0, sets[0].GetProperty("rows").GetArrayLength());
         Assert.Equal(3, sets[0].GetProperty("omittedRowCount").GetInt64());
+        Assert.Equal(3, sets[0].GetProperty("projectionOmittedRowCount").GetInt64());
+        AssertOmitted(sets[0], "sourceOmittedRowCount");
         QueryShapeFixtures.AssertSummariesComplete(projected, report, 1);
     }
 

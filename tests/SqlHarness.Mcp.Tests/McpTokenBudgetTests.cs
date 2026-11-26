@@ -1309,12 +1309,13 @@ public sealed class McpTokenBudgetTests
             new Dictionary<string, object?>
             {
                 ["sql"] = "SELECT 1",
-                ["bogus"] = 1,
+                ["bogus"] = "rejected-value-marker",
             },
             cancellationToken: CancellationToken.None);
         var text = string.Concat(rejected.Content.OfType<TextContentBlock>().Select(block => block.Text));
         Assert.True(rejected.IsError == true, text);
-        Assert.DoesNotContain("bogus", text, StringComparison.Ordinal);
+        Assert.Contains("bogus", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("rejected-value-marker", text, StringComparison.Ordinal);
 
         await cts.CancelAsync();
         await serverTask;

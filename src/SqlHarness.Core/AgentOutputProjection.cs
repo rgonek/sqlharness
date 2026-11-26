@@ -1076,7 +1076,7 @@ public static class AgentOutputProjection
         }
 
         var omittedResultSetCount = baseOmittedResultSets + source.Count - kept;
-        var omitted = omittedResultSetCount;
+        var omitted = source.Count - kept;
         var sets = new AgentCompactResultSet[kept];
         for (var ordinal = 0; ordinal < kept; ordinal++)
         {

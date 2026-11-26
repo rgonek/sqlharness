@@ -293,10 +293,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             if (raw is not null)
                 rawFootprint = raw.SnapshotFootprint();
             var exitCode = OperationFailureMapper.Map(exception, phase);
-            var failure = new SqlHarnessOutcome(
-                exitCode,
-                null,
-                SecretRedactor.Redact(exception, knownSecrets))
+            var message = SecretRedactor.Redact(exception, knownSecrets);
+            var failure = new SqlHarnessOutcome(exitCode, null, message,
+                Error: OperationFailureMapper.Describe(exception, message, knownSecrets))
             {
                 MutationOutcomeUnknown = query.UsageOverride == SqlUsage.Mutation &&
                     phase == OperationPhase.Sql && OperationFailureMapper.IsMutationOutcomeUnknown(exception),
@@ -384,10 +383,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         catch (Exception exception)
         {
             var exitCode = OperationFailureMapper.Map(exception, OperationPhase.Validation);
-            return Checked(operation, new SqlHarnessOutcome(
-                exitCode,
-                null,
-                SecretRedactor.Redact(exception, knownSecrets)));
+            var message = SecretRedactor.Redact(exception, knownSecrets);
+            return Checked(operation, new SqlHarnessOutcome(exitCode, null, message,
+                Error: OperationFailureMapper.Describe(exception, message, knownSecrets)));
         }
     }
 
@@ -587,8 +585,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var exitCode = phase == OperationPhase.Artifact
                 ? SqlHarnessExitCode.LocalStorage
                 : OperationFailureMapper.Map(exception, phase);
-            var failure = new SqlHarnessOutcome(exitCode, null, SecretRedactor.Redact(exception, knownSecrets),
-                Error: (exception as ArtifactStoragePreflightException)?.ToError(knownSecrets))
+            var message = SecretRedactor.Redact(exception, knownSecrets);
+            var failure = new SqlHarnessOutcome(exitCode, null, message,
+                Error: OperationFailureMapper.Describe(exception, message, knownSecrets))
             {
                 SessionWarnings = SqlSessionWarningProjection.For(exception),
             };
@@ -833,8 +832,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var exitCode = phase == OperationPhase.Artifact
                 ? SqlHarnessExitCode.LocalStorage
                 : OperationFailureMapper.Map(exception, phase);
-            var failure = new SqlHarnessOutcome(exitCode, null, SecretRedactor.Redact(exception, knownSecrets),
-                Error: (exception as ArtifactStoragePreflightException)?.ToError(knownSecrets))
+            var message = SecretRedactor.Redact(exception, knownSecrets);
+            var failure = new SqlHarnessOutcome(exitCode, null, message,
+                Error: OperationFailureMapper.Describe(exception, message, knownSecrets))
             {
                 SessionWarnings = SqlSessionWarningProjection.For(exception),
             };
@@ -1199,8 +1199,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var exitCode = phase == OperationPhase.Artifact
                 ? SqlHarnessExitCode.LocalStorage
                 : OperationFailureMapper.Map(exception, phase);
-            var failure = new SqlHarnessOutcome(exitCode, null, SecretRedactor.Redact(exception, knownSecrets),
-                Error: (exception as ArtifactStoragePreflightException)?.ToError(knownSecrets))
+            var message = SecretRedactor.Redact(exception, knownSecrets);
+            var failure = new SqlHarnessOutcome(exitCode, null, message,
+                Error: OperationFailureMapper.Describe(exception, message, knownSecrets))
             {
                 SessionWarnings = SqlSessionWarningProjection.For(exception),
             };

@@ -790,7 +790,8 @@ public sealed class McpToolSchemaTests : IDisposable
         }, cancellationToken: CancellationToken.None);
         var fullText = Assert.Single(full.Content.OfType<TextContentBlock>()).Text;
         const string frozenStatementsPage0 = """{"schemaVersion":3,"status":"success","result":{"artifactId":"compact-statement-summary","artifactKind":"compare","statements":[{"variant":"baseline","parameterSet":"set-\u754C\u0022\\","matrixCell":9,"statementOrdinal":4,"statementHash":"hash-\u754C","cpuTimeMilliseconds":null,"elapsedTimeMilliseconds":123,"degreeOfParallelism":null,"topOperators":[{"nodeId":1,"physicalOp":"Index Seek","object":"[dbo].[Sensitive]","index":"IX_Secret","estimatedRows":1,"actualRows":2,"executions":3}],"counterAttribution":"unavailable","hiddenWork":[],"limitations":[],"objectIoAvailability":"unavailable"},{"variant":"candidate","matrixCell":null,"statementOrdinal":0,"statementHash":"hash-two","cpuTimeMilliseconds":456,"elapsedTimeMilliseconds":null,"degreeOfParallelism":null,"topOperators":[],"counterAttribution":"unavailable","hiddenWork":[],"limitations":[],"objectIoAvailability":"unavailable"}],"omittedStatements":0,"planDiagnosticsAvailability":"unavailable","runPlanDiagnostics":[],"planDiagnosticCases":[],"statisticsIoScanCountAvailability":"unavailable","statisticsIoScanCountRuns":[],"omittedStatisticsIoScanCountRuns":0,"omittedRunPlanDiagnostics":0,"omittedPlanDiagnosticCases":0,"evidenceAvailability":"unavailable","continuation":2}}""";
-        Assert.Equal(frozenStatementsPage0, fullText);
+        const string statementsNextCall = ""","nextCall":{"tool":"sqlharness_artifact","arguments":{"id":"compact-statement-summary","section":"statements","cursor":2,"pageSize":2,"maxResultBytes":4096}}""";
+        Assert.Equal(frozenStatementsPage0[..^1] + statementsNextCall + "}", fullText);
         var fullBytes = Encoding.UTF8.GetByteCount(fullText);
         var fullCalls = 1;
         Assert.InRange(fullBytes, 1, 4096);
@@ -831,8 +832,10 @@ public sealed class McpToolSchemaTests : IDisposable
             ("candidate", (string?)"set-c", (int?)2, 1, "hash-three"),
         }, reconstructed);
         Assert.True(compactBytes < fullBytes, $"Compact retrieval {compactBytes} bytes must be smaller than full retrieval {fullBytes} bytes for this fixture.");
-        Assert.Equal(816, compactBytes);
-        Assert.Equal(2019, fullBytes);
+        var summaryNextCall = statementsNextCall.Replace("\"section\":\"statements\"", "\"section\":\"statement-summary\"", StringComparison.Ordinal);
+        Assert.EndsWith(summaryNextCall + "}", firstText, StringComparison.Ordinal);
+        Assert.Equal(816 + Encoding.UTF8.GetByteCount(summaryNextCall), compactBytes);
+        Assert.Equal(2019 + Encoding.UTF8.GetByteCount(statementsNextCall), fullBytes);
         Assert.Equal(2, compactCalls);
         Assert.Equal(2, fullCalls);
         _output.WriteLine($"complete statement retrieval: statement-summary={compactBytes} UTF-8 bytes / {compactCalls} calls; statements={fullBytes} UTF-8 bytes / {fullCalls} calls");
@@ -1927,6 +1930,7 @@ public sealed class McpToolSchemaTests : IDisposable
             var envelope = ServedEnvelope(unknown, "sqlharness_capabilities");
             Assert.Equal("safety_rejected", envelope.GetProperty("error").GetProperty("code").GetString());
             Assert.Contains("inputRootCursor", envelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("bogus", envelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain(SecretValue, envelope.GetRawText(), StringComparison.Ordinal);
         }
     }
@@ -1987,20 +1991,31 @@ public sealed class McpToolSchemaTests : IDisposable
     }
 
     [Theory]
-    [InlineData("sqlharness_query", "{\"sql\":\"SELECT 1\",\"bogus\":1}")]
-    public async Task Unknown_top_level_properties_are_rejected_without_echo(string tool, string argumentsJson)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Unknown_top_level_argument_names_are_reported_without_values(bool requestScoped)
     {
-        await using var served = await ServedCatalog.CreateAsync(Scope());
-        var result = await served.Client.CallToolAsync(
-            tool,
-            (Dictionary<string, object?>)JsonSerializer.Deserialize(
-                argumentsJson,
-                typeof(Dictionary<string, object?>))!,
-            cancellationToken: CancellationToken.None);
-        var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
-        Assert.True(result.IsError == true, text);
-        Assert.DoesNotContain("bogus", text, StringComparison.Ordinal);
-        Assert.DoesNotContain(SecretSql, text, StringComparison.Ordinal);
+        var scope = Scope();
+        var arguments = new Dictionary<string, object?> { ["sql"] = SecretSql, ["bogus"] = SecretValue };
+        if (requestScoped)
+            arguments["target"] = new { profile = ProfileName, vars = new Dictionary<string, string>() };
+        await using var served = requestScoped
+            ? await ServedCatalog.CreateAsync(McpProcessContext.Create(new McpServerOptions
+            {
+                RequestScope = true,
+                AllowedProfiles = [ProfileName],
+            }, () => scope.Profiles))
+            : await ServedCatalog.CreateAsync(scope);
+        var result = await served.Client.CallToolAsync("sqlharness_query", arguments, cancellationToken: CancellationToken.None);
+        Assert.True(result.IsError == true);
+        var envelope = ServedEnvelope(result, "sqlharness_query");
+        var message = envelope.GetProperty("error").GetProperty("message").GetString();
+        Assert.Contains("Unknown argument 'bogus'. Supported arguments:", message, StringComparison.Ordinal);
+        Assert.Contains("parameters", message, StringComparison.Ordinal);
+        if (requestScoped)
+            Assert.Contains("target", message, StringComparison.Ordinal);
+        Assert.DoesNotContain(SecretValue, envelope.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(SecretSql, envelope.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]

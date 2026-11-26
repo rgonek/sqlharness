@@ -49,7 +49,7 @@ public sealed class McpRequestToolHandlers(
         [Description(McpToolCatalog.CellCharactersDescription)] int? maxCellChars = null,
         [Description("Seconds 1..86400; may only lower the process limit.")] int? maxOperationSeconds = null,
         [Description(McpToolCatalog.ResultSetOrdinalsDescription), MaxLength(64)] int[]? resultSetOrdinals = null,
-        [Description("Offline validation only; no execution or writes.")] bool dryRun = false,
+        [Description("Validate offline without executing SQL. Missing SQL parameters are reported by name.")] bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
@@ -85,7 +85,7 @@ public sealed class McpRequestToolHandlers(
         [Description("Result text: 4096..1048576 bytes; default 65536; capped by process limit.")] int? maxResultBytes = null,
         [Description(McpToolCatalog.CellCharactersDescription)] int? maxCellChars = null,
         [Description("Seconds 1..86400; may only lower the process limit.")] int? maxOperationSeconds = null,
-        [Description("Offline validation only; no execution or writes.")] bool dryRun = false,
+        [Description("Validate offline without executing SQL. Missing SQL parameters are reported by name.")] bool dryRun = false,
         CancellationToken ct = default,
         [Description("Optional optimization subject; provide together with scope.")] string? subject = null,
         [Description("Optional optimization scope; provide together with subject.")] string? scope = null,
@@ -111,7 +111,7 @@ public sealed class McpRequestToolHandlers(
         [Description("Result text: 4096..1048576 bytes; default 65536; capped by process limit.")] int? maxResultBytes = null,
         [Description(McpToolCatalog.CellCharactersDescription)] int? maxCellChars = null,
         [Description("Seconds 1..86400; may only lower the process limit.")] int? maxOperationSeconds = null,
-        [Description("Offline validation only; no execution or writes.")] bool dryRun = false,
+        [Description("Validate offline without executing SQL. Missing SQL parameters are reported by name.")] bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
@@ -246,13 +246,15 @@ public sealed class McpRequestToolHandlers(
         string[] knownArguments,
         Func<McpToolHandlers, Task<CallToolResult>> invoke)
     {
+        if (process.Config.Journal.OperationAnnotations &&
+            (command is "sqlharness_query" or "sqlharness_measure" or "sqlharness_compare" or "sqlharness_watch" or "sqlharness_snapshot"))
+            knownArguments = [.. knownArguments, "label", "keep"];
+        if (FindUnknown(ctx, knownArguments) is { } unknown)
+            return Task.FromResult(Failure(unknown.Message, command, process.MaxResultBytes));
+
         McpScope scope;
         try
         {
-            if (process.Config.Journal.OperationAnnotations &&
-                (command is "sqlharness_query" or "sqlharness_measure" or "sqlharness_compare" or "sqlharness_watch" or "sqlharness_snapshot"))
-                knownArguments = [.. knownArguments, "label", "keep"];
-            ThrowUnknown(ctx, knownArguments);
             scope = process.ResolveScope(ParseTarget(ctx, target));
         }
         catch (McpStartupException exception) when (exception.ExposeSafeMessage)
@@ -345,9 +347,16 @@ public sealed class McpRequestToolHandlers(
 
     private static void ThrowUnknown(RequestContext<CallToolRequestParams> ctx, string[] known)
     {
+        if (FindUnknown(ctx, known) is { } unknown)
+            throw unknown;
+    }
+
+    private static McpMappingException? FindUnknown(RequestContext<CallToolRequestParams> ctx, string[] known)
+    {
         foreach (var key in ctx?.Params?.Arguments?.Keys ?? [])
             if (!known.Contains(key, StringComparer.OrdinalIgnoreCase))
-                throw new McpMappingException("Unknown argument. Supported arguments: " + string.Join(", ", known) + ".");
+                return McpMappingException.UnknownArgument(key, known);
+        return null;
     }
 
     private static CallToolResult Failure(string? message, string command, int maxBytes) => McpResultAdapter.Adapt(

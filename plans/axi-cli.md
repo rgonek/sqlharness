@@ -32,3 +32,26 @@ The CLI encoder uses a keyed TOON table when two or more object entries share a 
 Counts use o200k_base. A strict TOON 4.4 decode reproduced the JSON data for all six synthetic reports and the four saved-plan fixtures. The saved plans retained the same output sizes as before the keyed-table change.
 
 Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-keyed` exited 0 after the keyed-table change. Dashboard 574 passed. Core 4968 passed and 11 skipped. MCP 550 passed and 4 skipped. Build and formatting passed.
+
+## Empty query results
+
+- Show empty result sets, missing result sets, and wholly omitted rows explicitly in text output.
+- Verify that the existing MCP result fields distinguish zero returned rows, selection of no result sets, and rows withheld by limits. Run the Windows gate.
+
+Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-empty-20261126` exited 0 on the working tree based on `3e48d16e`. Dashboard 574 passed. Core 4972 passed and 11 skipped. MCP 558 passed and 4 skipped. Build and formatting passed. MCP tests cover empty sets, explicit empty selection, source row limits, and projection omitting all rows of a retained set.
+
+## Recovery for bounded output
+
+- Identify the next artifact page from the shared projected result, using the cursor actually emitted. Preserve transport selectors and budgets.
+- Add MCP next-call arguments and distinguish query row limits from output projection limits in both transports. Keep suggestions optional within the response budget and omit replay advice for mutations.
+- Verify CLI and served MCP output, then run the Windows gate.
+
+Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-recovery-20261126-timing-retry` exited 0 on the working tree based on `3e48d16e`. Dashboard 574 passed. Core 4969 passed and 11 skipped. MCP 555 passed and 4 skipped. Build and formatting passed. The previous run failed a dashboard shutdown timing assertion, which passed in isolation and on the full retry without code changes. The served MCP workflow replayed the supplied next-call arguments to read offline artifact pages.
+
+## Follow-up for CLI and MCP
+
+- Use the shared dry-run validation path to tell callers how to supply missing SQL parameters while preserving the error code and names.
+- Make MCP unknown-argument errors identify normal argument names and list supported fields without echoing argument values. Cover fixed-profile and request-scoped servers.
+- Run focused CLI and served MCP regression tests, then the Windows gate.
+
+Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-shared-20261126-final` exited 0 on the follow-up working tree based on `3e48d16e`. Dashboard 574 passed. Core 4968 passed and 11 skipped. MCP 551 passed and 4 skipped. Build and formatting passed. An offline CLI smoke returned the recovery hint and exit 2 in text, agent JSON, and TOON. The MCP tests exercise both scope modes.

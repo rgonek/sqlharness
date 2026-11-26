@@ -36,6 +36,17 @@ internal static class OperationFailureMapper
         return exception is Npgsql.NpgsqlException and not Npgsql.PostgresException;
     }
 
+    internal static SqlHarnessError? Describe(Exception exception, string safeMessage, IReadOnlyList<string> knownSecrets) =>
+        exception switch
+        {
+            MissingSqlParametersException => SqlHarnessError.From(SqlHarnessExitCode.Safety, safeMessage) with
+            {
+                Hint = MissingSqlParametersException.RecoveryHint,
+            },
+            ArtifactStoragePreflightException storage => storage.ToError(knownSecrets),
+            _ => null,
+        };
+
     internal static SqlHarnessExitCode Map(Exception exception, OperationPhase phase)
     {
         if (PostgresReadOnlyFailure.ContainsReadOnlyViolation(exception))

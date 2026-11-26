@@ -193,6 +193,40 @@ public sealed class AgentOutputTests
     }
 
     [Theory]
+    [InlineData(false, 0, "No result sets.")]
+    [InlineData(true, 0, "0 rows returned.")]
+    [InlineData(true, 3, "0 rows shown.")]
+    public void Text_query_describes_why_there_are_no_rows(bool hasResultSet, int omitted, string expected)
+    {
+        var target = new SqlHarnessTargetIdentityReport("srv", "db", "srv", "db", "profile");
+        var set = new SqlHarnessResultSetReport([new(0, "id", "int", false)], [], omitted, omitted);
+        var report = new SqlHarnessQueryReport(target, "read-only", hasResultSet ? [set] : [], [], 0, 1, "hash", new OutputFootprint(0, 0));
+        var output = new StringWriter();
+        var capture = new OutputCaptureWriter(output);
+
+        new Renderer().Render(new(SqlHarnessExitCode.Success, report, null), OutputMode.Text, capture, "query");
+        capture.Flush();
+
+        Assert.Contains(expected, output.ToString().Split(Environment.NewLine));
+        Assert.Equal(omitted > 0, output.ToString().Contains($"Omitted rows (--max-rows): {omitted}", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Source_row_omission_names_the_query_row_limit()
+    {
+        var target = new SqlHarnessTargetIdentityReport("srv", "db", "srv", "db", "profile");
+        var set = new SqlHarnessResultSetReport([new(0, "id", "int", false)], [new object?[] { 1 }], 3, 2);
+        var report = new SqlHarnessQueryReport(target, "read-only", [set], [], 0, 1, "hash", new OutputFootprint(0, 0));
+        var output = new StringWriter();
+        new Renderer().RenderAgent(new(SqlHarnessExitCode.Success, report, null), "query",
+            new OutputCaptureWriter(output), new AgentOutputOptions());
+
+        using var response = JsonDocument.Parse(output.ToString());
+        Assert.Contains("--max-rows", response.RootElement.GetProperty("help").GetString(), StringComparison.Ordinal);
+        Assert.Equal(JsonValueKind.Null, response.RootElement.GetProperty("truncation").ValueKind);
+    }
+
+    [Theory]
     [InlineData("agent")]
     [InlineData("toon")]
     public async Task Paged_artifact_suggests_the_next_cursor_in_the_requested_format(string format)

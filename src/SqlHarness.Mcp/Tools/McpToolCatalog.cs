@@ -106,7 +106,7 @@ public sealed class McpToolHandlers(
         int? maxOperationSeconds = null,
         [Description(McpToolCatalog.ResultSetOrdinalsDescription), MaxLength(64)]
         int[]? resultSetOrdinals = null,
-        [Description("Offline validation only; no execution or writes.")]
+        [Description("Validate offline without executing SQL. Missing SQL parameters are reported by name.")]
         bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
@@ -336,7 +336,7 @@ public sealed class McpToolHandlers(
         int? maxCellChars = null,
         [Description("Seconds 1..86400; may only lower the process limit.")]
         int? maxOperationSeconds = null,
-        [Description("Offline validation only; no execution or writes.")]
+        [Description("Validate offline without executing SQL. Missing SQL parameters are reported by name.")]
         bool dryRun = false,
         CancellationToken ct = default,
         [Description("Optional optimization subject; provide together with scope.")]
@@ -386,7 +386,7 @@ public sealed class McpToolHandlers(
         int? maxCellChars = null,
         [Description("Seconds 1..86400; may only lower the process limit.")]
         int? maxOperationSeconds = null,
-        [Description("Offline validation only; no execution or writes.")]
+        [Description("Validate offline without executing SQL. Missing SQL parameters are reported by name.")]
         bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
@@ -613,7 +613,7 @@ public sealed class McpToolHandlers(
     /// <summary>
     /// Rejects unknown argument keys before any mapping or execution. Keys
     /// compare case-insensitively (matching binder behavior); the rejection
-    /// lists supported names only and never echoes values.
+    /// names the rejected field and lists supported names without echoing values.
     /// </summary>
     private void ThrowIfUnknown(RequestContext<CallToolRequestParams> ctx, string[] known)
     {
@@ -636,7 +636,7 @@ public sealed class McpToolHandlers(
                 recognized = true;
 
             if (!recognized)
-                throw new McpMappingException("Unknown argument. Supported arguments: " + string.Join(", ", known) + ".");
+                throw McpMappingException.UnknownArgument(key, _acceptRequestScope ? [.. known, "target"] : known);
         }
     }
 
@@ -680,7 +680,7 @@ public sealed class McpToolHandlers(
             var outcome = await run(linked.Token);
             // Same rule as RunDbAsync: a non-success outcome under a cancelled token is a cancellation.
             linked.Token.ThrowIfCancellationRequested();
-            return await McpResultAdapter.AdaptAndCompleteAsync(outcome, command, budget);
+            return await McpResultAdapter.AdaptAndCompleteAsync(outcome, command, budget, arguments: context?.Params?.Arguments);
         }
         catch (OperationCanceledException)
         {
@@ -766,7 +766,7 @@ public sealed class McpToolHandlers(
                 linked.Token.ThrowIfCancellationRequested();
             if (outcome.Report is not MutationBrokerResult && !linked.IsCancellationRequested)
                 await progress.ReportAsync(context, command, McpProgressReporter.Finished, linked.Token);
-            return await McpResultAdapter.AdaptAndCompleteAsync(outcome, command, budget, querySelection?.Invoke());
+            return await McpResultAdapter.AdaptAndCompleteAsync(outcome, command, budget, querySelection?.Invoke(), context?.Params?.Arguments);
         }
         catch (OperationCanceledException)
         {
@@ -877,10 +877,10 @@ public static class McpToolCatalog
     public const string ArtifactParameterSetDescription = "plan measure parameter-set name.";
     public const string ArtifactRepetitionDescription = "plan repetition; default last measured; missing plan stays missing.";
     public const string ArtifactPageSizeDescription = "Max 512; defaults matrix-cells/operators 32, statements/statement-summary/plan 128; byte budget may return fewer.";
-    public const string ArtifactDescription = "Saved artifact offline; maxResultBytes defaults to 65536, capped by process limit. Use continuation for pages. Plan clipping gives omittedChildCount/omittedSubtreeCount; statements pages give exact source identities.";
+    public const string ArtifactDescription = "Saved artifact offline; maxResultBytes defaults to 65536, capped by process limit. Follow nextCall when present or pass continuation as cursor. Plan clipping gives omittedChildCount/omittedSubtreeCount; statements pages give exact source identities.";
     public const string WatchDescription = "Poll a bounded query until its stop condition or duration limit. Poll output has no continuation; inspect emitted polls, source omissions, and projection omissions in this response.";
     public const string ResultSetOrdinalsDescription = "Zero-based unique non-negative source ordinals; max 64; checked after execution.";
-    public const string QueryDescription = "Duration per execution, not benchmark evidence. Estimated rows are optimizer estimates; actualRows observed; executions count operators. Dry-run: validation: passed; execution: not-run. resultSetOrdinals: null preserves output, [] selects none; source order. Success adds sourceResultSetCount, selectedResultSetOrdinals and queryHash (uppercase SHA-256 of exact resolved SQL UTF-8).";
+    public const string QueryDescription = "Duration per execution, not benchmark evidence. Estimated rows are optimizer estimates; actualRows observed; executions count operators. Dry-run: validation: passed; execution: not-run. Output help distinguishes row limits from preview limits. resultSetOrdinals: null preserves output, [] selects none; source order. Success adds sourceResultSetCount, selectedResultSetOrdinals and queryHash (uppercase SHA-256 of exact resolved SQL UTF-8).";
     public const string PlanDescription = "Distill a plan document offline. includeText (default true) returns bounded statement text and predicates; false returns metadata only. Clipped nodes report omittedChildCount and omittedSubtreeCount.";
     public const string RepetitionDescription = "Measured repetition for section=plan; default is the identified last measured run. A run without a saved plan reports missing evidence, never an earlier plan.";
     private const string AnnotationToolName = "sqlharness_annotate";

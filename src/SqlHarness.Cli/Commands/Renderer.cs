@@ -46,11 +46,14 @@ public sealed class Renderer
         {
             output.WriteLine($"Target: {query.Target.ActualServer}/{query.Target.ActualDatabase} ({query.Target.Mode})");
             output.WriteLine($"Statement: {query.StatementClassification}; duration: {query.DurationMilliseconds} ms");
+            if (query.ResultSets.Count == 0) output.WriteLine("No result sets.");
             foreach (var set in query.ResultSets)
             {
                 output.WriteLine(string.Join("\t", set.Columns.Select(c => c.Name)));
                 foreach (var row in set.Rows) output.WriteLine(string.Join("\t", row.Select(Value)));
-                if (set.OmittedRowCount > 0) output.WriteLine($"Omitted rows: {set.OmittedRowCount}");
+                if (set.Rows.Count == 0)
+                    output.WriteLine(set.OmittedRowCount > 0 ? "0 rows shown." : "0 rows returned.");
+                if (set.OmittedRowCount > 0) output.WriteLine($"Omitted rows (--max-rows): {set.OmittedRowCount}");
             }
             foreach (var message in query.Messages) output.WriteLine(message);
         }
@@ -73,7 +76,11 @@ public sealed class Renderer
         else if (mode == OutputMode.Text && report is SqlHarnessCapabilities capabilities)
             output.WriteLine($"SQLHarness {capabilities.Version} ({capabilities.BuildId}); contract {capabilities.ContractVersion}; commands: {string.Join(", ", capabilities.Commands.Select(c => c.Name))}");
         if (!string.IsNullOrWhiteSpace(outcome.SafeError))
+        {
             output.WriteLine($"SQLHarness {outcome.ExitCode}: {SecretRedactor.Redact(outcome.SafeError, [])}");
+            if (outcome.MachineError?.Hint is { } hint)
+                output.WriteLine(SecretRedactor.Redact(hint, []));
+        }
     }
 
     public void RenderError(SqlHarnessExitCode exitCode, string message, OutputMode mode, string command, OutputCaptureWriter output, SqlHarnessError? structuredError = null, AgentOutputOptions? agentOptions = null)
@@ -184,9 +191,11 @@ public sealed class Renderer
                 truncated ? new { omittedItems = omitted, detailLimit, maxCellChars = requestedCellChars } : null,
                 outcome.OperationRef, outcome.ParentOperationRef);
             var nextPage = ArtifactNextPage(result, artifactRequest, mode, options);
-            var help = nextPage ?? (truncated && report is not null && command != "mutation"
-                ? "For a larger preview, increase --max-output-bytes or --max-cell-chars as needed, within the limits shown in command help."
-                : null);
+            var preview = omitted > errorOmitted && report is not null && command != "mutation"
+                ? "For projection omissions, increase --max-output-bytes or --max-cell-chars within the command limits."
+                : null;
+            var rowLimit = command == "query" ? AgentOutputRecovery.QueryRowLimitHelp(result, "--max-rows") : null;
+            var help = nextPage ?? (rowLimit is not null && preview is not null ? $"{rowLimit} {preview}" : rowLimit ?? preview);
             var bytes = Encode(envelope with { Help = help });
             if (help is not null && bytes.Length + lineEndingBytes > requestedBytes)
             {
@@ -308,22 +317,9 @@ public sealed class Renderer
 
     private static string? ArtifactNextPage(object? result, SqlHarnessArtifactReadOperation? request, OutputMode mode, AgentOutputOptions options)
     {
-        var cursor = result switch
-        {
-            ArtifactOperatorsSection page => page.Continuation,
-            ArtifactPlanSection page => page.Continuation,
-            ArtifactStatementsSection page => page.Continuation,
-            ArtifactStatementSummarySection page => page.Continuation,
-            ArtifactMatrixCellsSection page => page.Continuation,
-            CompareMatrixBenchmarkSummary matrix => matrix.Continuation,
-            _ => null,
-        };
-        if (cursor is null || (request is not null && cursor == (request.Cursor ?? 0)))
+        var page = AgentArtifactContinuation.From(result);
+        if (page is null || (request is not null && page.Cursor <= (request.Cursor ?? 0)))
             return null;
-        var artifactId = request?.ArtifactId ?? (result as CompareMatrixBenchmarkSummary)?.MatrixArtifactId;
-        if (artifactId is null)
-            return null;
-        var section = request?.Section ?? ArtifactReader.MatrixCellsSection;
 
         static string Argument(string value, string placeholder) =>
             value.Length > 0 && value[0] != '-' && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.')
@@ -336,7 +332,7 @@ public sealed class Renderer
         if (selector?.Repetition is { } repetition) flags += $" --repetition {repetition}";
         if (request?.IncludeText == true) flags += " --include-text";
         var format = mode == OutputMode.Toon ? "toon" : "agent";
-        return FormattableString.Invariant($"sqlharness artifact {Argument(artifactId, "\"<artifact-id>\"")} --section {section} --cursor {cursor} --output {format} --max-output-bytes {options.MaximumBytes} --max-cell-chars {options.MaximumCellCharacters}{flags}");
+        return FormattableString.Invariant($"sqlharness artifact {Argument(page.ArtifactId, "\"<artifact-id>\"")} --section {page.Section} --cursor {page.Cursor} --output {format} --max-output-bytes {options.MaximumBytes} --max-cell-chars {options.MaximumCellCharacters}{flags}");
     }
 
     private static object? ProjectSummary(object? report) => report switch

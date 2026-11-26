@@ -49,6 +49,8 @@ public sealed class McpDryRunMissingParameterTests : IDisposable
         Assert.True(missing.IsError);
         Assert.Contains("missing_parameters", missing.Text, StringComparison.Ordinal);
         Assert.Contains("id", missing.Text, StringComparison.Ordinal);
+        using var rejected = JsonDocument.Parse(missing.Text);
+        Assert.Contains("parameters", rejected.RootElement.GetProperty("error").GetProperty("hint").GetString(), StringComparison.Ordinal);
         Assert.False(supplied.IsError);
         using var document = JsonDocument.Parse(supplied.Text);
         Assert.Equal("query", document.RootElement.GetProperty("result").GetProperty("command").GetString());

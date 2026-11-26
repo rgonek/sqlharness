@@ -586,6 +586,7 @@ public sealed class DryRunCommandTests : IDisposable
         var message = AssertRejected(run, "missing_parameters", "id");
         Assert.Equal("safety_rejected", Report(run.Output).GetProperty("error").GetProperty("code").GetString());
         Assert.DoesNotContain("@id", message, StringComparison.Ordinal);
+        Assert.Contains("--param", Report(run.Output).GetProperty("error").GetProperty("hint").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

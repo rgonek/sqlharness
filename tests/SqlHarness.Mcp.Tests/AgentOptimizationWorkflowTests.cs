@@ -180,6 +180,7 @@ public sealed class AgentOptimizationWorkflowTests
             var rows = new List<JsonElement>();
             var responseBytes = new List<int>();
             int? cursor = firstCursor;
+            Dictionary<string, object?>? suggestedArguments = null;
             while (rows.Count < 4 && responseBytes.Count < maximumPages)
             {
                 var arguments = new Dictionary<string, object?>
@@ -191,7 +192,7 @@ public sealed class AgentOptimizationWorkflowTests
                 };
                 if (cursor is int current)
                     arguments["cursor"] = current;
-                var result = await session.Call("sqlharness_artifact", arguments);
+                var result = await session.Call("sqlharness_artifact", suggestedArguments ?? arguments);
                 Assert.False(result.IsError == true, Text(result));
                 var text = Text(result);
                 responseBytes.Add(Encoding.UTF8.GetByteCount(text));
@@ -202,7 +203,19 @@ public sealed class AgentOptimizationWorkflowTests
                 Assert.True(rows.Count >= 4 || next is int,
                     $"Statement pagination exhausted after {rows.Count} of 4 expected rows.");
                 if (next is int continuation)
+                {
                     Assert.True(continuation > (cursor ?? 0), $"Statement continuation did not advance from {cursor} to {continuation}.");
+                    var call = envelope.GetProperty("nextCall");
+                    Assert.Equal("sqlharness_artifact", call.GetProperty("tool").GetString());
+                    var nextArguments = call.GetProperty("arguments");
+                    Assert.Equal(artifactId, nextArguments.GetProperty("id").GetString());
+                    Assert.Equal("statements", nextArguments.GetProperty("section").GetString());
+                    Assert.Equal(continuation, nextArguments.GetProperty("cursor").GetInt32());
+                    Assert.Equal(1, nextArguments.GetProperty("pageSize").GetInt32());
+                    Assert.Equal(budget, nextArguments.GetProperty("maxResultBytes").GetInt32());
+                    suggestedArguments = nextArguments.EnumerateObject()
+                        .ToDictionary(property => property.Name, property => (object?)property.Value.Clone());
+                }
                 else
                     Assert.Equal(4, rows.Count);
                 cursor = next;
