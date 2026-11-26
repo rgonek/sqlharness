@@ -162,13 +162,13 @@ internal sealed class MutationBroker
     }
 
     internal McpBrokerBegin BeginMcp(MutationRequest request, MutationDecisionKind kind, TimeSpan ttl,
-        PendingMutationView view, CancellationToken stopping, Action? onAccepted = null, DateTimeOffset? operationDeadline = null)
+        PendingMutationView view, CancellationToken stopping, Action? onAccepted = null, DateTimeOffset? operationDeadline = null, CancellationToken requestAborted = default)
     {
         stopping.ThrowIfCancellationRequested();
         if (kind == MutationDecisionKind.Execute)
         {
             NotifyAccepted(onAccepted);
-            return new(null, StartImmediateExecution(request, view.RequestId, stopping, operationDeadline));
+            return new(null, StartImmediateExecution(request, view.RequestId, stopping, operationDeadline, requestAborted));
         }
         if (kind != MutationDecisionKind.AskOperator)
             return new(null, SubmitAsync(request, kind, ttl, view, stopping, onAccepted));
@@ -351,12 +351,14 @@ internal sealed class MutationBroker
         return denied is not null;
     }
 
-    private Task<MutationBrokerResult> StartImmediateExecution(MutationRequest request, string requestId, CancellationToken ct, DateTimeOffset? operationDeadline = null)
+    private Task<MutationBrokerResult> StartImmediateExecution(MutationRequest request, string requestId, CancellationToken ct, DateTimeOffset? operationDeadline = null, CancellationToken requestAborted = default)
     {
         ct.ThrowIfCancellationRequested();
+        requestAborted.ThrowIfCancellationRequested();
         lock (_gate)
         {
             ct.ThrowIfCancellationRequested();
+            requestAborted.ThrowIfCancellationRequested();
             if (operationDeadline is { } deadline && time.GetUtcNow() >= deadline)
                 return Task.FromResult(Result(MutationStatus.Timeout));
             if (!_executingProfiles.Add(request.Profile)) return Task.FromResult(Result(MutationStatus.Busy));

@@ -33,6 +33,21 @@ public sealed class MutationJournalTests
     }
 
     [Fact]
+    public void Late_dashboard_denial_fills_click_without_changing_terminal_denial_or_times()
+    {
+        using var temp = new JournalTempDirectory();
+        var journal = Open(temp);
+        journal.RecordMutation(Record("denied-late"));
+        journal.UpdateMutation("denied-late", "denied", MutationStatus.Denied, null, JournalTestData.T0.AddSeconds(1));
+        var before = JournalDb.Rows(temp.DatabasePath, "SELECT state, status, verification, decided_at, finished_at FROM mutation_requests").Single();
+        Assert.Null(before["verification"]);
+        journal.UpdateMutation("denied-late", "denied", null, "click", JournalTestData.T0.AddSeconds(2));
+        var after = JournalDb.Rows(temp.DatabasePath, "SELECT state, status, verification, decided_at, finished_at FROM mutation_requests").Single();
+        Assert.Equal("click", after["verification"]);
+        foreach (var field in new[] { "state", "status", "decided_at", "finished_at" }) Assert.Equal(before[field], after[field]);
+    }
+
+    [Fact]
     public async Task Late_queued_approval_event_cannot_replace_a_completed_mcp_result()
     {
         using var temp = new JournalTempDirectory();

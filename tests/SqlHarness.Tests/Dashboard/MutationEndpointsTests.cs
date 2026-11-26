@@ -63,6 +63,39 @@ public sealed class MutationEndpointsTests
     }
 
     [Fact]
+    public async Task Mcp_begin_cancelled_after_sending_returns_unknown_outcome()
+    {
+        using var home = new TempHome();
+        var token = DashboardToken.LoadOrCreate(home.Path);
+        using var held = DashboardLock.TryAcquire(home.Path)!;
+        var current = ProcessInfo.Current.Get(Environment.ProcessId);
+        held.Publish(new DashboardEndpoint(Environment.ProcessId, current?.StartedAt, 47899, token));
+        var handler = new WaitAfterBodyHandler();
+        var client = new HttpMutationBrokerClient(() => new SqlHarnessConfig(), home.Path, ProcessInfo.Current,
+            new RecordingLauncher(), handlerFactory: () => handler);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var begin = client.BeginAsync(Request(), DateTimeOffset.UtcNow.AddMinutes(1), cancellation.Token);
+        await handler.Sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        Assert.Equal(MutationStatus.OutcomeUnknown, (await begin).Result!.Status);
+    }
+
+    [Fact]
+    public async Task Mcp_begin_cancelled_before_sending_remains_cancelled()
+    {
+        using var home = new TempHome();
+        var token = DashboardToken.LoadOrCreate(home.Path);
+        using var held = DashboardLock.TryAcquire(home.Path)!;
+        var current = ProcessInfo.Current.Get(Environment.ProcessId);
+        held.Publish(new DashboardEndpoint(Environment.ProcessId, current?.StartedAt, 47899, token));
+        var client = new HttpMutationBrokerClient(() => new SqlHarnessConfig(), home.Path, ProcessInfo.Current,
+            new RecordingLauncher(), handlerFactory: () => new WaitAfterBodyHandler());
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.BeginAsync(Request(), DateTimeOffset.UtcNow.AddMinutes(1), cancellation.Token));
+    }
+
+    [Fact]
     public async Task Mcp_channel_requires_bearer_and_cannot_be_decided_by_dashboard()
     {
         using var home = new TempHome();
@@ -611,6 +644,76 @@ public sealed class MutationEndpointsTests
     }
 
     [Fact]
+    public async Task Mcp_automatic_abort_before_claim_records_cancelled_without_execution()
+    {
+        using var home = new TempHome();
+        ConfigureHome(home);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
+            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var calls = 0;
+        await using var dashboard = await StartMutationDashboard(home, onExecute: () => Interlocked.Increment(ref calls),
+            afterPreparedWithToken: token =>
+            {
+                cancellation.Cancel();
+                if (!SpinWait.SpinUntil(() => token.IsCancellationRequested, TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("The server did not observe request cancellation.");
+            });
+        var (server, client) = dashboard;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
+        var request = Wire(Request());
+        request["mcpDeadline"] = DateTimeOffset.UtcNow.AddMinutes(1);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.PostAsJsonAsync("/api/mutations/mcp", request, cancellation.Token));
+        var requestId = await WaitForRequestId(client);
+        Assert.Equal("cancelled", await WaitForRequestState(client, requestId));
+        Assert.Equal(0, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public async Task Mcp_automatic_abort_after_claim_preserves_terminal_journal_result()
+    {
+        using var home = new TempHome();
+        ConfigureHome(home);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
+            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var calls = 0;
+        await using var dashboard = await StartMutationDashboard(home, onExecute: () =>
+        {
+            Interlocked.Increment(ref calls);
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Execution gate timed out.");
+        });
+        var (server, client) = dashboard;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
+        var request = Wire(Request());
+        request["mcpDeadline"] = DateTimeOffset.UtcNow.AddMinutes(1);
+        var submit = client.PostAsJsonAsync("/api/mutations/mcp", request, cancellation.Token);
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            var requestId = await WaitForRequestId(client);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => submit);
+            release.Set();
+            string? state = null;
+            for (var attempt = 0; attempt < 100; attempt++)
+            {
+                state = await ReadRequestState(client, requestId);
+                if (state == "succeeded") break;
+                await Task.Delay(10);
+            }
+            Assert.Equal("succeeded", state);
+            Assert.Equal(1, Volatile.Read(ref calls));
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
     public async Task Cancelling_a_joined_submit_terminalizes_only_its_journal_row()
     {
         using var home = new TempHome();
@@ -653,10 +756,10 @@ public sealed class MutationEndpointsTests
     }
 
     private static async Task<DashboardServerTests.AuthenticatedDashboard> StartMutationDashboard(TempHome home,
-        Action? afterPrepared = null, Action? onExecute = null)
+        Action? afterPrepared = null, Action? onExecute = null, Action<CancellationToken>? afterPreparedWithToken = null)
     {
         var profiles = () => ProfileStore.Load(Path.Combine(home.Path, "targets.json"));
-        var module = new TestMutationModule(new SqlHarnessModule(profiles), afterPrepared, onExecute);
+        var module = new TestMutationModule(new SqlHarnessModule(profiles), afterPrepared, onExecute, afterPreparedWithToken);
         var config = SqlHarnessConfigLoader.Load(Path.Combine(home.Path, "config.json")).Config;
         var journal = ActivityJournal.Open(home.DatabasePath, config.Journal, TextWriter.Null, TimeProvider.System);
         return await DashboardServerTests.StartAuthenticated(home, options => options with
@@ -747,7 +850,7 @@ public sealed class MutationEndpointsTests
     private sealed record ErrorBody(string Error);
     private sealed record StatusErrorBody(string Status, string Error, string Message);
 
-    private sealed class TestMutationModule(ISqlHarnessModule core, Action? afterPrepared = null, Action? onExecute = null) : ISqlHarnessModule
+    private sealed class TestMutationModule(ISqlHarnessModule core, Action? afterPrepared = null, Action? onExecute = null, Action<CancellationToken>? afterPreparedWithToken = null) : ISqlHarnessModule
     {
         public Task<SqlHarnessOutcome> ExecuteAsync(SqlHarnessOperation operation, CancellationToken ct = default)
         {
@@ -762,7 +865,11 @@ public sealed class MutationEndpointsTests
         private async Task<SqlHarnessOutcome> ExecuteCoreAsync(SqlHarnessOperation operation, CancellationToken ct)
         {
             var outcome = await core.ExecuteAsync(operation, ct);
-            if (operation is SqlHarnessMutationOperation { DryRun: false }) afterPrepared?.Invoke();
+            if (operation is SqlHarnessMutationOperation { DryRun: false })
+            {
+                afterPrepared?.Invoke();
+                afterPreparedWithToken?.Invoke(ct);
+            }
             return outcome;
         }
 
@@ -775,6 +882,18 @@ public sealed class MutationEndpointsTests
     {
         public DashboardLaunchIdentity Launch(DashboardLaunchCommand command, string workingDirectory) =>
             throw new InvalidOperationException("Autostart must be disabled in this test.");
+    }
+
+    private sealed class WaitAfterBodyHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Sent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            _ = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            Sent.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        }
     }
 
     private sealed class DropAfterBodyHandler : HttpMessageHandler
