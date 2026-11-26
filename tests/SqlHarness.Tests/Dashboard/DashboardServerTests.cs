@@ -412,7 +412,7 @@ public sealed class DashboardServerTests
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.PostAsync("/api/sessions", null)).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.DeleteAsync("/api/operations/1")).StatusCode);
         var writes = server.Endpoints.Where(endpoint => endpoint.Methods.Any(method => method is not "GET" and not "HEAD")).ToArray();
-        Assert.Equal(11, writes.Length);
+        Assert.Equal(14, writes.Length);
         Assert.Equal(["PUT"], Assert.Single(writes, endpoint => endpoint.Route == "/api/profiles").Methods);
         var settingsPut = Assert.Single(writes, endpoint => endpoint.Route == "/api/settings");
         Assert.Equal(["PUT"], settingsPut.Methods);
@@ -434,6 +434,9 @@ public sealed class DashboardServerTests
         Assert.Equal(["POST"], mutationApprove.Methods);
         var mutationDeny = Assert.Single(writes, endpoint => endpoint.Route == "/api/mutations/{id}/deny");
         Assert.Equal(["POST"], mutationDeny.Methods);
+        Assert.Equal(["POST"], Assert.Single(writes, endpoint => endpoint.Route == "/api/mutations/mcp").Methods);
+        Assert.Equal(["POST"], Assert.Single(writes, endpoint => endpoint.Route == "/api/mutations/mcp/{id}/decide").Methods);
+        Assert.Equal(["POST"], Assert.Single(writes, endpoint => endpoint.Route == "/api/mutations/mcp/{id}/cancel").Methods);
         Assert.Contains(server.Endpoints, endpoint => endpoint.Route == "/api/mutations/events" && endpoint.Methods.SequenceEqual(["GET"]));
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.PutAsync("/api/sessions", null)).StatusCode);
         Assert.Contains(server.Endpoints, endpoint => endpoint.Route == "/api/live");
