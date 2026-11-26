@@ -16,7 +16,7 @@ Plan [126](126-dashboard-quality-iteration.md): **COMPLETE / INTEGRATED** — re
 
 ## In progress
 
-[MCP mutation elicitation](../docs/superpowers/plans/2026-11-25-mcp-mutation-elicitation.md): **VERIFIED ON FEATURE BRANCH** — Sol low whole-branch review approved and Windows gate passed on `8f4a8b26`; integration pending.
+[MCP mutation elicitation](../docs/superpowers/plans/2026-11-25-mcp-mutation-elicitation.md): **INTEGRATED** — Sol low whole-branch review approved. Windows gate passed on `main` at `41a9c114`.
 
 
 | Plan | Scope | Dependencies | Status |
