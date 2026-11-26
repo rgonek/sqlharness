@@ -26,23 +26,31 @@ Choose the channel automatically when approval is required. Honor policy denials
 
 Files: `src/SqlHarness.Dashboard/Mutations/MutationBroker.cs`, `MutationEndpoints.cs`, `HttpMutationBrokerClient.cs`, and the existing broker tests and contracts.
 
-- [ ] Add broker tests that reserve an MCP request, reject a dashboard decision against it, race two MCP decisions, and observe one execution. Add timeout, denial and policy recheck cases with a fake executor.
-- [ ] Run the broker tests and confirm the new cases fail before implementation.
-- [ ] Add explicit dashboard and MCP channel values to broker pending state. Expose authenticated begin and decide operations for the MCP channel. Begin uses existing admission and returns either a terminal outcome or a handle with the broker-owned review payload and deadline. Decide validates the handle, channel and deadline under the same lock as the state transition. Reuse the existing executor and audit the channel. Preserve the existing submission API for dashboard callers.
-- [ ] Run the broker and endpoint tests. Verify dashboard submission and decisions retain their existing behavior.
+- [x] Add broker tests that reserve an MCP request, reject a dashboard decision against it, race two MCP decisions, and observe one execution. Add timeout, denial and policy recheck cases with a fake executor.
+- [x] Run the broker tests and confirm the new cases fail before implementation.
+- [x] Add explicit dashboard and MCP channel values to broker pending state. Expose authenticated begin and decide operations for the MCP channel. Begin uses existing admission and returns either a terminal outcome or a handle with the broker-owned review payload and deadline. Decide validates the handle, channel and deadline under the same lock as the state transition. Reuse the existing executor and audit the channel. Preserve the existing submission API for dashboard callers.
+- [x] Run the broker and endpoint tests. Verify dashboard submission and decisions retain their existing behavior.
 
 ## Task 2 — MCP tool interaction
 
 Files: `src/SqlHarness.Mcp/Tools/McpToolCatalog.cs`, existing MCP host wiring, and `tests/SqlHarness.Mcp.Tests/`.
 
-- [ ] Add stdio cases for `2026-07-28` with `input_required`, the handshake revisions with `elicitation/create`, and clients without form capability. Exercise accept, deny, dismissal, changed arguments, foreign continuation, simultaneous replay and EOF using a synthetic broker. Assert dry run submits nothing, rejection never switches channel, and acceptance returns the existing terminal result envelope.
-- [ ] Run the focused MCP cases and confirm the new cases fail before implementation.
-- [ ] Call the existing broker submission path for clients without form support. For form-capable requests, present the admitted broker payload with approve and deny choices. For MRTR, validate the originating connection, request arguments and single-use opaque continuation before forwarding the decision. Keep the pending state bound to the original deadline and host lifetime. Ensure shutdown can cancel pending requests and preserve the journal reference and result across the continuation.
-- [ ] Run MCP and broker tests. Exercise the form end to end in a real client on a synthetic target and record client version, negotiated protocol, visible prompt, decision and execution count.
+- [x] Add stdio cases for `2026-07-28` with `input_required`, the handshake revisions with `elicitation/create`, and clients without form capability. Exercise accept, deny, dismissal, changed arguments, foreign continuation, simultaneous replay and EOF using a synthetic broker. Assert dry run submits nothing, rejection never switches channel, and acceptance returns the existing terminal result envelope.
+- [x] Run the focused MCP cases and confirm the new cases fail before implementation.
+- [x] Call the existing broker submission path for clients without form support. For form-capable requests, present the admitted broker payload with approve and deny choices. For MRTR, validate the originating connection, request arguments and single-use opaque continuation before forwarding the decision. Keep the pending state bound to the original deadline and host lifetime. Ensure shutdown can cancel pending requests and preserve the journal reference and result across the continuation.
+- [x] Run MCP and broker tests. Exercise the form end to end in a real client on a synthetic target and record client version, negotiated protocol, visible prompt, decision and execution count.
 
 ## Task 3 — Contracts and final verification
 
 - [x] Update `AGENTS.md`, `docs/mcp.md`, `docs/mcp/tools.md`, `docs/mcp/runtime.md`, mutation tool descriptions and capabilities, and affected README and skill guidance. Explain the automatic channel rule, accepted decision source and terminal outcomes. Align audit presentation with the broker channel value.
-- [ ] Run `pwsh ./scripts/format-changed.ps1 -Mode branch -BaseRef main`, `git diff --check`, and Windows `just verify`. Record the revision and exit codes. Check the plan index when work lands.
+- [x] Run `pwsh ./scripts/format-changed.ps1 -Mode branch -BaseRef main`, `git diff --check`, and Windows `just verify`. Record the revision and exit codes. Check the plan index when work lands.
 
-Feature-branch implementation is pending final review and full verification; no integration is claimed.
+## Verification
+
+The feature branch passed the Terra high implementation and Sol low task and whole-branch review workflow. The final checked product revision was `8f4a8b26`.
+
+- Windows `just verify` exited 0 in an isolated checkout. UI passed 574 tests, Core passed 4955 with 11 skipped, and MCP passed 550 with 4 skipped, including the Windows published single-file smoke. Vitest ran with two workers.
+- Branch formatting against `6b690315` passed for all 19 changed C# files. `git diff --check` exited 0.
+- Codex CLI 0.172.0 negotiated `2025-06-18` in the interactive synthetic check and displayed the exact approval request. Approval produced one simulated execution, no dashboard submissions, and a v3 success result. The newer protocol was exercised through stdio tests.
+
+The reviewed and verified implementation remains on the feature branch.
