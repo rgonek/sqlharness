@@ -109,6 +109,33 @@ public sealed class MutationBrokerTests
     }
 
     [Fact]
+    public void Mcp_automatic_admission_observes_request_abort_before_claim()
+    {
+        var calls = 0;
+        var broker = Broker(new ManualTimeProvider(Start), (_, _) => { calls++; return Task.FromResult(Success()); });
+        var request = Request();
+        using var abort = new CancellationTokenSource();
+        Assert.ThrowsAny<OperationCanceledException>(() => broker.BeginMcp(request, MutationDecisionKind.Execute, Ttl,
+            View("automatic", request), default, onAccepted: abort.Cancel, operationDeadline: Start + Ttl, requestAborted: abort.Token));
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task Mcp_pending_approval_is_owned_by_broker_after_begin_request_ends()
+    {
+        var calls = 0;
+        var broker = Broker(new ManualTimeProvider(Start), (_, _) => { calls++; return Task.FromResult(Success()); });
+        var request = Request();
+        using var abort = new CancellationTokenSource();
+        var begin = broker.BeginMcp(request, MutationDecisionKind.AskOperator, Ttl,
+            View("reserved", request), default, operationDeadline: Start + Ttl, requestAborted: abort.Token);
+        Assert.NotNull(begin.Pending);
+        abort.Cancel();
+        Assert.Equal(MutationStatus.Success, (await broker.DecideMcpAsync("reserved", true))!.Status);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public async Task Journal_link_failure_does_not_change_approval_or_execution()
     {
         var broker = new MutationBroker(TimeProvider.System, (_, _) => Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, null)));

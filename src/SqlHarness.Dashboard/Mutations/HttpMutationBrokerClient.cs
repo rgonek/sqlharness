@@ -135,7 +135,7 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
     public async Task<McpMutationBeginResult> BeginAsync(MutationRequest request, DateTimeOffset deadline, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var (response, failure) = await SendMcpAsync("/api/mutations/mcp", new TrackedJsonContent(request, deadline), ct).ConfigureAwait(false);
+        var (response, failure) = await SendMcpAsync("/api/mutations/mcp", new TrackedJsonContent(request, deadline), ct, begin: true).ConfigureAwait(false);
         if (failure is not null) return new(null, failure);
         try
         {
@@ -171,10 +171,11 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
         return Result(MutationStatus.OutcomeUnknown, null);
     }
 
-    private async Task<(string? Response, MutationBrokerResult? Failure)> SendMcpAsync(string path, HttpContent content, CancellationToken ct)
+    private async Task<(string? Response, MutationBrokerResult? Failure)> SendMcpAsync(string path, HttpContent content, CancellationToken ct, bool begin = false)
     {
         using (content)
         {
+            ct.ThrowIfCancellationRequested();
             var config = _loadConfig();
             var endpoint = DashboardLock.ReadRunning(_home, _processes);
             if (endpoint is null && config.Dashboard.AutoStart)
@@ -213,7 +214,12 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
                 }
                 return (body, null);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                if (begin && content is TrackedJsonContent { SerializationStarted: true })
+                    return (null, Result(MutationStatus.OutcomeUnknown, "The dashboard connection ended; check mutation history before retrying."));
+                throw;
+            }
             catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException)
             {
                 return (null, Result(MutationStatus.OutcomeUnknown, "The dashboard connection ended; check mutation history before retrying."));

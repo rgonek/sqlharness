@@ -152,9 +152,19 @@ internal static class MutationEndpoints
         {
             if (decision.Kind == MutationDecisionKind.AskOperator)
                 services.Journal.UpdateMutation(id, "pending", null, "mcp", services.Time.GetUtcNow());
-            var begin = services.Broker.BeginMcp(request, decision.Kind,
-                TimeSpan.FromSeconds(config.Mutations.ApprovalTimeoutSeconds), view, services.Stopping,
-                () => services.Journal.LinkMutation(id, operationRef, request.Digest, preparationToken), mcpDeadline);
+            McpBrokerBegin begin;
+            try
+            {
+                begin = services.Broker.BeginMcp(request, decision.Kind,
+                    TimeSpan.FromSeconds(config.Mutations.ApprovalTimeoutSeconds), view, services.Stopping,
+                    () => services.Journal.LinkMutation(id, operationRef, request.Digest, preparationToken), mcpDeadline,
+                    context.RequestAborted);
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                services.Journal.UpdateMutation(id, "cancelled", null, null, services.Time.GetUtcNow());
+                throw;
+            }
             if (begin.Pending is { } pending)
             {
                 var registration = context.RequestAborted.Register(() => _ = services.Broker.CancelMcpAsync(pending.RequestId));

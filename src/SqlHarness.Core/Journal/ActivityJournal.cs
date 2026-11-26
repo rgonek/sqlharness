@@ -523,7 +523,7 @@ public sealed class ActivityJournal : IActivityJournal
             update.CommandText = """
                 UPDATE mutation_requests
                 SET verification = COALESCE(verification, $verification)
-                WHERE request_id = $requestId AND $state = 'approved' AND $verification IS NOT NULL;
+                WHERE request_id = $requestId AND $state IN ('approved', 'denied') AND $verification IS NOT NULL;
                 UPDATE mutation_requests
                 SET state = $state, status = COALESCE($status, status), verification = COALESCE($verification, verification),
                     decided_at = COALESCE(decided_at, CASE WHEN $state <> 'pending' THEN $at END),

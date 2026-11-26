@@ -101,6 +101,19 @@ public sealed class McpMutationToolTests
     }
 
     [Fact]
+    public async Task Interrupted_automatic_begin_reports_unknown_outcome_after_deadline()
+    {
+        var broker = new FormBroker { InterruptBegin = true };
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker, form: true);
+        var args = Args();
+        args["maxOperationSeconds"] = 1;
+        var result = await host.CallMutationAsync(args);
+        Assert.Equal("outcome_unknown", Envelope(result).RootElement.GetProperty("status").GetString());
+        Assert.Equal(1, broker.Begins);
+        Assert.Equal(0, broker.Submits);
+    }
+
+    [Fact]
     public async Task Interrupted_decision_reports_unknown_outcome_without_resubmission()
     {
         var broker = new FormBroker { InterruptDecision = true };
@@ -296,16 +309,22 @@ public sealed class McpMutationToolTests
     {
         public int Begins, Cancels, Submits, Decisions;
         public bool InterruptDecision { get; init; }
+        public bool InterruptBegin { get; init; }
         public bool InvalidReview { get; init; }
         public Task<MutationBrokerResult> SubmitAsync(MutationRequest request, IProgress<string>? progress, CancellationToken ct)
         {
             Submits++;
             return Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, QueryResult()));
         }
-        public Task<McpMutationBeginResult> BeginAsync(MutationRequest request, DateTimeOffset deadline, CancellationToken ct)
+        public async Task<McpMutationBeginResult> BeginAsync(MutationRequest request, DateTimeOffset deadline, CancellationToken ct)
         {
             Begins++;
-            return Task.FromResult(new McpMutationBeginResult(new McpMutationReview("opaque", InvalidReview ? null! : request, "test", false, DateTimeOffset.UtcNow.AddMinutes(1)), null));
+            if (InterruptBegin)
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                catch (OperationCanceledException) { return new McpMutationBeginResult(null, new MutationBrokerResult(MutationStatus.OutcomeUnknown, null, null)); }
+            }
+            return new McpMutationBeginResult(new McpMutationReview("opaque", InvalidReview ? null! : request, "test", false, DateTimeOffset.UtcNow.AddMinutes(1)), null);
         }
         public Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct)
         {
