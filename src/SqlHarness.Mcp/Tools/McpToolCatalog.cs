@@ -1076,7 +1076,7 @@ public static class McpToolCatalog
         }
 
         public McpServerTool Tool(string name, string method, string description, bool? readOnly, bool? destructive, bool? idempotent, bool? openWorld, bool annotationCapable = false) =>
-            McpServerTool.Create(
+            new McpNestedArgumentTool(McpServerTool.Create(
                 _handlers.GetType().GetMethod(method) ?? throw new InvalidOperationException($"Unknown MCP tool method '{method}'."),
                 _handlers,
                 new McpServerToolCreateOptions
@@ -1088,6 +1088,6 @@ public static class McpToolCatalog
                     Idempotent = idempotent,
                     OpenWorld = openWorld,
                     SchemaCreateOptions = _schemaOptions,
-                });
+                }));
     }
 }

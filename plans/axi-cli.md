@@ -33,6 +33,14 @@ Counts use o200k_base. A strict TOON 4.4 decode reproduced the JSON data for all
 
 Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-keyed` exited 0 after the keyed-table change. Dashboard 574 passed. Core 4968 passed and 11 skipped. MCP 550 passed and 4 skipped. Build and formatting passed.
 
+## Actionable argument diagnostics
+
+- Use the CLI command declarations to diagnose missing flag values and surplus positional arguments, and identify the missing compare source.
+- Use the served MCP schema to name unknown fields in closed nested SQL input objects. Preserve existing binding, policy, budgets, and credential filtering.
+- Verify CLI and served MCP regressions before running the Windows gate.
+
+Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-input-20261126` exited 0 on the working tree based on `bab34c15`. Dashboard 574 passed. Core 4975 passed and 11 skipped. MCP 560 passed and 4 skipped. Build and formatting passed. The built CLI returned exit 2 for missing values and surplus positional arguments in agent JSON and TOON without creating a journal. Served MCP tests covered nested fields in fixed and request scope without echoing their values.
+
 ## Empty query results
 
 - Show empty result sets, missing result sets, and wholly omitted rows explicitly in text output.
