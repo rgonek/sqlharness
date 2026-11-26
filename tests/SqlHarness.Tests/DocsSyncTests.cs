@@ -7,8 +7,8 @@
 // backslash continuations are joined) is parsed offline through SqlHarnessCli with a stub module and
 // an empty temporary SQLHARNESS_HOME. A line passes when strict parsing accepts the command and
 // options: either the stub module was reached (dispatch proves the parse succeeded; the stub never
-// connects and its refusal is not drift), or the command ended without exit -1 or
-// "Invalid command line arguments." before dispatch (for example on a missing input file).
+// connects and its refusal is not drift), or the command ended without a parser diagnostic
+// before dispatch (for example on a missing input file).
 // `<placeholder>` tokens are replaced by a fixture value. `mcp` and `dashboard` lines are not run
 // (they would start servers); their options are checked against that command's real --help text.
 // Untagged fences and prose are never checked.
@@ -77,6 +77,9 @@ public sealed partial class DocsSyncTests
 
         var badDispatching = $"{Marker}\n```powershell\nsqlharness measure prod-eu --no-such-option --json\n```\n";
         Assert.Single(await CheckExamplesAsync(ExtractExamples(badDispatching)));
+
+        var badToon = $"{Marker}\n```powershell\nsqlharness query prod-eu --no-such-option --output toon\n```\n";
+        Assert.Single(await CheckExamplesAsync(ExtractExamples(badToon)));
 
         var badServer = $"{Marker}\n```\nsqlharness mcp serve --no-such-option\n```\n";
         Assert.Single(await CheckExamplesAsync(ExtractExamples(badServer)));
@@ -208,10 +211,12 @@ public sealed partial class DocsSyncTests
                 continue;
             }
 
-            // A dispatch to the stub proves Spectre accepted the line; the stub's refusal then surfaces
-            // through the CLI exception handler as "Invalid command line arguments", which is not drift.
+            // A dispatch to the stub proves Spectre accepted the line. Exit 2 alone can
+            // also mean pre-dispatch input validation, so distinguish parser diagnostics.
             var (exit, output, module) = await RunAsync(args);
-            if (module.Calls == 0 && (exit == -1 || output.Contains("Invalid command line arguments", StringComparison.Ordinal)))
+            if (module.Calls == 0 && exit == (int)SqlHarnessExitCode.Safety &&
+                (output.Contains("Invalid command line arguments.", StringComparison.Ordinal) ||
+                 output.Contains("Unknown option ", StringComparison.Ordinal)))
             {
                 failures.Add($"'{example}': rejected by the CLI parser (exit {exit}); a command, option or argument no longer exists");
             }

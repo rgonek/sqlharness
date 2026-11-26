@@ -22,9 +22,9 @@ public sealed class Renderer
                 output.WriteLine(SecretRedactor.Redact(outcome.SafeError, []));
             return;
         }
-        if (mode == OutputMode.Agent)
+        if (mode is OutputMode.Agent or OutputMode.Toon)
         {
-            WriteAgent(outcome, command, output, new AgentOutputOptions());
+            WriteAgent(outcome, command, output, new AgentOutputOptions(), mode);
             return;
         }
         var report = outcome.Report is SqlHarnessArtifactReadReport artifactRead ? artifactRead.Section : outcome.Report;
@@ -85,9 +85,9 @@ public sealed class Renderer
             output.WriteLine(message);
             return;
         }
-        if (mode == OutputMode.Agent)
+        if (mode is OutputMode.Agent or OutputMode.Toon)
         {
-            WriteAgent(new SqlHarnessOutcome(exitCode, null, message, Error: error), command, output, agentOptions ?? new AgentOutputOptions());
+            WriteAgent(new SqlHarnessOutcome(exitCode, null, message, Error: error), command, output, agentOptions ?? new AgentOutputOptions(), mode);
             return;
         }
         if (mode is OutputMode.Json or OutputMode.JsonSummary)
@@ -99,15 +99,15 @@ public sealed class Renderer
         output.WriteLine(message);
     }
 
-    public void RenderAgent(SqlHarnessOutcome outcome, string command, OutputCaptureWriter output, AgentOutputOptions options) =>
-        WriteAgent(outcome, command, output, options);
+    public void RenderAgent(SqlHarnessOutcome outcome, string command, OutputCaptureWriter output, AgentOutputOptions options, OutputMode mode = OutputMode.Agent, SqlHarnessArtifactReadOperation? artifactRequest = null) =>
+        WriteAgent(outcome, command, output, options, mode, artifactRequest: artifactRequest);
 
     public void RenderMutation(SqlHarnessOutcome outcome, MutationBrokerResult result, OutputMode mode,
         OutputCaptureWriter output, string command, AgentOutputOptions options)
     {
-        if (mode == OutputMode.Agent)
+        if (mode is OutputMode.Agent or OutputMode.Toon)
         {
-            WriteAgent(outcome with { Report = result.Result }, command, output, options, result.Status);
+            WriteAgent(outcome with { Report = result.Result }, command, output, options, mode, result.Status);
             return;
         }
 
@@ -134,11 +134,16 @@ public sealed class Renderer
             output.WriteLine($"{result.Status}: {SecretRedactor.Redact(result.Message, [])}");
     }
 
-    private static void WriteAgent(SqlHarnessOutcome outcome, string command, TextWriter output, AgentOutputOptions options, string? statusOverride = null)
+    private static void WriteAgent(SqlHarnessOutcome outcome, string command, TextWriter output, AgentOutputOptions options, OutputMode mode, string? statusOverride = null, SqlHarnessArtifactReadOperation? artifactRequest = null)
     {
+        byte[] Encode(SqlHarnessAgentEnvelope envelope) => mode == OutputMode.Toon
+            ? ToonOutput.Encode(JsonSerializer.SerializeToElement(envelope, CompactJson))
+            : JsonSerializer.SerializeToUtf8Bytes(envelope, CompactJson);
+
         var requestedBytes = options.MaximumBytes is >= 4096 and <= 1048576 ? options.MaximumBytes : 16 * 1024;
         var requestedCellChars = options.MaximumCellCharacters is >= 0 and <= AgentOutputLimits.MaximumCellCharacters ? options.MaximumCellCharacters : AgentOutputLimits.DefaultCellCharacters;
-        var lineEndingBytes = Encoding.UTF8.GetByteCount(output.NewLine);
+        var lineEnding = mode == OutputMode.Toon ? "\n" : output.NewLine;
+        var lineEndingBytes = Encoding.UTF8.GetByteCount(lineEnding);
         var errorCellChars = AgentOutputLimits.ErrorCellCharacters(requestedCellChars);
         var error = outcome.MachineError;
         var errorOmitted = 0;
@@ -169,6 +174,7 @@ public sealed class Renderer
             : report is SqlHarnessCompareMatrixReport
                 ? "partial"
                 : "error");
+        byte[]? pageWithoutHelp = null;
         foreach (var detailLimit in AgentOutputProjection.CandidateDetailLimits)
         {
             var result = AgentOutputProjection.Project(report, requestedCellChars, detailLimit, out var omitted, requestedBytes);
@@ -177,13 +183,35 @@ public sealed class Renderer
             var envelope = new SqlHarnessAgentEnvelope(AgentEnvelopeSchema.Version, boundedCommand, status, (int)outcome.ExitCode, result, error,
                 truncated ? new { omittedItems = omitted, detailLimit, maxCellChars = requestedCellChars } : null,
                 outcome.OperationRef, outcome.ParentOperationRef);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, CompactJson);
+            var nextPage = ArtifactNextPage(result, artifactRequest, mode, options);
+            var help = nextPage ?? (truncated && report is not null && command != "mutation"
+                ? "For a larger preview, increase --max-output-bytes or --max-cell-chars as needed, within the limits shown in command help."
+                : null);
+            var bytes = Encode(envelope with { Help = help });
+            if (help is not null && bytes.Length + lineEndingBytes > requestedBytes)
+            {
+                bytes = Encode(envelope);
+                if (nextPage is not null && bytes.Length + lineEndingBytes <= requestedBytes)
+                {
+                    pageWithoutHelp ??= bytes;
+                    continue;
+                }
+            }
+            if (pageWithoutHelp is not null && nextPage is null)
+                break;
             if (bytes.Length + lineEndingBytes <= requestedBytes)
             {
                 output.Write(Encoding.UTF8.GetString(bytes));
-                output.WriteLine();
+                output.Write(lineEnding);
                 return;
             }
+        }
+
+        if (pageWithoutHelp is not null)
+        {
+            output.Write(Encoding.UTF8.GetString(pageWithoutHelp));
+            output.Write(lineEnding);
+            return;
         }
 
         if (error is not null)
@@ -216,7 +244,7 @@ public sealed class Renderer
                     AgentEnvelopeSchema.Version, boundedCommand, "error", (int)outcome.ExitCode, null, budgetedError,
                     truncation,
                     outcome.OperationRef, outcome.ParentOperationRef);
-                var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(envelope, CompactJson);
+                var candidateBytes = Encode(envelope);
                 if (candidateBytes.Length + lineEndingBytes <= requestedBytes)
                 {
                     bestErrorBytes = candidateBytes;
@@ -231,7 +259,7 @@ public sealed class Renderer
             if (bestErrorBytes is not null)
             {
                 output.Write(Encoding.UTF8.GetString(bestErrorBytes));
-                output.WriteLine();
+                output.Write(lineEnding);
                 return;
             }
 
@@ -252,11 +280,11 @@ public sealed class Renderer
                 AgentEnvelopeSchema.Version, boundedCommand, "error", (int)outcome.ExitCode, null, minimumError,
                 minimumTruncation,
                 outcome.OperationRef, outcome.ParentOperationRef);
-            var minimumBytes = JsonSerializer.SerializeToUtf8Bytes(minimumEnvelope, CompactJson);
+            var minimumBytes = Encode(minimumEnvelope);
             if (minimumBytes.Length + lineEndingBytes <= requestedBytes)
             {
                 output.Write(Encoding.UTF8.GetString(minimumBytes));
-                output.WriteLine();
+                output.Write(lineEnding);
                 return;
             }
         }
@@ -264,17 +292,51 @@ public sealed class Renderer
         var minimal = new SqlHarnessAgentEnvelope(AgentEnvelopeSchema.Version, boundedCommand, "error", (int)SqlHarnessExitCode.Safety, null,
             new SqlHarnessError("output_budget_too_small", "render", "The minimum agent response does not fit the configured byte budget."),
             new { omittedItems = 1, maxOutputBytes = requestedBytes });
-        var minimalBytes = JsonSerializer.SerializeToUtf8Bytes(minimal, CompactJson);
+        var minimalBytes = Encode(minimal);
         if (minimalBytes.Length + lineEndingBytes <= requestedBytes)
         {
             output.Write(Encoding.UTF8.GetString(minimalBytes));
-            output.WriteLine();
+            output.Write(lineEnding);
         }
         else
         {
             // Minimum accepted budget is 4096 bytes, so this is defensive only.
-            output.WriteLine($"{{\"schemaVersion\":{AgentEnvelopeSchema.Version},\"command\":\"unknown\",\"status\":\"error\",\"exitCode\":2,\"result\":null,\"error\":{{\"code\":\"output_budget_too_small\",\"phase\":\"render\",\"message\":\"Agent output unavailable.\"}},\"truncation\":null}}");
+            if (mode == OutputMode.Toon) output.Write(Encoding.UTF8.GetString(Encode(minimal with { Command = "unknown" })) + lineEnding);
+            else output.WriteLine($"{{\"schemaVersion\":{AgentEnvelopeSchema.Version},\"command\":\"unknown\",\"status\":\"error\",\"exitCode\":2,\"result\":null,\"error\":{{\"code\":\"output_budget_too_small\",\"phase\":\"render\",\"message\":\"Agent output unavailable.\"}},\"truncation\":null}}");
         }
+    }
+
+    private static string? ArtifactNextPage(object? result, SqlHarnessArtifactReadOperation? request, OutputMode mode, AgentOutputOptions options)
+    {
+        var cursor = result switch
+        {
+            ArtifactOperatorsSection page => page.Continuation,
+            ArtifactPlanSection page => page.Continuation,
+            ArtifactStatementsSection page => page.Continuation,
+            ArtifactStatementSummarySection page => page.Continuation,
+            ArtifactMatrixCellsSection page => page.Continuation,
+            CompareMatrixBenchmarkSummary matrix => matrix.Continuation,
+            _ => null,
+        };
+        if (cursor is null || (request is not null && cursor == (request.Cursor ?? 0)))
+            return null;
+        var artifactId = request?.ArtifactId ?? (result as CompareMatrixBenchmarkSummary)?.MatrixArtifactId;
+        if (artifactId is null)
+            return null;
+        var section = request?.Section ?? ArtifactReader.MatrixCellsSection;
+
+        static string Argument(string value, string placeholder) =>
+            value.Length > 0 && value[0] != '-' && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.')
+                ? value : placeholder;
+
+        var selector = request?.PlanSelector;
+        var flags = selector is null ? "" : $" --statement {selector.Statement}";
+        if (selector is not null && selector.Variant.Length > 0) flags += $" --variant {Argument(selector.Variant, "\"<variant>\"")}";
+        if (selector?.ParameterSet is { } set) flags += $" --parameter-set {Argument(set, "\"<parameter-set>\"")}";
+        if (selector?.Repetition is { } repetition) flags += $" --repetition {repetition}";
+        if (request?.IncludeText == true) flags += " --include-text";
+        var format = mode == OutputMode.Toon ? "toon" : "agent";
+        return FormattableString.Invariant($"sqlharness artifact {Argument(artifactId, "\"<artifact-id>\"")} --section {section} --cursor {cursor} --output {format} --max-output-bytes {options.MaximumBytes} --max-cell-chars {options.MaximumCellCharacters}{flags}");
     }
 
     private static object? ProjectSummary(object? report) => report switch

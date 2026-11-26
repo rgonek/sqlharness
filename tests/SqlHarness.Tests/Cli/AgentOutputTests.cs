@@ -127,6 +127,90 @@ public sealed class AgentOutputTests
     }
 
     [Fact]
+    public void Toon_writes_table_reads_as_a_keyed_table()
+    {
+        var reads = new Dictionary<string, CompareDistribution>
+        {
+            ["[dbo].[Orders]"] = new(10, 11, 12),
+            ["[dbo].[Items]"] = new(1, 2, 3),
+        };
+        var target = new SqlHarnessTargetIdentityReport("server", "db", "server", "db", "profile");
+        var measure = new SqlHarnessMeasureReport(target, 3, 3, true, VariantWithTableReads("query", reads), null);
+        using var output = new StringWriter();
+
+        new Renderer().RenderAgent(new SqlHarnessOutcome(SqlHarnessExitCode.Success, measure, null), "measure",
+            new OutputCaptureWriter(output), new AgentOutputOptions(), OutputMode.Toon);
+
+        Assert.Contains("logicalReadsByTable[2:]{min,median,max}:\n", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("\"[dbo].[Orders]\": 10,11,12", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("\"[dbo].[Items]\": 1,2,3", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Toon_writes_tabular_objects_and_quoted_cells_through_the_cli()
+    {
+        var output = new StringWriter();
+        var module = new FakeModule(new SqlHarnessOutcome(SqlHarnessExitCode.Success,
+            new SqlHarnessDryRunReport("query", "read-only", "read-only",
+                [new("123", "int", null, null, null), new("a,b", "text", null, null, null)], 0), null));
+
+        var exit = await SqlHarnessCli.Create(module, output)
+            .RunAsync(["query", "dev", "--file", SqlFile, "--output", "toon", "--max-output-bytes", "4096"]);
+
+        Assert.Equal(0, exit);
+        var text = output.ToString();
+        Assert.Contains("schemaVersion: 2\ncommand: query", text, StringComparison.Ordinal);
+        Assert.Contains("  parameters[2]{name,type,size,precision,scale}:\n    \"123\",int,null,null,null\n    \"a,b\",text,null,null,null", text, StringComparison.Ordinal);
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(text), 1, 4096);
+    }
+
+    [Fact]
+    public async Task Invalid_artifact_with_colon_format_still_writes_toon()
+    {
+        var output = new StringWriter();
+        var module = new FakeModule(new SqlHarnessOutcome(SqlHarnessExitCode.Success, null, null));
+
+        var exit = await SqlHarnessCli.Create(module, output).RunAsync(["artifact", "--output:toon"]);
+
+        Assert.Equal(2, exit);
+        Assert.Empty(module.Operations);
+        Assert.Contains("schemaVersion: 2\ncommand: artifact\nstatus: error", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Unknown_flag_in_text_mode_names_subcommand_options_without_dispatch()
+    {
+        var output = new StringWriter();
+        var module = new FakeModule(new SqlHarnessOutcome(SqlHarnessExitCode.Success, null, null));
+
+        var exit = await SqlHarnessCli.Create(module, output).RunAsync(["measure", "--matrix=do-not-echo"]);
+
+        Assert.Equal(2, exit);
+        Assert.Empty(module.Operations);
+        Assert.Contains("Unknown option --matrix.", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("--repeat", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("do-not-echo", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agent")]
+    [InlineData("toon")]
+    public async Task Paged_artifact_suggests_the_next_cursor_in_the_requested_format(string format)
+    {
+        var output = new StringWriter();
+        var page = new ArtifactMatrixCellsSection("sample", [], 5, 0);
+        var module = new FakeModule(new SqlHarnessOutcome(SqlHarnessExitCode.Success,
+            new SqlHarnessArtifactReadReport(page, null), null));
+
+        var exit = await SqlHarnessCli.Create(module, output)
+            .RunAsync(["artifact", "sample", "--section", "matrix-cells", "--output", format]);
+
+        Assert.Equal(0, exit);
+        Assert.Contains($"sqlharness artifact sample --section matrix-cells --cursor 5 --output {format}",
+            output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Agent_rejects_unknown_options_as_safe_json_before_dispatch()
     {
         var output = new StringWriter();
@@ -138,6 +222,9 @@ public sealed class AgentOutputTests
         using var json = JsonDocument.Parse(output.ToString());
         Assert.Equal("error", json.RootElement.GetProperty("status").GetString());
         Assert.Equal("safety_rejected", json.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var error = json.RootElement.GetProperty("error");
+        Assert.Equal("Unknown option --unknown.", error.GetProperty("message").GetString());
+        Assert.Contains("--max-rows", error.GetProperty("hint").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("secret-value", output.ToString(), StringComparison.Ordinal);
         Assert.Single(output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
     }
@@ -758,6 +845,24 @@ public sealed class AgentOutputTests
         Assert.True(json.RootElement.GetProperty("truncation").GetProperty("omittedItems").GetInt32() > 0);
         Assert.All(projectedCases.EnumerateArray(), item =>
             Assert.False(string.IsNullOrEmpty(item.GetProperty("artifactId").GetString())));
+    }
+
+    [Fact]
+    public void Compare_matrix_can_offer_its_first_artifact_page()
+    {
+        var matrix = new SqlHarnessCompareMatrixReport("batch", "nvarchar",
+            [new CompareMatrixCellReport(0, new string('x', 5000), BuildCompare("warning", "/artifacts/matrix-first"))]);
+        var output = new StringWriter();
+
+        new Renderer().RenderAgent(new SqlHarnessOutcome(SqlHarnessExitCode.Success, matrix, null), "compare",
+            new OutputCaptureWriter(output), new AgentOutputOptions(4096, 128));
+
+        using var json = JsonDocument.Parse(output.ToString());
+        var result = json.RootElement.GetProperty("result");
+        Assert.Empty(result.GetProperty("cases").EnumerateArray());
+        Assert.Equal(0, result.GetProperty("continuation").GetInt32());
+        Assert.Contains("sqlharness artifact matrix-first --section matrix-cells --cursor 0",
+            json.RootElement.GetProperty("help").GetString(), StringComparison.Ordinal);
     }
 
     [Theory]

@@ -95,8 +95,8 @@ public sealed class MutationCommand(
 
             if (outcome.Report is MutationBrokerResult preflightResult)
                 Renderer.RenderMutation(outcome, preflightResult, mode, Output.Capture, "mutation", agentOptions);
-            else if (mode == OutputMode.Agent)
-                Renderer.RenderAgent(outcome, "mutation", Output.Capture, agentOptions);
+            else if (mode is OutputMode.Agent or OutputMode.Toon)
+                Renderer.RenderAgent(outcome, "mutation", Output.Capture, agentOptions, mode);
             else
                 Renderer.Render(outcome, mode, Output.Capture, "mutation");
             Output.Capture.Flush();

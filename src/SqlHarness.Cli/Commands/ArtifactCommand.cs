@@ -22,7 +22,7 @@ public sealed class ArtifactCommand(ISqlHarnessModule module, OutputContext outp
         public string? Id { get; set; }
 
         [CommandOption("--section <SECTION>")]
-        [Description("summary, metrics, operators, statements, matrix-cells, or plan. operators is capped; planShapeStable concerns shape, not timing or row counts.")]
+        [Description("summary, metrics, operators, statements, statement-summary, matrix-cells, or plan. operators is capped; planShapeStable concerns shape, not timing or row counts.")]
         public string? Section { get; set; }
 
         [CommandOption("--cursor <INDEX>")]
@@ -54,7 +54,7 @@ public sealed class ArtifactCommand(ISqlHarnessModule module, OutputContext outp
         public bool Json { get; set; }
 
         [CommandOption("--output <MODE>")]
-        [Description("Write the safe section in the agent envelope.")]
+        [Description("Write the safe section in the agent envelope as agent (JSON) or toon.")]
         public string? Output { get; set; }
 
         [CommandOption("--max-output-bytes <BYTES>")][DefaultValue(65536)] public int MaxOutputBytes { get; set; } = 65536;
@@ -68,9 +68,9 @@ public sealed class ArtifactCommand(ISqlHarnessModule module, OutputContext outp
         OutputMode mode;
         if (settings.Output is not null)
         {
-            if (!string.Equals(settings.Output, "agent", StringComparison.OrdinalIgnoreCase))
-                return Invalid("--output must be agent.");
-            mode = OutputMode.Agent;
+            if (!settings.Output.Equals("agent", StringComparison.OrdinalIgnoreCase) && !settings.Output.Equals("toon", StringComparison.OrdinalIgnoreCase))
+                return Invalid("--output must be agent or toon.");
+            mode = ResolveOutputMode(false, output: settings.Output);
         }
         else if (settings.Json)
         {
@@ -78,20 +78,20 @@ public sealed class ArtifactCommand(ISqlHarnessModule module, OutputContext outp
         }
         else
         {
-            return Invalid("artifact requires --json or --output agent.");
+            return Invalid("artifact requires --json or --output agent|toon.");
         }
 
         var options = new AgentOutputOptions(settings.MaxOutputBytes, settings.MaxCellChars);
-        if (mode == OutputMode.Agent && options.MaximumBytes is < 4096 or > 1048576)
+        if ((mode is OutputMode.Agent or OutputMode.Toon) && options.MaximumBytes is < 4096 or > 1048576)
         {
             return Invalid($"Agent output limits must be --max-output-bytes 4096..1048576 and --max-cell-chars 0..{AgentOutputLimits.MaximumCellCharacters}.");
         }
-        if (mode == OutputMode.Agent && options.MaximumCellCharacters is < 0 or > AgentOutputLimits.MaximumCellCharacters)
+        if ((mode is OutputMode.Agent or OutputMode.Toon) && options.MaximumCellCharacters is < 0 or > AgentOutputLimits.MaximumCellCharacters)
             return Invalid($"Cell limit must be 0..{AgentOutputLimits.MaximumCellCharacters} characters.");
 
         if (string.IsNullOrWhiteSpace(settings.Id) || string.IsNullOrWhiteSpace(settings.Section))
-            return Invalid("artifact requires an artifact id and --section summary|metrics|operators|statements|matrix-cells|plan.");
-        if (settings.Cursor is < 0 || settings.Cursor is not null && settings.Section is not (ArtifactReader.MatrixCellsSection or ArtifactReader.StatementsSection or ArtifactReader.OperatorsSection or ArtifactReader.PlanSection))
+            return Invalid("artifact requires an artifact id and --section summary|metrics|operators|statements|statement-summary|matrix-cells|plan.");
+        if (settings.Cursor is < 0 || settings.Cursor is not null && settings.Section is not (ArtifactReader.MatrixCellsSection or ArtifactReader.StatementsSection or ArtifactReader.StatementSummarySection or ArtifactReader.OperatorsSection or ArtifactReader.PlanSection))
             return Invalid("--cursor is a nonnegative offset for a paged artifact section.");
 
         if (settings.Section != ArtifactReader.PlanSection && (settings.Variant is not null || settings.Statement != 0 || settings.ParameterSet is not null || settings.Repetition is not null || settings.IncludeText))

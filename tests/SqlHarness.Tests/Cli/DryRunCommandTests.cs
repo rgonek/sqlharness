@@ -510,7 +510,8 @@ public sealed class DryRunCommandTests : IDisposable
         var run = await Query(SqlServer, "DELETE FROM dbo.T;", "--allow-mutation");
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, run.Exit);
-        Assert.Contains("Invalid command line arguments", run.Output, StringComparison.Ordinal);
+        Assert.Contains("Unknown option --allow-mutation", run.Output, StringComparison.Ordinal);
+        Assert.Contains("sqlharness mutation --help", run.Output, StringComparison.Ordinal);
         AssertOffline();
     }
 

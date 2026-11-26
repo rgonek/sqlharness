@@ -279,7 +279,7 @@ public static class SqlHarnessCapabilitiesProvider
             ],
             engines,
             limits,
-            ["text", "json", "json-summary", "agent"],
+            ["text", "json", "json-summary", "agent", "toon"],
             new SqlHarnessSafetyAnalysis(
                 SqlSafetyAnalysis.AnalysisKind,
                 SqlSafetyAnalysis.ContractVersion,
@@ -301,13 +301,13 @@ public static class SqlHarnessCapabilitiesProvider
         var map = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (var command in new[] { "capabilities", "doctor" })
             map[command] = ["json"];
-        map["artifact"] = ["json", "agent"];
+        map["artifact"] = ["json", "agent", "toon"];
         foreach (var command in new[] { "query", "snapshot", "plan" })
-            map[command] = ["text", "json", "agent"];
-        map["mutation"] = ["text", "json", "agent"];
+            map[command] = ["text", "json", "agent", "toon"];
+        map["mutation"] = ["text", "json", "agent", "toon"];
         foreach (var command in new[] { "measure", "compare" })
-            map[command] = ["text", "json", "json-summary", "agent"];
-        map["watch"] = ["text", "json", "agent", "ndjson"];
+            map[command] = ["text", "json", "json-summary", "agent", "toon"];
+        map["watch"] = ["text", "json", "agent", "toon", "ndjson"];
         return map;
     }
 }

@@ -50,7 +50,7 @@ Using a coding agent? See [MCP setup](#mcp-over-local-stdio) and the bundled [SQ
 
 SQLHarness releases are distributed only as self-contained, single-file, untrimmed binaries with the .NET 10 runtime included. Download the archive matching your platform (`win-x64`, `linux-x64`, or `osx-arm64`) and the accompanying `SHA256SUMS` from the [GitHub Releases page](https://github.com/rgonek/sqlharness/releases). Verify the archive before extracting it, then put `sqlharness.exe` on `PATH` for Windows or `sqlharness` on `PATH` for Linux/macOS.
 
-Release binaries take their numeric version from the release tag (for example, tag `v0.4.0` produces version `0.4.0`). Local development builds report `0.0.0` with `--version`; their informational `buildId` is `0.0.0-dev` and may include a commit suffix.
+Release binaries take their numeric version from the release tag (for example, tag `v0.4.0` produces version `0.4.0`). Run `sqlharness` for local status or `sqlharness --help` for the command list. Local development builds report `0.0.0` with `--version`; their informational `buildId` is `0.0.0-dev` and may include a commit suffix.
 
 Example for Windows PowerShell:
 
@@ -413,7 +413,7 @@ sqlharness compare prod-eu --var tenant=acme --var env=uat `
 
 Run `sqlharness <command> --help` for available options and defaults.
 
-`artifact <id> --section <section>` reads one safe section (`summary`, `metrics`, `operators`, `statements`, `matrix-cells`, `plan`) of a saved benchmark artifact without connecting. `<id>` is the directory name from the report's `artifactDirectory`; `operators`, `statements`, `matrix-cells`, and `plan` continue with `--cursor`. For `--section plan`, `--variant query` defaults for measure and measure-set artifacts; compare artifacts require explicit `--variant baseline` or `--variant candidate`. Use optional zero-based `--statement` (default `0`), `--parameter-set` for a measure-set artifact, or an available measured `--repetition`.
+`artifact <id> --section <section>` reads one safe section (`summary`, `metrics`, `operators`, `statements`, `statement-summary`, `matrix-cells`, `plan`) of a saved benchmark artifact without connecting. `<id>` is the directory name from the report's `artifactDirectory`; `operators`, `statements`, `statement-summary`, `matrix-cells`, and `plan` continue with `--cursor`. For `--section plan`, `--variant query` defaults for measure and measure-set artifacts; compare artifacts require explicit `--variant baseline` or `--variant candidate`. Use optional zero-based `--statement` (default `0`), `--parameter-set` for a measure-set artifact, or an available measured `--repetition`.
 
 The default is the last measured repetition and the response identifies that selection and lists available repetitions, including measured runs without saved plans. If the selected run has no saved plan, the reader reports that repetition's missing evidence instead of falling back to an earlier run. `--include-text` opts into bounded statement text and predicates. The section reads saved distilled `.plan.json` evidence when present; it never reads or regenerates raw XML.
 
@@ -425,7 +425,7 @@ The `operators` section is paged too, but its noteworthy-operator source is capp
 
 SQL Server per-table read summaries normalize session-suffixed temporary table names before aggregating repetitions: `[schema].[#name<underscores><12 hex>]` becomes `[schema].[#name]`, and `#name<underscores><12 hex>` becomes `#name`. Other table names are unchanged.
 
-Output modes: `--json` writes the full report; `measure` and `compare` add the bounded `--json-summary`. `--output agent` writes CLI agent-output schema version 2, shrunk to `--max-output-bytes` (4096..1048576, default 65536) with each cell clipped to `--max-cell-chars` (0..4096, default 2048). The seven MCP tools that return projected output accept the matching `maxCellChars` limit; truncated results report the applied value as `truncation.maxCellChars`. MCP uses its separate v3 result envelope; see [docs/mcp/runtime.md](docs/mcp/runtime.md#result-envelope-errors-and-budgets) for that contract.
+Output modes: `--json` writes the full report; `measure` and `compare` add the bounded `--json-summary`. `--output agent` writes CLI agent-output schema version 2, shrunk to `--max-output-bytes` (4096..1048576, default 65536) with each cell clipped to `--max-cell-chars` (0..4096, default 2048). The seven MCP tools that return projected output accept the matching `maxCellChars` limit; truncated results report the applied value as `truncation.maxCellChars`. `--output toon` renders the same bounded CLI envelope as TOON and applies the byte budget to the encoded text. Paged artifact results include a next-page command when it fits. MCP uses its separate v3 result envelope; see [docs/mcp/runtime.md](docs/mcp/runtime.md#result-envelope-errors-and-budgets) for that contract.
 
 Query projections retain the resolved database name, use CLR value aliases, omit the rest of the target identity and canonical hash/footprint, and identify every retained clipped cell by result-set-local row and column plus original/returned length; default omission counters and empty messages are left out while zero `recordsAffected` and empty-result columns remain. See [docs/mcp.md](docs/mcp.md#result-envelope-errors-and-budgets) for the shared projection rules.
 
@@ -458,11 +458,12 @@ An MCP client without a shell reaches the database only through the server's too
 
 ### Exit codes
 
-In text mode, unhandled CLI errors, including command-line parse errors, return `-1` (255 on POSIX). Other output modes, `mcp` and `dashboard` return `2`.
+Command-line parse errors return `2`. Data commands name an unrecognized option and list the available options for the selected command. Startup diagnostics for malformed `mcp serve` and `dashboard` arguments go to stderr.
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. |
+| `1` | Unexpected CLI failure. |
 | `2` | Validation or safety rejection; mutation rejection and approval outcomes (including denied, timeout, busy or unavailable). |
 | `3` | Authentication failure. |
 | `4` | The connected database differs from the resolved database (exact ordinal comparison); mutation `database_mismatch`. |

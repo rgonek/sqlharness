@@ -951,10 +951,9 @@ public sealed class CommandTests
 
             var exit = await SqlHarnessCli.Create(module, output).RunAsync(args);
 
-            // Spectre owns unknown options and returns -1 before command execution.
-            Assert.Equal(-1, exit);
+            Assert.Equal(2, exit);
             Assert.Empty(module.Operations);
-            Assert.Equal(string.Empty, output.ToString());
+            Assert.Contains("Unknown option --matrix.", output.ToString(), StringComparison.Ordinal);
         }
         finally
         {

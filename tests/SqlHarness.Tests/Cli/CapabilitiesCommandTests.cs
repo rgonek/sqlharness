@@ -436,7 +436,7 @@ public sealed class CapabilitiesCommandTests
         Assert.Contains("CLI approvals use the dashboard", mutation.Description, StringComparison.Ordinal);
         Assert.Contains("MCP approvals use form elicitation when supported, otherwise the dashboard", mutation.Description, StringComparison.Ordinal);
         Assert.Contains("non-success status", mutation.Description, StringComparison.Ordinal);
-        Assert.Equal(["text", "json", "agent"], capabilities.OutputModesByCommand["mutation"]);
+        Assert.Equal(["text", "json", "agent", "toon"], capabilities.OutputModesByCommand["mutation"]);
     }
 
     [Theory]
@@ -459,8 +459,8 @@ public sealed class CapabilitiesCommandTests
     public void Capabilities_states_output_modes_per_command()
     {
         var modes = SqlHarnessCapabilitiesProvider.Get().OutputModesByCommand;
-        Assert.Equal(["text", "json", "json-summary", "agent"], modes["measure"]);
-        Assert.Equal(["text", "json", "json-summary", "agent"], modes["compare"]);
+        Assert.Equal(["text", "json", "json-summary", "agent", "toon"], modes["measure"]);
+        Assert.Equal(["text", "json", "json-summary", "agent", "toon"], modes["compare"]);
         Assert.Contains("ndjson", modes["watch"]);
         Assert.DoesNotContain("json-summary", modes["query"]);
         Assert.DoesNotContain("ndjson", modes["query"]);
