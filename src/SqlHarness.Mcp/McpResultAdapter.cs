@@ -186,7 +186,7 @@ public static class McpResultAdapter
             var truncation = totalOmitted > 0
                 ? new McpTruncationInfo(totalOmitted, maximumCellCharacters)
                 : null;
-            var nextCall = ArtifactNextCall(projected, arguments);
+            var nextCall = ArtifactNextCall(command, projected, arguments);
             var help = nextCall is null ? RecoveryHelp(command, projected, omitted) : null;
             if ((nextCall is not null || help is not null) &&
                 TryEnvelopeBytes(status, projected, error, truncation, operationRef, out var advisedBytes, help, nextCall) &&
@@ -524,7 +524,7 @@ public static class McpResultAdapter
         return projected;
     }
 
-    private static McpNextCall? ArtifactNextCall(object? projected, IEnumerable<KeyValuePair<string, JsonElement>>? arguments)
+    private static McpNextCall? ArtifactNextCall(string command, object? projected, IEnumerable<KeyValuePair<string, JsonElement>>? arguments)
     {
         if (AgentArtifactContinuation.From(projected) is not { } page)
             return null;
@@ -535,7 +535,7 @@ public static class McpResultAdapter
             ["section"] = page.Section,
             ["cursor"] = page.Cursor,
         };
-        string[] carried = projected is CompareMatrixBenchmarkSummary
+        string[] carried = command == "sqlharness_compare"
             ? ["target", "maxResultBytes", "maxCellChars"]
             : ["target", "maxResultBytes", "maxCellChars", "variant", "statement", "parameterSet", "repetition", "includeText", "pageSize"];
         foreach (var (name, value) in arguments ?? [])

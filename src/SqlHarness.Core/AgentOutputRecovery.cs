@@ -17,6 +17,8 @@ public sealed record AgentArtifactContinuation(string ArtifactId, string Section
             new(p.ArtifactId, ArtifactReader.MatrixCellsSection, next),
         CompareMatrixBenchmarkSummary { MatrixArtifactId: { } id, Continuation: int next } =>
             new(id, ArtifactReader.MatrixCellsSection, next),
+        AgentMatrixOutput { MatrixArtifactId: { } id, Continuation: int next } =>
+            new(id, ArtifactReader.MatrixCellsSection, next),
         _ => null,
     };
 }

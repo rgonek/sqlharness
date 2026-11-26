@@ -33,6 +33,15 @@ Counts use o200k_base. A strict TOON 4.4 decode reproduced the JSON data for all
 
 Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-keyed` exited 0 after the keyed-table change. Dashboard 574 passed. Core 4968 passed and 11 skipped. MCP 550 passed and 4 skipped. Build and formatting passed.
 
+## Whole-branch review corrections
+
+- Recover paged compare-matrix results using either transport's projection, preserving the MCP target and output budgets.
+- Prefer the largest fitting CLI artifact page when optional continuation help would exceed its byte budget.
+- Identify an empty inline option value after `=` or `:` as a missing value.
+- Reproduce all three findings with regression tests and run the Windows gate.
+
+Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-review-fixes-50336da5` exited 0 on the working tree based on `50336da5`. Dashboard 574 passed. Core 4978 passed and 11 skipped. MCP 561 passed and 4 skipped. Build and formatting passed. The MCP matrix fixture gained only nextCall (135 UTF-8 bytes); its result stays within 4096 bytes and the suggested call returns the requested cursor.
+
 ## Actionable argument diagnostics
 
 - Use the CLI command declarations to diagnose missing flag values and surplus positional arguments, and identify the missing compare source.

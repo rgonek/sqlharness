@@ -1086,6 +1086,32 @@ public sealed class AgentOptimizationWorkflowTests
     }
 
     [Fact]
+    public async Task Matrix_compare_supplies_a_replayable_artifact_call_when_the_result_is_paged()
+    {
+        const int budget = 4096;
+        await using var session = await Session.StartAsync(WorkflowScenarios.PartialMatrixId, Budget);
+        var comparison = await session.Call("sqlharness_compare", MatrixArguments(budget));
+        Assert.False(comparison.IsError == true, Text(comparison));
+        Assert.InRange(Encoding.UTF8.GetByteCount(Text(comparison)), 1, budget);
+        var envelope = Envelope(comparison);
+        var cursor = Assert.IsType<int>(Continuation(envelope));
+        var call = envelope.GetProperty("nextCall");
+        Assert.Equal("sqlharness_artifact", call.GetProperty("tool").GetString());
+        var arguments = call.GetProperty("arguments");
+        Assert.Equal(MatrixArtifactId(envelope), arguments.GetProperty("id").GetString());
+        Assert.Equal("matrix-cells", arguments.GetProperty("section").GetString());
+        Assert.Equal(cursor, arguments.GetProperty("cursor").GetInt32());
+        Assert.Equal(budget, arguments.GetProperty("maxResultBytes").GetInt32());
+
+        var page = await session.Call("sqlharness_artifact", arguments.EnumerateObject()
+            .ToDictionary(property => property.Name, property => (object?)property.Value.Clone()));
+        Assert.False(page.IsError == true, Text(page));
+        Assert.Equal(cursor, Envelope(page).GetProperty("result").GetProperty("cursor").GetInt32());
+        await session.ShutdownAsync();
+        session.AssertNoDatabaseConnections();
+    }
+
+    [Fact]
     public async Task Scripted_workflows_fit_4096_and_65536_and_freeze_portable_records()
     {
         var identities = new Dictionary<string, string>(StringComparer.Ordinal)

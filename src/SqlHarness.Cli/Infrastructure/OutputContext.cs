@@ -35,6 +35,8 @@ public sealed class OutputContext(TextWriter writer)
                 var name = delimiter < 0 ? argument : argument[..delimiter];
                 if (options.TryGetValue(name, out var takesValue))
                 {
+                    if (takesValue && delimiter == argument.Length - 1)
+                        return (null, name, null);
                     if (takesValue && delimiter < 0)
                     {
                         if (++index == Arguments.Length || Arguments[index] == "--" || IsFlag(Arguments[index]))

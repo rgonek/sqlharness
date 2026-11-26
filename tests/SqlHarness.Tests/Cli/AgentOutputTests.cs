@@ -214,6 +214,8 @@ public sealed class AgentOutputTests
     [Theory]
     [InlineData("query", "first", "secret-value", "Unexpected positional argument 2. Expected [profile].")]
     [InlineData("query", "first", "--file", "Option --file requires a value.")]
+    [InlineData("query", "first", "--file=", "Option --file requires a value.")]
+    [InlineData("query", "first", "--file:", "Option --file requires a value.")]
     [InlineData("compare", "first", "--baseline=unused.sql", "--candidate SQL file is required.")]
     public async Task Invalid_arguments_name_the_expected_input(string command, string profile, string argument, string expected)
     {
@@ -260,6 +262,35 @@ public sealed class AgentOutputTests
         Assert.Equal(0, exit);
         Assert.Contains($"sqlharness artifact sample --section matrix-cells --cursor 5 --output {format}",
             output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Artifact_output_keeps_all_fitting_rows_when_the_next_command_does_not_fit()
+    {
+        const int budget = 4096;
+        var op = new NoteworthyOperatorSummary("query", null, new string('x', 230), null, null, null, null);
+        var page = new ArtifactOperatorsSection("sample", "measure", [op, op]) { Continuation = 2 };
+        var outcome = new SqlHarnessOutcome(SqlHarnessExitCode.Success, page, null) { OperationRef = "" };
+
+        static string Render(SqlHarnessOutcome outcome, int bytes)
+        {
+            var output = new StringWriter();
+            new Renderer().RenderAgent(outcome, "artifact", new OutputCaptureWriter(output), new AgentOutputOptions(bytes, 512));
+            return output.ToString();
+        }
+
+        var initial = Render(outcome, 65_536);
+        using var initialDocument = JsonDocument.Parse(initial);
+        var helpBytes = System.Text.Encoding.UTF8.GetByteCount(",\"help\":" + initialDocument.RootElement.GetProperty("help").GetRawText());
+        var padding = budget - (System.Text.Encoding.UTF8.GetByteCount(initial) - helpBytes);
+        var constrained = Render(outcome with { OperationRef = new string('a', padding) }, budget);
+
+        using var response = JsonDocument.Parse(constrained);
+        var result = response.RootElement.GetProperty("result");
+        Assert.Equal(2, result.GetProperty("operators").GetArrayLength());
+        Assert.Equal(2, result.GetProperty("continuation").GetInt32());
+        Assert.False(response.RootElement.TryGetProperty("help", out _));
+        Assert.Equal(budget, System.Text.Encoding.UTF8.GetByteCount(constrained));
     }
 
     [Fact]
