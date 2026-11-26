@@ -52,6 +52,7 @@ internal static class MutationEndpoints
     {
         MutationRequest? request;
         string? preparationToken;
+        DateTimeOffset? mcpDeadline = null;
         try
         {
             using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
@@ -59,6 +60,13 @@ internal static class MutationEndpoints
             preparationToken = document.RootElement.TryGetProperty("preparationToken", out var tokenElement)
                 && tokenElement.ValueKind == JsonValueKind.String ? tokenElement.GetString() : null;
             ValidateRequest(request);
+            if (mcp)
+            {
+                if (!document.RootElement.TryGetProperty("mcpDeadline", out var deadlineElement) ||
+                    deadlineElement.ValueKind != JsonValueKind.String || !deadlineElement.TryGetDateTimeOffset(out var deadline))
+                    return Error(StatusCodes.Status400BadRequest, "invalid_request");
+                mcpDeadline = deadline;
+            }
         }
         catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException or NullReferenceException)
         {
@@ -146,7 +154,7 @@ internal static class MutationEndpoints
                 services.Journal.UpdateMutation(id, "pending", null, "mcp", services.Time.GetUtcNow());
             var begin = services.Broker.BeginMcp(request, decision.Kind,
                 TimeSpan.FromSeconds(config.Mutations.ApprovalTimeoutSeconds), view, services.Stopping,
-                () => services.Journal.LinkMutation(id, operationRef, request.Digest, preparationToken));
+                () => services.Journal.LinkMutation(id, operationRef, request.Digest, preparationToken), mcpDeadline);
             if (begin.Pending is { } pending)
             {
                 var registration = context.RequestAborted.Register(() => _ = services.Broker.CancelMcpAsync(pending.RequestId));

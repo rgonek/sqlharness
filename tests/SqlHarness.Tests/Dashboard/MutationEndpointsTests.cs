@@ -59,7 +59,7 @@ public sealed class MutationEndpointsTests
         held.Publish(new DashboardEndpoint(Environment.ProcessId, current?.StartedAt, 47899, token));
         var client = new HttpMutationBrokerClient(() => new SqlHarnessConfig(), home.Path, ProcessInfo.Current,
             new RecordingLauncher(), handlerFactory: () => new FixedResponseHandler(HttpStatusCode.OK, "{}"));
-        Assert.Equal(MutationStatus.OutcomeUnknown, (await client.BeginAsync(Request(), default)).Result!.Status);
+        Assert.Equal(MutationStatus.OutcomeUnknown, (await client.BeginAsync(Request(), DateTimeOffset.UtcNow.AddMinutes(1), default)).Result!.Status);
     }
 
     [Fact]
@@ -72,10 +72,16 @@ public sealed class MutationEndpointsTests
         using var unauthorized = await client.PostAsJsonAsync("/api/mutations/mcp", Wire(Request()));
         Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
-        using var begin = await client.PostAsJsonAsync("/api/mutations/mcp", Wire(Request()));
+        using var missingDeadline = await client.PostAsJsonAsync("/api/mutations/mcp", Wire(Request()));
+        Assert.Equal(HttpStatusCode.BadRequest, missingDeadline.StatusCode);
+        var mcpRequest = Wire(Request());
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        mcpRequest["mcpDeadline"] = deadline;
+        using var begin = await client.PostAsJsonAsync("/api/mutations/mcp", mcpRequest);
         Assert.Equal(HttpStatusCode.OK, begin.StatusCode);
         var payload = await begin.Content.ReadFromJsonAsync<McpMutationBeginResult>();
         var review = Assert.IsType<McpMutationReview>(payload!.Review);
+        Assert.Equal(deadline, review.ExpiresAt);
         using var decision = await client.PostAsJsonAsync($"/api/mutations/mcp/{review.Handle}/decide", new { approve = false });
         Assert.Equal(HttpStatusCode.OK, decision.StatusCode);
         Assert.Equal(MutationStatus.Denied, (await decision.Content.ReadFromJsonAsync<MutationBrokerResult>())!.Status);
@@ -116,6 +122,25 @@ public sealed class MutationEndpointsTests
         Assert.DoesNotContain(PreparationToken, request.ToString());
         await client.SubmitAsync(request, null, CancellationToken.None);
         Assert.True(handler.CorrelationPresent);
+        Assert.Null(handler.Deadline);
+    }
+
+    [Fact]
+    public async Task Mcp_begin_transports_the_original_deadline_and_preparation_token()
+    {
+        using var home = new TempHome();
+        var token = DashboardToken.LoadOrCreate(home.Path);
+        using var held = DashboardLock.TryAcquire(home.Path)!;
+        var current = ProcessInfo.Current.Get(Environment.ProcessId);
+        held.Publish(new DashboardEndpoint(Environment.ProcessId, current?.StartedAt, 47899, token));
+        var handler = new CaptureCorrelationHandler();
+        var client = new HttpMutationBrokerClient(() => new SqlHarnessConfig(), home.Path, ProcessInfo.Current,
+            new RecordingLauncher(), handlerFactory: () => handler);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        var result = await client.BeginAsync(Request() with { PreparationToken = PreparationToken }, deadline, CancellationToken.None);
+        Assert.Equal(MutationStatus.Disabled, result.Result!.Status);
+        Assert.True(handler.CorrelationPresent);
+        Assert.Equal(deadline, handler.Deadline);
     }
 
     [Fact]
@@ -767,11 +792,17 @@ public sealed class MutationEndpointsTests
     private sealed class CaptureCorrelationHandler : HttpMessageHandler
     {
         public bool CorrelationPresent { get; private set; }
+        public DateTimeOffset? Deadline { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal("application/json", request.Content?.Headers.ContentType?.MediaType);
             using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             CorrelationPresent = document.RootElement.GetProperty("preparationToken").GetString() == PreparationToken;
+            if (document.RootElement.TryGetProperty("mcpDeadline", out var deadline))
+            {
+                Deadline = deadline.GetDateTimeOffset();
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new McpMutationBeginResult(null, new MutationBrokerResult(MutationStatus.Disabled, null, null))) };
+            }
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new MutationBrokerResult(MutationStatus.Success, null, null)) };
         }
     }

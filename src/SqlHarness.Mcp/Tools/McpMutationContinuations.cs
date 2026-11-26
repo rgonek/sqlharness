@@ -12,9 +12,25 @@ using SqlHarness.Core.Mutations;
 namespace SqlHarness.Mcp.Tools;
 
 // State is scoped to a server connection, never to a caller-supplied identifier.
-internal sealed class McpMutationContinuations
+public sealed class McpMutationContinuations
 {
     private readonly ConcurrentDictionary<string, Pending> _entries = new();
+    private readonly object _gate = new();
+    private readonly HashSet<Task> _cleanup = [];
+    private bool _closed;
+
+    internal void Close()
+    {
+        lock (_gate) _closed = true;
+    }
+
+    internal async Task<bool> DrainAsync(TimeSpan timeout)
+    {
+        Task[] tasks;
+        lock (_gate) tasks = [.. _cleanup];
+        try { await Task.WhenAll(tasks).WaitAsync(timeout).ConfigureAwait(false); return true; }
+        catch (TimeoutException) { return false; }
+    }
 
     internal sealed class Pending
     {
@@ -41,8 +57,19 @@ internal sealed class McpMutationContinuations
             Deadline = deadline < review.ExpiresAt ? deadline : review.ExpiresAt,
             Lifetime = lifetime,
         };
-        if (!entries.TryAdd(key, pending)) throw new InvalidOperationException("Continuation collision.");
-        _ = ExpireAsync(entries, key, pending);
+        lock (_gate)
+        {
+            if (_closed)
+            {
+                lifetime.Dispose();
+                throw new OperationCanceledException("MCP host is shutting down.");
+            }
+            if (!entries.TryAdd(key, pending)) throw new InvalidOperationException("Continuation collision.");
+            var cleanup = ExpireAsync(entries, key, pending);
+            _cleanup.Add(cleanup);
+            _ = cleanup.ContinueWith(completed => { lock (_gate) _cleanup.Remove(completed); },
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
         return key;
     }
 

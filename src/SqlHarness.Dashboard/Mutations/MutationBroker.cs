@@ -162,9 +162,14 @@ internal sealed class MutationBroker
     }
 
     internal McpBrokerBegin BeginMcp(MutationRequest request, MutationDecisionKind kind, TimeSpan ttl,
-        PendingMutationView view, CancellationToken stopping, Action? onAccepted = null)
+        PendingMutationView view, CancellationToken stopping, Action? onAccepted = null, DateTimeOffset? operationDeadline = null)
     {
         stopping.ThrowIfCancellationRequested();
+        if (kind == MutationDecisionKind.Execute)
+        {
+            NotifyAccepted(onAccepted);
+            return new(null, StartImmediateExecution(request, view.RequestId, stopping, operationDeadline));
+        }
         if (kind != MutationDecisionKind.AskOperator)
             return new(null, SubmitAsync(request, kind, ttl, view, stopping, onAccepted));
         PendingRequest pending;
@@ -173,17 +178,21 @@ internal sealed class MutationBroker
             stopping.ThrowIfCancellationRequested();
             var now = time.GetUtcNow();
             RemoveExpiredDenials(now);
+            if (operationDeadline is { } limit && now >= limit)
+                return new(null, Task.FromResult(Result(MutationStatus.Timeout)));
             if (_pendingById.Values.Any(p => p.State == MutationState.Pending &&
                 (p.Request.SessionKey == request.SessionKey || p.Request.Digest == request.Digest)))
                 return new(null, Task.FromResult(Result(MutationStatus.Busy)));
             if (_deniedDigests.ContainsKey(request.Digest))
                 return new(null, Task.FromResult(Result(MutationStatus.Denied)));
             NotifyAccepted(onAccepted);
-            pending = new PendingRequest(request, view with { Request = request, ExpiresAt = now + ttl }, MutationChannel.Mcp);
+            var expiresAt = operationDeadline is { } deadline && deadline < now + ttl ? deadline : now + ttl;
+            var remaining = expiresAt - now;
+            pending = new PendingRequest(request, view with { Request = request, ExpiresAt = expiresAt }, MutationChannel.Mcp);
             _pendingById.Add(view.RequestId, pending);
             _mcpHandles.Add(view.RequestId, pending);
-            pending.Timer = time.CreateTimer(_ => Expire(pending), null, ttl, Timeout.InfiniteTimeSpan);
-            pending.HandleTimer = time.CreateTimer(_ => ForgetMcpHandle(pending), null, ttl + TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
+            pending.Timer = time.CreateTimer(_ => Expire(pending), null, remaining, Timeout.InfiniteTimeSpan);
+            pending.HandleTimer = time.CreateTimer(_ => ForgetMcpHandle(pending), null, remaining + TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
         }
         pending.CancellationRegistration = stopping.Register(() => Cancel(pending));
         return new(pending.View, null);
@@ -342,12 +351,14 @@ internal sealed class MutationBroker
         return denied is not null;
     }
 
-    private Task<MutationBrokerResult> StartImmediateExecution(MutationRequest request, string requestId, CancellationToken ct)
+    private Task<MutationBrokerResult> StartImmediateExecution(MutationRequest request, string requestId, CancellationToken ct, DateTimeOffset? operationDeadline = null)
     {
         ct.ThrowIfCancellationRequested();
         lock (_gate)
         {
             ct.ThrowIfCancellationRequested();
+            if (operationDeadline is { } deadline && time.GetUtcNow() >= deadline)
+                return Task.FromResult(Result(MutationStatus.Timeout));
             if (!_executingProfiles.Add(request.Profile)) return Task.FromResult(Result(MutationStatus.Busy));
         }
         return RunExecutionAsync(request, requestId, MutationExecutionOrigin.Automatic, null);

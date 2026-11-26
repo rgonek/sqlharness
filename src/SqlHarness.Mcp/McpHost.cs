@@ -190,8 +190,9 @@ public static class McpHost
             () => roots.Current,
             McpCallRegistry.Metadata,
             config.Config.Diagnostics));
+        var continuations = new Tools.McpMutationContinuations();
         Tools.McpToolCatalog.Wire(serverOptions, process, hostShutdown: lifetime.Token,
-            mutationBroker: mutationBroker, mutationSessionKey: sessionKey);
+            mutationBroker: mutationBroker, mutationSessionKey: sessionKey, continuations: continuations);
         try
         {
             started?.Invoke(config.Config);
@@ -221,6 +222,13 @@ public static class McpHost
         {
             log.WriteLine($"sqlharness-mcp: {SecretRedactor.Redact(exception, knownSecrets)}");
             return 1;
+        }
+        finally
+        {
+            continuations.Close();
+            await lifetime.CancelAsync();
+            if (!await continuations.DrainAsync(TimeSpan.FromSeconds(5)))
+                log.WriteLine("sqlharness-mcp: pending approval cancellation did not finish before shutdown.");
         }
     }
 

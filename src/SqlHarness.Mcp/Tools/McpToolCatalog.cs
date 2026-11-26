@@ -214,7 +214,7 @@ public sealed class McpToolHandlers(
     private async Task<MutationBrokerResult> SubmitMcpMutationAsync(RequestContext<CallToolRequestParams> ctx,
         IMcpMutationBrokerClient broker, MutationRequest request, SqlHarnessOutcome outcome, DateTimeOffset deadline, CancellationToken token)
     {
-        var begin = await broker.BeginAsync(request, token);
+        var begin = await broker.BeginAsync(request, deadline, token);
         if (begin.Result is not null) return begin.Result;
         var review = begin.Review ?? throw new InvalidOperationException("Missing mutation review.");
         ElicitRequestParams prompt;
@@ -910,12 +910,15 @@ public static class McpToolCatalog
         CancellationToken hostShutdown = default,
         Func<McpScope, ISqlHarnessModule>? moduleFactory = null,
         IMutationBrokerClient? mutationBroker = null,
-        string? mutationSessionKey = null)
+        string? mutationSessionKey = null,
+        McpMutationContinuations? continuations = null)
     {
         ArgumentNullException.ThrowIfNull(process);
         if (!process.RequestScope)
-            return CreateTools(process.FixedScope!, moduleFactory?.Invoke(process.FixedScope!) ?? process.Decorate(process.FixedScope!.CreateModule(process.CompareConfig, process.Config.Connection)), clock, hostShutdown, process.CompareConfig, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, process.Config.Journal.OperationAnnotations, process.Config.Execution.DefaultTimeoutSeconds);
-        var factory = new ToolFactory(new McpRequestToolHandlers(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey ?? process.MutationSessionKey), RequestScopeEngine, process.Config.Journal.OperationAnnotations);
+            return CreateTools(process.FixedScope!, moduleFactory?.Invoke(process.FixedScope!) ?? process.Decorate(process.FixedScope!.CreateModule(process.CompareConfig, process.Config.Connection)), clock, hostShutdown, process.CompareConfig, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, process.Config.Journal.OperationAnnotations, process.Config.Execution.DefaultTimeoutSeconds, continuations);
+        var requestHandlers = new McpRequestToolHandlers(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey ?? process.MutationSessionKey)
+        { Continuations = continuations ?? new() };
+        var factory = new ToolFactory(requestHandlers, RequestScopeEngine, process.Config.Journal.OperationAnnotations);
         var tools = new List<McpServerTool>(ToolNames.Count)
         {
             factory.Tool(ToolNames[0], nameof(McpRequestToolHandlers.CapabilitiesAsync), CapabilitiesDescription, true, false, true, false),
@@ -943,11 +946,12 @@ public static class McpToolCatalog
         CancellationToken hostShutdown = default,
         Func<McpScope, ISqlHarnessModule>? moduleFactory = null,
         IMutationBrokerClient? mutationBroker = null,
-        string? mutationSessionKey = null)
+        string? mutationSessionKey = null,
+        McpMutationContinuations? continuations = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var collection = new McpServerPrimitiveCollection<McpServerTool>();
-        foreach (var tool in CreateTools(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey)) collection.Add(tool);
+        foreach (var tool in CreateTools(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey, continuations)) collection.Add(tool);
         options.ToolCollection = collection;
     }
 
@@ -960,14 +964,16 @@ public static class McpToolCatalog
         IMutationBrokerClient? mutationBroker = null,
         string? mutationSessionKey = null,
         bool operationAnnotationsEnabled = false,
-        int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds)
+        int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
+        McpMutationContinuations? continuations = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(module);
         var policy = compareConfig ?? SqlHarnessConfig.Default.Compare;
         var handlers = new McpToolHandlers(scope, module, clock, hostShutdown, compareConfig: policy,
             mutationBroker: mutationBroker, mutationSessionKey: mutationSessionKey ?? "mcp:" + Guid.NewGuid().ToString("N"),
-            operationAnnotationsEnabled: operationAnnotationsEnabled, defaultExecutionTimeoutSeconds: defaultExecutionTimeoutSeconds);
+            operationAnnotationsEnabled: operationAnnotationsEnabled, defaultExecutionTimeoutSeconds: defaultExecutionTimeoutSeconds)
+        { Continuations = continuations ?? new() };
         var factory = new ToolFactory(handlers, scope.ResolvedTarget.Engine, operationAnnotationsEnabled);
         var tools = new List<McpServerTool>(ToolNames.Count)
         {

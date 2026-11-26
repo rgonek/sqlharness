@@ -197,6 +197,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var state = result.GetProperty("requestState").GetString()!;
         await Send(writer, 2, "INSERT INTO dbo.T VALUES (2)", state);
         using var changed = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        Assert.True(changed.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
         Assert.Equal(0, broker.ExecutionCount);
         var otherInput = new Pipe();
         var otherOutput = new Pipe();
@@ -206,6 +207,7 @@ public sealed class McpStdioSeamTests : IDisposable
         using var otherReader = new StreamReader(otherOutput.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
         await Send(otherWriter, 9, sql, state);
         using var foreign = JsonDocument.Parse((await otherReader.ReadLineAsync(cts.Token))!);
+        Assert.True(foreign.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
         Assert.Equal(0, otherBroker.BeginCount);
         Assert.Equal(0, otherBroker.ExecutionCount);
         await otherInput.Writer.CompleteAsync();
@@ -214,12 +216,22 @@ public sealed class McpStdioSeamTests : IDisposable
         await Send(writer, 4, sql, state);
         using var answer1 = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
         using var answer2 = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        var results = new[] { answer1.RootElement.GetProperty("result"), answer2.RootElement.GetProperty("result") };
+        Assert.Single(results, result => result.TryGetProperty("isError", out var error) && error.GetBoolean());
+        var success = Assert.Single(results, result => !result.TryGetProperty("isError", out var error) || !error.GetBoolean());
+        using var envelope = JsonDocument.Parse(success.GetProperty("content")[0].GetProperty("text").GetString()!);
+        Assert.Equal(3, envelope.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("success", envelope.RootElement.GetProperty("status").GetString());
         Assert.Equal(1, broker.BeginCount);
         Assert.Equal(1, broker.ExecutionCount);
+        broker.BlockCancellation = true;
         await Send(writer, 5, sql);
         using var pending = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
         Assert.Equal("input_required", pending.RootElement.GetProperty("result").GetProperty("resultType").GetString());
         await input.Writer.CompleteAsync();
+        await broker.CancellationStarted.Task.WaitAsync(cts.Token);
+        Assert.NotSame(host, await Task.WhenAny(host, Task.Delay(250, cts.Token)));
+        broker.ReleaseCancellation.TrySetResult();
         Assert.Equal(0, await host.WaitAsync(cts.Token));
         await broker.Cancelled.Task.WaitAsync(cts.Token);
         Assert.Equal(1, broker.ExecutionCount);
@@ -230,12 +242,15 @@ public sealed class McpStdioSeamTests : IDisposable
         public int BeginCount, ExecutionCount, SubmitCount;
         public MutationRequest? Request { get; private set; }
         public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource CancellationStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseCancellation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool BlockCancellation { get; set; }
         public Task<MutationBrokerResult> SubmitAsync(MutationRequest request, IProgress<string>? progress, CancellationToken ct)
         {
             SubmitCount++;
             return Task.FromResult(new MutationBrokerResult(MutationStatus.Unavailable, null, null));
         }
-        public Task<McpMutationBeginResult> BeginAsync(MutationRequest request, CancellationToken ct)
+        public Task<McpMutationBeginResult> BeginAsync(MutationRequest request, DateTimeOffset deadline, CancellationToken ct)
         {
             BeginCount++;
             Request = request;
@@ -246,10 +261,12 @@ public sealed class McpStdioSeamTests : IDisposable
             if (approve) ExecutionCount++;
             return Task.FromResult(new MutationBrokerResult(approve ? MutationStatus.Success : MutationStatus.Denied, null, null));
         }
-        public Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct)
+        public async Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct)
         {
+            CancellationStarted.TrySetResult();
+            if (BlockCancellation) await ReleaseCancellation.Task.WaitAsync(ct);
             Cancelled.TrySetResult();
-            return Task.FromResult(new MutationBrokerResult("cancelled", null, null));
+            return new MutationBrokerResult("cancelled", null, null);
         }
     }
 
