@@ -181,7 +181,6 @@ public sealed class Renderer
             : report is SqlHarnessCompareMatrixReport
                 ? "partial"
                 : "error");
-        byte[]? pageWithoutHelp = null;
         foreach (var detailLimit in AgentOutputProjection.CandidateDetailLimits)
         {
             var result = AgentOutputProjection.Project(report, requestedCellChars, detailLimit, out var omitted, requestedBytes);
@@ -198,29 +197,13 @@ public sealed class Renderer
             var help = nextPage ?? (rowLimit is not null && preview is not null ? $"{rowLimit} {preview}" : rowLimit ?? preview);
             var bytes = Encode(envelope with { Help = help });
             if (help is not null && bytes.Length + lineEndingBytes > requestedBytes)
-            {
                 bytes = Encode(envelope);
-                if (nextPage is not null && bytes.Length + lineEndingBytes <= requestedBytes)
-                {
-                    pageWithoutHelp ??= bytes;
-                    continue;
-                }
-            }
-            if (pageWithoutHelp is not null && nextPage is null)
-                break;
             if (bytes.Length + lineEndingBytes <= requestedBytes)
             {
                 output.Write(Encoding.UTF8.GetString(bytes));
                 output.Write(lineEnding);
                 return;
             }
-        }
-
-        if (pageWithoutHelp is not null)
-        {
-            output.Write(Encoding.UTF8.GetString(pageWithoutHelp));
-            output.Write(lineEnding);
-            return;
         }
 
         if (error is not null)
