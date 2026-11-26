@@ -130,7 +130,8 @@ public static class McpResultAdapter
         string command,
         McpResultBudget? budget = null,
         IReadOnlyList<string>? knownSecrets = null,
-        AgentQuerySelection? querySelection = null)
+        AgentQuerySelection? querySelection = null,
+        IEnumerable<KeyValuePair<string, JsonElement>>? arguments = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
@@ -185,6 +186,12 @@ public static class McpResultAdapter
             var truncation = totalOmitted > 0
                 ? new McpTruncationInfo(totalOmitted, maximumCellCharacters)
                 : null;
+            var nextCall = ArtifactNextCall(projected, arguments);
+            var help = nextCall is null ? RecoveryHelp(command, projected, omitted) : null;
+            if ((nextCall is not null || help is not null) &&
+                TryEnvelopeBytes(status, projected, error, truncation, operationRef, out var advisedBytes, help, nextCall) &&
+                TryBuildWithinBudget(advisedBytes, isError, maximumBytes, out var advised))
+                return advised;
             if (TryEnvelopeBytes(status, projected, error, truncation, operationRef, out var envelopeBytes) &&
                 TryBuildWithinBudget(envelopeBytes, isError, maximumBytes, out var built))
                 return built;
@@ -325,9 +332,10 @@ public static class McpResultAdapter
         SqlHarnessOutcome outcome,
         string command,
         McpResultBudget? budget = null,
-        AgentQuerySelection? querySelection = null)
+        AgentQuerySelection? querySelection = null,
+        IEnumerable<KeyValuePair<string, JsonElement>>? arguments = null)
     {
-        var result = Adapt(outcome, command, budget, querySelection: querySelection);
+        var result = Adapt(outcome, command, budget, querySelection: querySelection, arguments: arguments);
         if (outcome.EmissionReceipt is { } receipt)
             await receipt.CompleteAsync(EmittedFootprint(result), CancellationToken.None).ConfigureAwait(false);
         return result;
@@ -516,15 +524,51 @@ public static class McpResultAdapter
         return projected;
     }
 
+    private static McpNextCall? ArtifactNextCall(object? projected, IEnumerable<KeyValuePair<string, JsonElement>>? arguments)
+    {
+        if (AgentArtifactContinuation.From(projected) is not { } page)
+            return null;
+
+        var next = new Dictionary<string, object?>
+        {
+            ["id"] = page.ArtifactId,
+            ["section"] = page.Section,
+            ["cursor"] = page.Cursor,
+        };
+        string[] carried = projected is CompareMatrixBenchmarkSummary
+            ? ["target", "maxResultBytes", "maxCellChars"]
+            : ["target", "maxResultBytes", "maxCellChars", "variant", "statement", "parameterSet", "repetition", "includeText", "pageSize"];
+        foreach (var (name, value) in arguments ?? [])
+        {
+            if (carried.Contains(name, StringComparer.OrdinalIgnoreCase))
+                next[name] = value;
+        }
+        return new("sqlharness_artifact", next);
+    }
+
+    private static string? RecoveryHelp(string command, object? projected, int omitted)
+    {
+        var rowLimit = command == "sqlharness_query"
+            ? AgentOutputRecovery.QueryRowLimitHelp(projected, "maxRows")
+            : null;
+        var preview = omitted > 0 && command is ("sqlharness_query" or "sqlharness_artifact") &&
+            projected is not null
+            ? "For projection omissions, increase maxResultBytes or maxCellChars within the tool limits."
+            : null;
+        return rowLimit is not null && preview is not null ? $"{rowLimit} {preview}" : rowLimit ?? preview;
+    }
+
     private static bool TryEnvelopeBytes(
         string status,
         object? result,
         object? error,
         McpTruncationInfo? truncation,
         string? operationRef,
-        out byte[] bytes)
+        out byte[] bytes,
+        string? help = null,
+        McpNextCall? nextCall = null)
     {
-        var envelope = new McpAgentEnvelope(SchemaVersion, status, result, error, truncation, operationRef);
+        var envelope = new McpAgentEnvelope(SchemaVersion, status, result, error, truncation, operationRef, help, nextCall);
         bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, Json);
         return true;
     }

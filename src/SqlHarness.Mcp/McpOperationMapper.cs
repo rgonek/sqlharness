@@ -10,8 +10,17 @@ using SqlHarness.Mcp.Tools;
 
 namespace SqlHarness.Mcp;
 
-/// <summary>Safe mapping failure: constant text, never parameter values or SQL.</summary>
-public sealed class McpMappingException(string message) : Exception(message);
+/// <summary>Safe mapping failure. Diagnostic text can identify argument names without including argument values or SQL.</summary>
+public sealed class McpMappingException(string message) : Exception(message)
+{
+    internal static McpMappingException UnknownArgument(string key, IEnumerable<string> supported)
+    {
+        var label = key.Length is > 0 and <= 64 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')
+            ? $" '{key}'"
+            : "";
+        return new McpMappingException($"Unknown argument{label}. Supported arguments: {string.Join(", ", supported)}.");
+    }
+}
 
 /// <summary>Enforced process ceilings reported by capabilities.</summary>
 public sealed record McpProcessLimits(int MaxResultBytes, int MaxOperationSeconds);

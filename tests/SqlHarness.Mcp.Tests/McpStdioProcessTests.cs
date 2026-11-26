@@ -620,7 +620,8 @@ public sealed class McpStdioProcessTests
             Assert.False(unsafeArgumentsEnvelope.TryGetProperty("command", out _));
             Assert.False(unsafeArgumentsEnvelope.TryGetProperty("exitCode", out _));
             Assert.Equal("safety_rejected", unsafeArgumentsEnvelope.GetProperty("error").GetProperty("code").GetString());
-            Assert.Equal("The MCP request scope is invalid.", unsafeArgumentsEnvelope.GetProperty("error").GetProperty("message").GetString());
+            Assert.StartsWith("Unknown argument 'server'. Supported arguments:", unsafeArgumentsEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("raw-target.invalid", unsafeArgumentsEnvelope.GetRawText(), StringComparison.Ordinal);
 
             var blockedStorage = Path.Combine(home, "compare");
             File.WriteAllText(blockedStorage, "existing file");
@@ -771,7 +772,7 @@ public sealed class McpStdioProcessTests
                 var legacyEnvelope = McpStdioProcessHarness.Envelope(legacyQueryTarget);
                 Assert.Equal("error", legacyEnvelope.GetProperty("status").GetString());
                 Assert.False(legacyEnvelope.TryGetProperty("exitCode", out _));
-                Assert.Equal("The MCP request scope is invalid.", legacyEnvelope.GetProperty("error").GetProperty("message").GetString());
+                Assert.StartsWith("Unknown argument 'scope'. Supported arguments:", legacyEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
 
                 if (!requireContext)
                 {
@@ -785,7 +786,8 @@ public sealed class McpStdioProcessTests
                     var hiddenEnvelope = McpStdioProcessHarness.Envelope(rejectedHidden);
                     Assert.Equal("error", hiddenEnvelope.GetProperty("status").GetString());
                     Assert.False(hiddenEnvelope.TryGetProperty("exitCode", out _));
-                    Assert.Equal("The MCP request scope is invalid.", hiddenEnvelope.GetProperty("error").GetProperty("message").GetString());
+                    Assert.StartsWith("Unknown argument 'subject'. Supported arguments:", hiddenEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+                    Assert.DoesNotContain("hidden", hiddenEnvelope.GetRawText(), StringComparison.Ordinal);
                 }
 
                 await client.DisposeAsync();

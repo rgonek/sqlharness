@@ -4,6 +4,11 @@ using SqlHarness.Core.Dialect;
 
 namespace SqlHarness.Core;
 
+internal sealed class MissingSqlParametersException(string message) : SqlHarnessSafetyException(message)
+{
+    internal const string RecoveryHint = "Supply the missing typed parameters (CLI: --param NAME:TYPE=VALUE; MCP: parameters entries with name, type, and value) in the relevant parameter set if applicable, then repeat dry-run.";
+}
+
 /// <summary>
 /// Dry-run check shared by the CLI --dry-run switch and MCP dryRun: a parameter the measured
 /// batch references but no input supplies is rejected offline, as the retired validate command did.
@@ -31,7 +36,7 @@ internal static class MissingParameterCheck
             .Order(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (missing.Length > 0)
-            throw new SqlHarnessSafetyException($"SQL references parameters that were not supplied (missing_parameters): {string.Join(", ", missing)}.");
+            throw new MissingSqlParametersException($"SQL references parameters that were not supplied (missing_parameters): {string.Join(", ", missing)}.");
     }
 }
 

@@ -8,7 +8,7 @@ namespace SqlHarness.Mcp;
 /// MCP agent envelope v3. Required fields are <c>schemaVersion</c>,
 /// <c>status</c>, and <c>result</c>. <c>error</c> and <c>truncation</c> are
 /// omitted when empty. <c>operationRef</c> is present only for journaled,
-/// annotation-enabled eligible calls; CLI fields stay off the model text.
+/// annotation-enabled eligible calls. Optional help and nextCall fit within the result budget.
 /// </summary>
 public sealed record McpAgentEnvelope(
     int SchemaVersion,
@@ -16,11 +16,15 @@ public sealed record McpAgentEnvelope(
     object? Result,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? Error = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] McpTruncationInfo? Truncation = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OperationRef = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OperationRef = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Help = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] McpNextCall? NextCall = null)
 {
     /// <summary>MCP envelope schema version. Independent of the CLI envelope.</summary>
     public const int Version = 3;
 }
+
+public sealed record McpNextCall(string Tool, IReadOnlyDictionary<string, object?> Arguments);
 
 /// <summary>
 /// Model-facing MCP error object. Unsealed so later tasks can add fields such
