@@ -1,15 +1,46 @@
+using System.Text;
+
 using SqlHarness.Cli;
+using SqlHarness.Cli.Infrastructure;
 using SqlHarness.Core;
 
-var config = SqlHarnessConfigLoader.Load();
-if (config.Warning is not null && !SqlHarnessCli.PrintsOwnConfigWarning(args))
-    Console.Error.WriteLine(config.Warning);
+if (args is ["-v" or "-V" or "--version"])
+{
+    Console.WriteLine(CliIdentity.Version);
+    return 0;
+}
 
-var module = new JournalingModule(
-    new SqlHarnessModule(config.Config.Compare, config.Config.Connection),
-    () => ActivityJournal.Open(config.Config.Journal, Console.Error),
-    () => SessionIdentities.Cli(ProcessInfo.Current),
-    diagnostics: config.Config.Diagnostics);
+return await RunCliAsync(args);
 
-return await SqlHarnessCli.Create(module, compareConfig: config.Config.Compare,
-    mutationApprovalTimeoutSeconds: config.Config.Mutations.ApprovalTimeoutSeconds, config: config.Config).RunAsync(args);
+static async Task<int> RunCliAsync(string[] args)
+{
+    var config = SqlHarnessConfigLoader.Load();
+    if (config.Warning is not null && !SqlHarnessCli.PrintsOwnConfigWarning(args))
+        Console.Error.WriteLine(config.Warning);
+
+    var module = new JournalingModule(
+        new SqlHarnessModule(config.Config.Compare, config.Config.Connection),
+        () => ActivityJournal.Open(config.Config.Journal, Console.Error),
+        () => SessionIdentities.Cli(ProcessInfo.Current),
+        diagnostics: config.Config.Diagnostics);
+
+    // TOON emits literal Unicode. Use UTF-8 even when Windows stdout inherits an OEM code page.
+    var toon = OutputContext.RequestsToon(args) && !SqlHarnessCli.PrintsOwnConfigWarning(args);
+    using var redirectedOutput = toon && Console.IsOutputRedirected
+        ? new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true }
+        : null;
+    var originalEncoding = toon && redirectedOutput is null ? Console.OutputEncoding : null;
+    if (originalEncoding is not null)
+        Console.OutputEncoding = new UTF8Encoding(false);
+
+    try
+    {
+        return await SqlHarnessCli.Create(module, output: redirectedOutput, compareConfig: config.Config.Compare,
+            mutationApprovalTimeoutSeconds: config.Config.Mutations.ApprovalTimeoutSeconds, config: config.Config).RunAsync(args);
+    }
+    finally
+    {
+        if (originalEncoding is not null)
+            Console.OutputEncoding = originalEncoding;
+    }
+}

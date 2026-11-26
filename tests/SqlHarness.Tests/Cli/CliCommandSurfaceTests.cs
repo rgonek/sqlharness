@@ -14,6 +14,85 @@ public sealed class CliCommandSurfaceTests
         "artifact", "capabilities", "compare", "dashboard", "doctor", "mcp", "measure", "mutation", "plan", "query", "snapshot", "watch",
     ];
 
+    [Theory]
+    [InlineData("", "bin:", "profiles:")]
+    [InlineData("query --unknown --help", "sqlharness query", "--max-rows")]
+    public async Task Home_and_requested_help_are_available_without_a_command_invocation(
+        string arguments, string firstMarker, string secondMarker)
+    {
+        var cli = Path.Combine(AppContext.BaseDirectory, "sqlharness.dll");
+        using var process = Process.Start(new ProcessStartInfo("dotnet", $"\"{cli}\" {arguments}")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        });
+
+        Assert.NotNull(process);
+        var output = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+
+        Assert.Equal(0, process.ExitCode);
+        Assert.Contains(firstMarker, output, StringComparison.Ordinal);
+        Assert.Contains(secondMarker, output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("-v")]
+    [InlineData("-V")]
+    public async Task Bare_version_exits_without_reading_configuration(string argument)
+    {
+        var configHome = Directory.CreateTempSubdirectory("sqlharness-version-");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(configHome.FullName, "config.json"), "{invalid");
+            var cli = Path.Combine(AppContext.BaseDirectory, "sqlharness.dll");
+            using var process = Process.Start(new ProcessStartInfo("dotnet", $"\"{cli}\" {argument}")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                Environment = { ["SQLHARNESS_HOME"] = configHome.FullName },
+            });
+
+            Assert.NotNull(process);
+            var output = await process.StandardOutput.ReadToEndAsync();
+            var error = await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+
+            Assert.Equal(0, process.ExitCode);
+            Assert.Matches(@"^\d+\.\d+\.\d+$", output.Trim());
+            Assert.Empty(error);
+        }
+        finally
+        {
+            File.Delete(Path.Combine(configHome.FullName, "config.json"));
+            configHome.Delete();
+        }
+    }
+
+    [Fact]
+    public async Task Malformed_mcp_startup_with_help_preserves_protocol_stdout()
+    {
+        var cli = Path.Combine(AppContext.BaseDirectory, "sqlharness.dll");
+        using var process = Process.Start(new ProcessStartInfo("dotnet", $"\"{cli}\" mcp serve --unknown --help")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        });
+
+        Assert.NotNull(process);
+        var output = await process.StandardOutput.ReadToEndAsync();
+        var error = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+
+        Assert.Equal(2, process.ExitCode);
+        Assert.Empty(output);
+        Assert.Contains("Invalid command line arguments", error, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Root_help_lists_exactly_the_remaining_commands()
     {

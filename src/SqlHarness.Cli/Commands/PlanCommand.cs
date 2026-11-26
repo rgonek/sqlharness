@@ -18,6 +18,7 @@ public sealed class PlanCommand(ISqlHarnessModule module, OutputContext output, 
 
         [CommandOption("--json")]
         public bool Json { get; set; }
+        [Description("Choose agent (JSON) or toon for bounded output.")]
         [CommandOption("--output <MODE>")]
         public string? Output { get; set; }
         [CommandOption("--max-output-bytes <BYTES>")][DefaultValue(65536)] public int MaxOutputBytes { get; set; } = 65536;

@@ -24,6 +24,8 @@ public static class SqlHarnessCli
             || string.Equals(args[0], "dashboard", StringComparison.Ordinal));
     }
 
+    internal const int RetryWithHelp = -100;
+
     public static SqlHarnessApp Create(ISqlHarnessModule module, TextWriter? output = null, TextReader? stdin = null, bool? stdinRedirected = null, Stream? planStdin = null, TextWriter? mcpError = null, SqlHarness.Dashboard.IDashboardLauncher? dashboardLauncher = null, CompareConfig? compareConfig = null, SqlHarness.Dashboard.IDashboardLifecycle? dashboardLifecycle = null, IMutationBrokerClient? mutationBroker = null, int mutationApprovalTimeoutSeconds = 120, Func<string>? mutationSessionKey = null, SqlHarnessConfig? config = null)
     {
         var registrar = new Registrar();
@@ -40,10 +42,17 @@ public static class SqlHarnessCli
         registrar.Add(new CliInput(stdin ?? Console.In, stdinRedirected ?? Console.IsInputRedirected));
         registrar.Add(new PlanInput(planStdin ?? Console.OpenStandardInput()));
         var app = new CommandApp(registrar);
+        var commands = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+        void Register<T>(IConfigurator configurator, string name, string description) where T : class, ICommand
+        {
+            configurator.AddCommand<T>(name).WithDescription(description);
+            commands.Add(name, typeof(T).GetNestedType("Settings")!);
+        }
+
         app.Configure(c =>
         {
             c.SetApplicationName("sqlharness");
-            c.SetApplicationVersion(Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0");
+            c.SetApplicationVersion(CliIdentity.Version);
             c.SetExceptionHandler((exception, _) =>
             {
                 if (string.Equals(outputContext.Command, "mcp", StringComparison.Ordinal))
@@ -53,39 +62,79 @@ public static class SqlHarnessCli
                     (mcpError ?? Console.Error).WriteLine("sqlharness-mcp: Invalid command line arguments.");
                     return (int)SqlHarnessExitCode.Safety;
                 }
+                if (exception is CommandParseException && outputContext.HasHelp)
+                    return RetryWithHelp;
+
                 if (string.Equals(outputContext.Command, "dashboard", StringComparison.Ordinal) && exception is CommandAppException)
                 {
                     // The dashboard is an operator command with its own exit contract: 2 for invalid arguments.
                     (mcpError ?? Console.Error).WriteLine("sqlharness: Invalid command line arguments.");
                     return (int)SqlHarnessExitCode.Safety;
                 }
-                if (outputContext.Mode == OutputMode.Text)
-                    return -1;
-                const string safeMessage = "Invalid command line arguments.";
-                new Renderer().RenderError(SqlHarnessExitCode.Safety, safeMessage, outputContext.Mode, outputContext.Command, outputContext.Capture, agentOptions: outputContext.AgentOptions);
+                var options = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["--help"] = false,
+                    ["-h"] = false,
+                    ["--version"] = false,
+                    ["-v"] = false,
+                };
+                var knownCommand = commands.TryGetValue(outputContext.CommandPath, out var settings);
+                if (settings is not null)
+                {
+                    foreach (var option in settings.GetProperties().Select(property => property.GetCustomAttribute<CommandOptionAttribute>()).OfType<CommandOptionAttribute>())
+                    {
+                        foreach (var name in option.LongNames) options["--" + name] = option.ValueName is not null;
+                        foreach (var name in option.ShortNames) options["-" + name] = option.ValueName is not null;
+                    }
+                }
+                var invalidFlag = exception is CommandParseException ? outputContext.FindUnknownFlag(options) : null;
+                var message = exception switch
+                {
+                    CliUsageException usage => usage.Message,
+                    CommandAppException => invalidFlag is null ? "Invalid command line arguments." : $"Unknown option {invalidFlag}.",
+                    _ => "SQLHarness could not complete the command.",
+                };
+                var hint = !knownCommand
+                    ? "Run sqlharness --help for the command list."
+                    : $"Options for {outputContext.CommandPath}: {string.Join(", ", options.Keys)}. Run sqlharness {outputContext.CommandPath} --help for usage.";
+                if (invalidFlag is "--allow-mutation" or "--confirm-database")
+                    hint = "For persistent changes, use sqlharness mutation --help. The dashboard applies the target approval policy.";
+                var exitCode = exception is CommandAppException or CliUsageException ? SqlHarnessExitCode.Safety : (SqlHarnessExitCode)1;
+                var error = exitCode == SqlHarnessExitCode.Safety
+                    ? new SqlHarnessError("safety_rejected", "validation", message, hint)
+                    : new SqlHarnessError("command_failed", "execution", message);
+
+                if (outputContext.Mode is OutputMode.Text or OutputMode.Ndjson)
+                {
+                    outputContext.Capture.WriteLine(message);
+                    if (error.Hint is not null) outputContext.Capture.WriteLine(error.Hint);
+                }
+                else
+                    new Renderer().RenderError(exitCode, message, outputContext.Mode, outputContext.Command, outputContext.Capture, error, outputContext.AgentOptions);
                 outputContext.Capture.Flush();
-                return (int)SqlHarnessExitCode.Safety;
+                return (int)exitCode;
             });
             // Relaxed parsing would ignore --matrix on measure and query instead of rejecting it.
             c.UseStrictParsing();
-            c.AddCommand<QueryCommand>("query").WithDescription("Run a bounded SQL query passing the static visible-effects check.");
-            c.AddCommand<MutationCommand>("mutation").WithDescription("Submit a persistent change through the dashboard mutation policy.");
-            c.AddCommand<MeasureCommand>("measure").WithDescription("Measure query performance across repeated runs.");
-            c.AddCommand<CompareCommand>("compare").WithDescription("Compare baseline and candidate performance and results.");
-            c.AddCommand<PlanCommand>("plan").WithDescription("Distill a saved execution plan offline.");
-            c.AddCommand<ArtifactCommand>("artifact").WithDescription("Read safe sections of a saved benchmark artifact.");
-            c.AddCommand<WatchCommand>("watch").WithDescription("Poll a bounded query passing the static visible-effects text check until a condition is met.");
-            c.AddCommand<SnapshotCommand>("snapshot").WithDescription("Capture or compare a named query result.");
-            c.AddCommand<CapabilitiesCommand>("capabilities").WithDescription("Describe local commands, engines, limits, and output modes.");
-            c.AddCommand<DoctorCommand>("doctor").WithDescription("Check local installation and profile-file availability without connecting.");
-            c.AddCommand<DashboardCommand>("dashboard").WithDescription("Serve the local activity dashboard on 127.0.0.1.");
+            Register<QueryCommand>(c, "query", "Run a bounded SQL query passing the static visible-effects check.");
+            Register<MutationCommand>(c, "mutation", "Submit a persistent change through the dashboard mutation policy.");
+            Register<MeasureCommand>(c, "measure", "Measure query performance across repeated runs.");
+            Register<CompareCommand>(c, "compare", "Compare baseline and candidate performance and results.");
+            Register<PlanCommand>(c, "plan", "Distill a saved execution plan offline.");
+            Register<ArtifactCommand>(c, "artifact", "Read safe sections of a saved benchmark artifact.");
+            Register<WatchCommand>(c, "watch", "Poll a bounded query passing the static visible-effects text check until a condition is met.");
+            Register<SnapshotCommand>(c, "snapshot", "Capture or compare a named query result.");
+            Register<CapabilitiesCommand>(c, "capabilities", "Describe local commands, engines, limits, and output modes.");
+            Register<DoctorCommand>(c, "doctor", "Check local installation and profile-file availability without connecting.");
+            Register<DashboardCommand>(c, "dashboard", "Serve the local activity dashboard on 127.0.0.1.");
             c.AddBranch("mcp", mcp =>
             {
                 mcp.SetDescription("Model Context Protocol adapter.");
                 mcp.AddCommand<McpServeCommand>("serve").WithDescription("Serve a fixed-profile or request-scoped MCP server over stdio.");
+                commands.Add("mcp serve", typeof(McpServeCommand.Settings));
             });
         });
-        return new SqlHarnessApp(app, outputContext);
+        return new SqlHarnessApp(app, outputContext, config ?? SqlHarnessConfig.Default, commands.Keys);
     }
     private sealed class Registrar : ITypeRegistrar
     {
@@ -116,14 +165,28 @@ public static class SqlHarnessCli
     }
 }
 
-public sealed class SqlHarnessApp(CommandApp app, OutputContext output)
+public sealed class SqlHarnessApp(CommandApp app, OutputContext output, SqlHarnessConfig config, IEnumerable<string> commandPaths)
 {
-    public Task<int> RunAsync(IEnumerable<string> args, CancellationToken ct = default)
+    public async Task<int> RunAsync(IEnumerable<string> args, CancellationToken ct = default)
     {
         var normalized = args.ToArray();
+        if (normalized.Length == 0)
+        {
+            CliIdentity.WriteHome(output.Capture, config);
+            output.Capture.Flush();
+            return 0;
+        }
+
         output.Configure(normalized);
         if (normalized.Length >= 2 && string.Equals(normalized[0], "plan", StringComparison.OrdinalIgnoreCase) && normalized[1] == "-")
             normalized = [normalized[0], .. normalized.Skip(2)];
-        return app.RunAsync(normalized, ct);
+        var code = await app.RunAsync(normalized, ct);
+        if (code != SqlHarnessCli.RetryWithHelp)
+            return code;
+
+        var path = commandPaths.Contains(output.CommandPath, StringComparer.OrdinalIgnoreCase) || output.CommandPath == "mcp"
+            ? output.CommandPath.Split(' ')
+            : [];
+        return await app.RunAsync([.. path, "--help"], ct);
     }
 }

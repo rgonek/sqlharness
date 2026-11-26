@@ -16,6 +16,8 @@ Plan [126](126-dashboard-quality-iteration.md): **COMPLETE / INTEGRATED** — re
 
 ## In progress
 
+[AXI CLI ergonomics](axi-cli.md): **IMPLEMENTED in the `feat/axi-cli` worktree**. Windows `just verify` passed on the final changes.
+
 [MCP mutation elicitation](../docs/superpowers/plans/2026-11-25-mcp-mutation-elicitation.md): **INTEGRATED** — Sol low whole-branch review approved. Windows gate passed on `main` at `41a9c114`.
 
 

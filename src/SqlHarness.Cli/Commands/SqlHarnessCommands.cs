@@ -17,7 +17,10 @@ public enum OutputMode
     JsonSummary,
     Agent,
     Ndjson,
+    Toon,
 }
+
+internal sealed class CliUsageException(string message) : Exception(message);
 
 public abstract class TargetSettings : CommandSettings
 {
@@ -34,6 +37,7 @@ public abstract class TargetSettings : CommandSettings
     [CommandOption("--ssl-mode <MODE>")] public string? SslMode { get; set; }
     [CommandOption("--root-certificate <PATH>")] public string? RootCertificate { get; set; }
     [CommandOption("--json")] public bool Json { get; set; }
+    [Description("Choose agent (JSON) or toon for bounded output.")]
     [CommandOption("--output <MODE>")] public string? Output { get; set; }
     [CommandOption("--max-output-bytes <BYTES>")][DefaultValue(65536)] public int MaxOutputBytes { get; set; } = 65536;
     [CommandOption("--max-cell-chars <CHARS>")][Description(AgentOutputLimits.CellCharactersDescription)][DefaultValue(AgentOutputLimits.DefaultCellCharacters)] public int MaxCellChars { get; set; } = AgentOutputLimits.DefaultCellCharacters;
@@ -181,7 +185,7 @@ public abstract class SqlHarnessCommand<TSettings>(ISqlHarnessModule module, Out
     {
         var code = SqlHarnessExitCode.Safety;
         var safe = SecretRedactor.Redact(error, []);
-        if (output.Mode is OutputMode.Agent or OutputMode.Json or OutputMode.JsonSummary)
+        if (output.Mode is OutputMode.Agent or OutputMode.Toon or OutputMode.Json or OutputMode.JsonSummary)
             renderer.RenderError(code, safe, output.Mode, output.Command, output.Capture, structuredError, output.AgentOptions);
         else
             output.Capture.WriteLine(safe);
@@ -194,8 +198,8 @@ public abstract class SqlHarnessCommand<TSettings>(ISqlHarnessModule module, Out
             return invalidOutputOptions;
         var mark = output.Begin();
         var outcome = await module.ExecuteAsync(operation, ct);
-        if (mode == OutputMode.Agent)
-            renderer.RenderAgent(outcome, output.Command, output.Capture, agentOptions);
+        if (mode is OutputMode.Agent or OutputMode.Toon)
+            renderer.RenderAgent(outcome, output.Command, output.Capture, agentOptions, mode, operation as SqlHarnessArtifactReadOperation);
         else
             renderer.Render(outcome, mode, output.Capture, output.Command);
         output.Capture.Flush();
@@ -204,7 +208,7 @@ public abstract class SqlHarnessCommand<TSettings>(ISqlHarnessModule module, Out
 
     protected int? ValidateAgentOutputOptions(OutputMode mode, AgentOutputOptions options)
     {
-        var message = mode != OutputMode.Agent
+        var message = mode is not (OutputMode.Agent or OutputMode.Toon)
             ? null
             : options.MaximumBytes is < 4096 or > 1048576
                 ? $"Agent output limits must be --max-output-bytes 4096..1048576 and --max-cell-chars 0..{AgentOutputLimits.MaximumCellCharacters}."
@@ -235,11 +239,14 @@ public abstract class SqlHarnessCommand<TSettings>(ISqlHarnessModule module, Out
     }
     protected static OutputMode ResolveOutputMode(bool json, bool jsonSummary = false, string? output = null)
     {
-        if (json && jsonSummary || output is not null && (json || jsonSummary)) throw new InvalidOperationException("Choose only one of --output, --json, or --json-summary.");
+        if (json && jsonSummary || output is not null && (json || jsonSummary)) throw new CliUsageException("Choose only one of --output, --json, or --json-summary.");
         if (output is not null)
-            return string.Equals(output, "agent", StringComparison.OrdinalIgnoreCase)
-                ? OutputMode.Agent
-                : throw new InvalidOperationException("--output must be agent.");
+            return output.ToLowerInvariant() switch
+            {
+                "agent" => OutputMode.Agent,
+                "toon" => OutputMode.Toon,
+                _ => throw new CliUsageException("--output must be agent or toon."),
+            };
         if (jsonSummary) return OutputMode.JsonSummary;
         if (json) return OutputMode.Json;
         return OutputMode.Text;
