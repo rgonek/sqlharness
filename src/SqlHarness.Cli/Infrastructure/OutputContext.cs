@@ -15,25 +15,55 @@ public sealed class OutputContext(TextWriter writer)
     public bool HasHelp => Arguments.TakeWhile(argument => argument != "--")
         .Any(argument => argument is "--help" or "-h");
 
-    public string? FindUnknownFlag(IReadOnlyDictionary<string, bool> options)
+    internal (string? UnknownFlag, string? MissingValue, string? Surplus) InspectArguments(
+        IReadOnlyDictionary<string, bool> options, IReadOnlyList<string> positionals)
     {
-        for (var index = 0; index < Arguments.Length && Arguments[index] != "--"; index++)
+        var position = 0;
+        var afterSeparator = false;
+        for (var index = 1; index < Arguments.Length; index++)
         {
             var argument = Arguments[index];
-            var delimiter = argument.IndexOfAny(['=', ':']);
-            var name = delimiter < 0 ? argument : argument[..delimiter];
-            if (options.TryGetValue(name, out var takesValue))
+            if (!afterSeparator && argument == "--")
             {
-                if (takesValue && delimiter < 0) index++;
+                afterSeparator = true;
                 continue;
             }
 
-            if (name.Length > 1 && name[0] == '-' &&
-                name.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_') &&
-                char.IsAsciiLetter(name.TrimStart('-').FirstOrDefault()))
-                return name;
+            if (!afterSeparator)
+            {
+                var delimiter = argument.IndexOfAny(['=', ':']);
+                var name = delimiter < 0 ? argument : argument[..delimiter];
+                if (options.TryGetValue(name, out var takesValue))
+                {
+                    if (takesValue && delimiter < 0)
+                    {
+                        if (++index == Arguments.Length || Arguments[index] == "--" || IsFlag(Arguments[index]))
+                            return (null, name, null);
+                    }
+                    continue;
+                }
+
+                if (IsFlag(name))
+                    return (name, null, null);
+            }
+
+            position++;
+            if (position > positionals.Count)
+            {
+                var expected = positionals.Count == 0 ? "no positional arguments" : string.Join(" ", positionals);
+                return (null, null, $"Unexpected positional argument {position}. Expected {expected}.");
+            }
         }
-        return null;
+        return default;
+    }
+
+    private static bool IsFlag(string value)
+    {
+        var delimiter = value.IndexOfAny(['=', ':']);
+        var name = delimiter < 0 ? value : value[..delimiter];
+        return name.Length > 1 && name[0] == '-' &&
+            name.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_') &&
+            char.IsAsciiLetter(name.TrimStart('-').FirstOrDefault());
     }
 
     public AgentOutputOptions AgentOptions { get; private set; } = new();

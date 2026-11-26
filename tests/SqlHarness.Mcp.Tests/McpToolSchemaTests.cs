@@ -2018,6 +2018,36 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.DoesNotContain(SecretSql, envelope.GetRawText(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false, "query.sqll", "sql, file")]
+    [InlineData(true, "parameterSets[0].parameters[0].typ", "type")]
+    public async Task Request_scoped_measure_names_the_unknown_nested_field(bool useParameterSets, string path, string supported)
+    {
+        var scope = Scope();
+        var process = McpProcessContext.Create(new McpServerOptions
+        {
+            RequestScope = true,
+            AllowedProfiles = [ProfileName],
+        }, () => scope.Profiles);
+        await using var served = await ServedCatalog.CreateAsync(process);
+        var arguments = new Dictionary<string, object?>
+        {
+            ["target"] = new { profile = ProfileName, vars = new Dictionary<string, string>() },
+            ["query"] = useParameterSets ? new { sql = "SELECT @id" } : new { sqll = SecretSql },
+            ["dryRun"] = true,
+        };
+        if (useParameterSets)
+            arguments["parameterSets"] = new[] { new { name = "first", parameters = new[] { new { name = "id", typ = SecretSql } } } };
+
+        var result = await served.Client.CallToolAsync("sqlharness_measure", arguments, cancellationToken: CancellationToken.None);
+        Assert.True(result.IsError == true);
+        var envelope = ServedEnvelope(result, "sqlharness_measure");
+        var message = envelope.GetProperty("error").GetProperty("message").GetString();
+        Assert.Contains(path, message, StringComparison.Ordinal);
+        Assert.Contains(supported, message, StringComparison.Ordinal);
+        Assert.DoesNotContain(SecretSql, envelope.GetRawText(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Unknown_nested_parameter_properties_are_rejected_without_echo()
     {
@@ -2036,6 +2066,9 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.DoesNotContain(SecretValue, text, StringComparison.Ordinal);
         Assert.DoesNotContain(SecretSql, text, StringComparison.Ordinal);
         Assert.DoesNotContain("smuggled", text, StringComparison.Ordinal);
+        var message = ServedEnvelope(result, "sqlharness_query").GetProperty("error").GetProperty("message").GetString();
+        Assert.Contains("parameters[0].target", message, StringComparison.Ordinal);
+        Assert.Contains("type", message, StringComparison.Ordinal);
     }
 
     [Fact]

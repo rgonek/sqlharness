@@ -49,71 +49,87 @@ public static class SqlHarnessCli
             commands.Add(name, typeof(T).GetNestedType("Settings")!);
         }
 
+        static Dictionary<string, bool> OptionsFor(Type? settings)
+        {
+            var options = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["--help"] = false,
+                ["-h"] = false,
+                ["--version"] = false,
+                ["-v"] = false,
+            };
+            if (settings is not null)
+            {
+                foreach (var option in settings.GetProperties().Select(property => property.GetCustomAttribute<CommandOptionAttribute>()).OfType<CommandOptionAttribute>())
+                {
+                    foreach (var name in option.LongNames) options["--" + name] = option.ValueName is not null;
+                    foreach (var name in option.ShortNames) options["-" + name] = option.ValueName is not null;
+                }
+            }
+            return options;
+        }
+
+        static string[] PositionalsFor(Type settings) =>
+            settings.GetProperties().Select(property => property.GetCustomAttribute<CommandArgumentAttribute>())
+                .OfType<CommandArgumentAttribute>().OrderBy(argument => argument.Position)
+                .Select(argument => $"[{argument.ValueName.Trim('[', ']')}]").ToArray();
+
+        int HandleException(Exception exception)
+        {
+            if (string.Equals(outputContext.Command, "mcp", StringComparison.Ordinal))
+            {
+                // The MCP server owns process stdout for protocol frames only,
+                // so branch parse errors go to stderr with the CLI contract code.
+                (mcpError ?? Console.Error).WriteLine("sqlharness-mcp: Invalid command line arguments.");
+                return (int)SqlHarnessExitCode.Safety;
+            }
+            if (exception is CommandParseException && outputContext.HasHelp)
+                return RetryWithHelp;
+
+            if (string.Equals(outputContext.Command, "dashboard", StringComparison.Ordinal) && exception is CommandAppException)
+            {
+                // The dashboard is an operator command with its own exit contract: 2 for invalid arguments.
+                (mcpError ?? Console.Error).WriteLine("sqlharness: Invalid command line arguments.");
+                return (int)SqlHarnessExitCode.Safety;
+            }
+            var knownCommand = commands.TryGetValue(outputContext.CommandPath, out var settings);
+            var options = OptionsFor(settings);
+            var issue = exception is CommandParseException && settings is not null
+                ? outputContext.InspectArguments(options, PositionalsFor(settings))
+                : default;
+            var invalidFlag = issue.UnknownFlag;
+            var message = exception switch
+            {
+                CliUsageException usage => usage.Message,
+                CommandAppException => invalidFlag is null ? issue.Surplus ?? "Invalid command line arguments." : $"Unknown option {invalidFlag}.",
+                _ => "SQLHarness could not complete the command.",
+            };
+            var hint = !knownCommand
+                ? "Run sqlharness --help for the command list."
+                : $"Options for {outputContext.CommandPath}: {string.Join(", ", options.Keys)}. Run sqlharness {outputContext.CommandPath} --help for usage.";
+            if (invalidFlag is "--allow-mutation" or "--confirm-database")
+                hint = "For persistent changes, use sqlharness mutation --help. The dashboard applies the target approval policy.";
+            var exitCode = exception is CommandAppException or CliUsageException ? SqlHarnessExitCode.Safety : (SqlHarnessExitCode)1;
+            var error = exitCode == SqlHarnessExitCode.Safety
+                ? new SqlHarnessError("safety_rejected", "validation", message, hint)
+                : new SqlHarnessError("command_failed", "execution", message);
+
+            if (outputContext.Mode is OutputMode.Text or OutputMode.Ndjson)
+            {
+                outputContext.Capture.WriteLine(message);
+                if (error.Hint is not null) outputContext.Capture.WriteLine(error.Hint);
+            }
+            else
+                new Renderer().RenderError(exitCode, message, outputContext.Mode, outputContext.Command, outputContext.Capture, error, outputContext.AgentOptions);
+            outputContext.Capture.Flush();
+            return (int)exitCode;
+        }
+
         app.Configure(c =>
         {
             c.SetApplicationName("sqlharness");
             c.SetApplicationVersion(CliIdentity.Version);
-            c.SetExceptionHandler((exception, _) =>
-            {
-                if (string.Equals(outputContext.Command, "mcp", StringComparison.Ordinal))
-                {
-                    // The MCP server owns process stdout for protocol frames only,
-                    // so branch parse errors go to stderr with the CLI contract code.
-                    (mcpError ?? Console.Error).WriteLine("sqlharness-mcp: Invalid command line arguments.");
-                    return (int)SqlHarnessExitCode.Safety;
-                }
-                if (exception is CommandParseException && outputContext.HasHelp)
-                    return RetryWithHelp;
-
-                if (string.Equals(outputContext.Command, "dashboard", StringComparison.Ordinal) && exception is CommandAppException)
-                {
-                    // The dashboard is an operator command with its own exit contract: 2 for invalid arguments.
-                    (mcpError ?? Console.Error).WriteLine("sqlharness: Invalid command line arguments.");
-                    return (int)SqlHarnessExitCode.Safety;
-                }
-                var options = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
-                {
-                    ["--help"] = false,
-                    ["-h"] = false,
-                    ["--version"] = false,
-                    ["-v"] = false,
-                };
-                var knownCommand = commands.TryGetValue(outputContext.CommandPath, out var settings);
-                if (settings is not null)
-                {
-                    foreach (var option in settings.GetProperties().Select(property => property.GetCustomAttribute<CommandOptionAttribute>()).OfType<CommandOptionAttribute>())
-                    {
-                        foreach (var name in option.LongNames) options["--" + name] = option.ValueName is not null;
-                        foreach (var name in option.ShortNames) options["-" + name] = option.ValueName is not null;
-                    }
-                }
-                var invalidFlag = exception is CommandParseException ? outputContext.FindUnknownFlag(options) : null;
-                var message = exception switch
-                {
-                    CliUsageException usage => usage.Message,
-                    CommandAppException => invalidFlag is null ? "Invalid command line arguments." : $"Unknown option {invalidFlag}.",
-                    _ => "SQLHarness could not complete the command.",
-                };
-                var hint = !knownCommand
-                    ? "Run sqlharness --help for the command list."
-                    : $"Options for {outputContext.CommandPath}: {string.Join(", ", options.Keys)}. Run sqlharness {outputContext.CommandPath} --help for usage.";
-                if (invalidFlag is "--allow-mutation" or "--confirm-database")
-                    hint = "For persistent changes, use sqlharness mutation --help. The dashboard applies the target approval policy.";
-                var exitCode = exception is CommandAppException or CliUsageException ? SqlHarnessExitCode.Safety : (SqlHarnessExitCode)1;
-                var error = exitCode == SqlHarnessExitCode.Safety
-                    ? new SqlHarnessError("safety_rejected", "validation", message, hint)
-                    : new SqlHarnessError("command_failed", "execution", message);
-
-                if (outputContext.Mode is OutputMode.Text or OutputMode.Ndjson)
-                {
-                    outputContext.Capture.WriteLine(message);
-                    if (error.Hint is not null) outputContext.Capture.WriteLine(error.Hint);
-                }
-                else
-                    new Renderer().RenderError(exitCode, message, outputContext.Mode, outputContext.Command, outputContext.Capture, error, outputContext.AgentOptions);
-                outputContext.Capture.Flush();
-                return (int)exitCode;
-            });
+            c.SetExceptionHandler((exception, _) => HandleException(exception));
             // Relaxed parsing would ignore --matrix on measure and query instead of rejecting it.
             c.UseStrictParsing();
             Register<QueryCommand>(c, "query", "Run a bounded SQL query passing the static visible-effects check.");
@@ -134,7 +150,17 @@ public static class SqlHarnessCli
                 commands.Add("mcp serve", typeof(McpServeCommand.Settings));
             });
         });
-        return new SqlHarnessApp(app, outputContext, config ?? SqlHarnessConfig.Default, commands.Keys);
+        return new SqlHarnessApp(app, outputContext, config ?? SqlHarnessConfig.Default, commands.Keys, () =>
+        {
+            if (outputContext.HasHelp || outputContext.Command is "mcp" or "dashboard" ||
+                !commands.TryGetValue(outputContext.CommandPath, out var settings))
+                return null;
+
+            var issue = outputContext.InspectArguments(OptionsFor(settings), PositionalsFor(settings));
+            return issue.MissingValue is { } flag
+                ? HandleException(new CliUsageException($"Option {flag} requires a value."))
+                : null;
+        });
     }
     private sealed class Registrar : ITypeRegistrar
     {
@@ -165,7 +191,7 @@ public static class SqlHarnessCli
     }
 }
 
-public sealed class SqlHarnessApp(CommandApp app, OutputContext output, SqlHarnessConfig config, IEnumerable<string> commandPaths)
+public sealed class SqlHarnessApp(CommandApp app, OutputContext output, SqlHarnessConfig config, IEnumerable<string> commandPaths, Func<int?>? validateValueOptions = null)
 {
     public async Task<int> RunAsync(IEnumerable<string> args, CancellationToken ct = default)
     {
@@ -177,9 +203,11 @@ public sealed class SqlHarnessApp(CommandApp app, OutputContext output, SqlHarne
             return 0;
         }
 
-        output.Configure(normalized);
         if (normalized.Length >= 2 && string.Equals(normalized[0], "plan", StringComparison.OrdinalIgnoreCase) && normalized[1] == "-")
             normalized = [normalized[0], .. normalized.Skip(2)];
+        output.Configure(normalized);
+        if (validateValueOptions?.Invoke() is { } invalid)
+            return invalid;
         var code = await app.RunAsync(normalized, ct);
         if (code != SqlHarnessCli.RetryWithHelp)
             return code;

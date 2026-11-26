@@ -13,9 +13,12 @@ namespace SqlHarness.Mcp;
 /// <summary>Safe mapping failure. Diagnostic text can identify argument names without including argument values or SQL.</summary>
 public sealed class McpMappingException(string message) : Exception(message)
 {
+    internal static bool IsSafeArgumentName(string key) =>
+        key.Length is > 0 and <= 64 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+
     internal static McpMappingException UnknownArgument(string key, IEnumerable<string> supported)
     {
-        var label = key.Length is > 0 and <= 64 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')
+        var label = IsSafeArgumentName(key)
             ? $" '{key}'"
             : "";
         return new McpMappingException($"Unknown argument{label}. Supported arguments: {string.Join(", ", supported)}.");

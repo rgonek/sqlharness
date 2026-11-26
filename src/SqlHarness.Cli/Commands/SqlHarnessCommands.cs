@@ -423,7 +423,10 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         if (s.Json && s.JsonSummary || s.Output is not null && (s.Json || s.JsonSummary)) return Invalid("Choose only one of --output, --json, or --json-summary.");
         var matrix = s.Matrix ?? [];
         if (matrix.Length > 1) return Invalid("Version 1 accepts exactly one --matrix option.");
-        if (string.IsNullOrWhiteSpace(s.Baseline) || string.IsNullOrWhiteSpace(s.Candidate)) return Invalid("Both --baseline and --candidate SQL files are required.");
+        if (string.IsNullOrWhiteSpace(s.Baseline)) return Invalid(string.IsNullOrWhiteSpace(s.Candidate)
+            ? "Both --baseline and --candidate SQL files are required."
+            : "--baseline SQL file is required.");
+        if (string.IsNullOrWhiteSpace(s.Candidate)) return Invalid("--candidate SQL file is required.");
         var timeout = s.Timeout ?? DefaultExecutionTimeoutSeconds;
         if (timeout is < 1 or > 300 || s.Repeat is < 1 or > 100) return Invalid("--timeout must be 1..300 and --repeat must be 1..100.");
         if (!TryParseCompareResults(s.CompareResults, out var compareResults))

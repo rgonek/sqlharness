@@ -211,6 +211,24 @@ public sealed class AgentOutputTests
         Assert.Equal(omitted > 0, output.ToString().Contains($"Omitted rows (--max-rows): {omitted}", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("query", "first", "secret-value", "Unexpected positional argument 2. Expected [profile].")]
+    [InlineData("query", "first", "--file", "Option --file requires a value.")]
+    [InlineData("compare", "first", "--baseline=unused.sql", "--candidate SQL file is required.")]
+    public async Task Invalid_arguments_name_the_expected_input(string command, string profile, string argument, string expected)
+    {
+        var output = new StringWriter();
+        var module = new FakeModule(new SqlHarnessOutcome(SqlHarnessExitCode.Success, null, null));
+
+        var exit = await SqlHarnessCli.Create(module, output).RunAsync([command, profile, "--output", "agent", argument]);
+
+        Assert.Equal(2, exit);
+        Assert.Empty(module.Operations);
+        using var response = JsonDocument.Parse(output.ToString());
+        Assert.Equal(expected, response.RootElement.GetProperty("error").GetProperty("message").GetString());
+        Assert.DoesNotContain("secret-value", output.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Source_row_omission_names_the_query_row_limit()
     {
