@@ -37,7 +37,9 @@ public sealed class McpMutationToolTests
         var json = JsonSerializer.Serialize(tools);
 
         Assert.Equal(9, tools.Length);
-        Assert.Contains(tools, tool => tool.Name == "sqlharness_mutation");
+        var mutation = Assert.Single(tools, tool => tool.Name == "sqlharness_mutation");
+        Assert.Contains("form-capable MCP clients", mutation.Description, StringComparison.Ordinal);
+        Assert.Contains("assigned channel", mutation.Description, StringComparison.Ordinal);
         Assert.InRange(Encoding.UTF8.GetByteCount(json), 1, McpLimits.ToolsListRegressionTestBudgetBytes);
     }
 

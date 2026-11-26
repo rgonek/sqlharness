@@ -27,7 +27,7 @@ const tlsLabels: Record<string, [string, string]> = {
 }
 const modeLabels: Record<string, [string, string]> = {
   never: ["Never", "Persistent mutations are disabled."],
-  operator: ["Operator approval", "Persistent mutations require the operator's dashboard approval."],
+  operator: ["Operator approval", "Persistent mutations require operator approval through the assigned channel."],
   yolo: ["YOLO", "YOLO skips operator approval for DML; other mutation tiers still require approval."],
 }
 const writerLabels: Record<string, [string, string]> = {
