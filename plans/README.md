@@ -16,6 +16,8 @@ Plan [126](126-dashboard-quality-iteration.md): **COMPLETE / INTEGRATED** — re
 
 ## In progress
 
+[MCP mutation elicitation](../docs/superpowers/plans/2026-11-25-mcp-mutation-elicitation.md): feature branch implementation pending final review and verification; not integrated.
+
 
 | Plan | Scope | Dependencies | Status |
 |---|---|---|

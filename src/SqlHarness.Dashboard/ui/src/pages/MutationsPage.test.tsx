@@ -11,6 +11,12 @@ const row = {
   decidedAt: null, finishedAt: "2026-10-16T10:00:01Z", environment: "production",
 }
 
+test("history shows the MCP approval channel", async () => {
+  stubFetch({ "/api/mutations?limit=50": { items: [{ ...row, mode: "operator", verification: "mcp" }], nextCursor: null }, "/api/profiles": { status: "valid", profiles: [], message: null } })
+  renderApp("/mutations")
+  expect(await screen.findByRole("cell", { name: "mcp" })).toBeInTheDocument()
+})
+
 test("history shows the stored snapshot, omitted SQL state, and warns for an unasked production YOLO execution", async () => {
   stubFetch({ "/api/mutations?limit=50": { items: [row, { ...row, id: 2, sql: null, mode: "operator", environment: "test", verification: "click" }], nextCursor: null }, "/api/profiles": { status: "valid", profiles: [], message: null } })
   renderApp("/mutations")

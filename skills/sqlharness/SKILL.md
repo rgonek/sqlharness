@@ -44,6 +44,6 @@ Answer the user's question with the target, covered cases, verdict and relevant 
 
 Stop and report tool unavailability, authentication/access failure, target mismatch or SQL safety rejection. Read error details; retry only a clear SQL/argument error corrected within the same read-only scope. Ambiguous rejections, timeouts and cancellations require a report before further execution. Keep rejected work stopped rather than switching transports or creating persistent helpers.
 
-For persistent writes, use `mutation` in the CLI or `sqlharness_mutation` in MCP. The operator's dashboard policy decides whether to reject, ask for a click, or run an eligible DML request. If the mutation result is anything other than `success`, stop and report its status; do not retry it or switch transports. Session-local preparation needs no persistent-write approval.
+For persistent writes, use `mutation` in the CLI or `sqlharness_mutation` in MCP. The dashboard broker's policy decides whether to reject, request operator approval, or run eligible DML. When approval is required, a form-capable MCP client prompts the operator; otherwise use the dashboard prompt. Only the operator supplies the decision. If the mutation result is anything other than `success`, stop and report its status; do not retry it or switch transports. Session-local preparation needs no persistent-write approval.
 
 Keep secrets in configured environment variables. Obtain user review before publishing results or artifacts. Leave the operator's dashboard and API alone.

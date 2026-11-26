@@ -511,6 +511,13 @@ test.each([0, 12])("mutation displays recorded affected rows %s and lifecycle", 
   expect(screen.getByRole("link", { name: "Mutations" })).toHaveAttribute("href", "/mutations")
 })
 
+test("mutation history displays the MCP approval channel", async () => {
+  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ operation: "mutation", mutationRequested: true }), mutationRequestId: "req-mcp", mutationRequest: { requestId: "req-mcp", state: "finished", status: "succeeded", verification: "mcp", createdAt: "created", decidedAt: "decided", finishedAt: "finished" } }) })
+  renderApp("/operations/10")
+  await userEvent.click(await screen.findByRole("tab", { name: "Approval" }))
+  expect(within(screen.getByRole("tabpanel")).getByText("mcp")).toBeInTheDocument()
+})
+
 test("unavailable old mutation evidence is not presented as zero or a decision", async () => {
   stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ operation: "mutation", mutationRequested: true }) }) })
   renderApp("/operations/10")
