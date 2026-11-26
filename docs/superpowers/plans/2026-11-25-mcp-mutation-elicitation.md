@@ -53,4 +53,4 @@ The feature branch passed the Terra high implementation and Sol low task and who
 - Branch formatting against `6b690315` passed for all 19 changed C# files. `git diff --check` exited 0.
 - Codex CLI 0.172.0 negotiated `2025-06-18` in the interactive synthetic check and displayed the exact approval request. Approval produced one simulated execution, no dashboard submissions, and a v3 success result. The newer protocol was exercised through stdio tests.
 
-The reviewed and verified implementation remains on the feature branch.
+Integrated into main by fast-forward at `41a9c114`. Windows `just verify` exited 0 again in the main checkout.
