@@ -72,3 +72,7 @@ Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-recovery-20261126
 - Run focused CLI and served MCP regression tests, then the Windows gate.
 
 Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-shared-20261126-final` exited 0 on the follow-up working tree based on `3e48d16e`. Dashboard 574 passed. Core 4968 passed and 11 skipped. MCP 551 passed and 4 skipped. Build and formatting passed. An offline CLI smoke returned the recovery hint and exit 2 in text, agent JSON, and TOON. The MCP tests exercise both scope modes.
+
+## Local integration
+
+The `feat/axi-cli` branch was fast-forwarded into local `main` at `243fe44c`. Windows `just verify -LogDirectory D:/temp/sqlharness-gate-axi-main-243fe44c` exited 0 in `D:/Dev/sqlharness`. Dashboard 574 passed. Core 4978 passed and 11 skipped. MCP 561 passed and 4 skipped. Build passed. The clean checkout skipped the gate’s working-tree formatting stage. A separate `pwsh ./scripts/format-changed.ps1 -Mode branch -BaseRef ba658887` run exited 0 for all 35 changed C# files.

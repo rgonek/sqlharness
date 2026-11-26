@@ -14,9 +14,9 @@ Plan [104](104-stable-local-object-io-aggregation.md): **DONE; locally integrate
 
 Plan [126](126-dashboard-quality-iteration.md): **COMPLETE / INTEGRATED** — reconciled with main's independently completed Plan125. Combined product0420529c passes Windows `just verify` in the main checkout (UI570, Core4919/11skips, MCP537/4skips), Release browser67/67 and13 axe scans with zero violations. [Integration](126-evidence/integration/integration.md). Original category scores9.0-9.2 and native evidence remain tied to their recorded revisions: [scorecard](126-evidence/scorecard.md), [NVDA](126-evidence/browser/native-accessibility/nvda-acceptance.md), [verification](126-evidence/verification.md).
 
-## In progress
+[AXI CLI ergonomics](axi-cli.md): **DONE, locally integrated into `main` at `243fe44c`**. Windows gate passed in the destination checkout, including 4978 Core, 561 MCP, and 574 dashboard tests. Branch formatting passed for 35 C# files.
 
-[AXI CLI ergonomics](axi-cli.md): **IMPLEMENTED in the `feat/axi-cli` worktree**. Initial CLI changes passed Windows `just verify`. Shared CLI/MCP validation follow-up passed Windows `just verify`. Bounded-output recovery, empty query results, and actionable argument diagnostics passed Windows `just verify`. Whole-branch review corrections also passed Windows `just verify`.
+## In progress
 
 [MCP mutation elicitation](../docs/superpowers/plans/2026-11-25-mcp-mutation-elicitation.md): **INTEGRATED** — Sol low whole-branch review approved. Windows gate passed on `main` at `41a9c114`.
 
