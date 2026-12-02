@@ -74,6 +74,21 @@ public sealed class McpMutationToolTests
     }
 
     [Theory]
+    [InlineData("2025-11-25")]
+    [InlineData("2026-07-28")]
+    public async Task Declined_form_waits_for_dashboard_decision(string version)
+    {
+        var broker = new FormBroker();
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker, form: true, decision: "decline", version: version);
+        var result = await host.CallMutationAsync(Args());
+        Assert.Equal("success", Envelope(result).RootElement.GetProperty("status").GetString());
+        Assert.Equal(1, broker.Handoffs);
+        Assert.Equal(0, broker.Decisions);
+        Assert.Equal(0, broker.Cancels);
+        Assert.Equal(0, broker.Submits);
+    }
+
+    [Theory]
     [InlineData("2025-06-18", "approve", "success")]
     [InlineData("2025-11-25", "deny", "denied_by_operator")]
     [InlineData("2026-07-28", "approve", "success")]
@@ -307,7 +322,7 @@ public sealed class McpMutationToolTests
 
     private sealed class FormBroker : IMutationBrokerClient, IMcpMutationBrokerClient
     {
-        public int Begins, Cancels, Submits, Decisions;
+        public int Begins, Cancels, Submits, Decisions, Handoffs;
         public bool InterruptDecision { get; init; }
         public bool InterruptBegin { get; init; }
         public bool InvalidReview { get; init; }
@@ -332,6 +347,12 @@ public sealed class McpMutationToolTests
             if (InterruptDecision) throw new OperationCanceledException();
             return Task.FromResult(new MutationBrokerResult(approve ? MutationStatus.Success : MutationStatus.Denied, null, approve ? QueryResult() : null));
         }
+        public Task<MutationBrokerResult> HandoffToDashboardAsync(string handle, CancellationToken ct)
+        {
+            Handoffs++;
+            return Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, QueryResult()));
+        }
+
         public Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct)
         {
             Cancels++;
@@ -388,7 +409,7 @@ public sealed class McpMutationToolTests
                 new McpClientOptions
                 {
                     ClientInfo = new Implementation { Name = "mutation-tests", Version = "1" },
-                    Handlers = form ? new McpClientHandlers { ElicitationHandler = (_, _) => ValueTask.FromResult(decision is null ? new ElicitResult { Action = "cancel" } : new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["decision"] = JsonSerializer.SerializeToElement(decision) } }) } : new McpClientHandlers(),
+                    Handlers = form ? new McpClientHandlers { ElicitationHandler = (_, _) => ValueTask.FromResult(decision is null or "decline" ? new ElicitResult { Action = decision ?? "cancel" } : new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["decision"] = JsonSerializer.SerializeToElement(decision) } }) } : new McpClientHandlers(),
                     ProtocolVersion = version ?? McpHost.FallbackProtocolVersion,
                 },
                 NullLoggerFactory.Instance,

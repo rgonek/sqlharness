@@ -99,7 +99,7 @@ internal static class DashboardSecurity
         var isMutationSubmit = HttpMethods.IsPost(context.Request.Method)
             && (string.Equals(context.Request.Path.Value, MutationsPath, StringComparison.Ordinal)
                 || System.Text.RegularExpressions.Regex.IsMatch(context.Request.Path.Value ?? string.Empty,
-                    @"^/api/mutations/mcp(?:/[a-f0-9]{32}/(?:decide|cancel))?\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant));
+                    @"^/api/mutations/mcp(?:/[a-f0-9]{32}/(?:decide|cancel|handoff))?\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant));
         var isMutationDecision = HttpMethods.IsPost(context.Request.Method)
             && System.Text.RegularExpressions.Regex.IsMatch(context.Request.Path.Value ?? string.Empty,
                 @"^/api/mutations/[a-f0-9]{32}/(?:approve|deny)\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);

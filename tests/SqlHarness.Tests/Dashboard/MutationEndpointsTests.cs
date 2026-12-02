@@ -557,6 +557,53 @@ public sealed class MutationEndpointsTests
     }
 
     [Fact]
+    public async Task Mcp_handoff_notifies_dashboard_and_returns_the_guarded_approval_result()
+    {
+        using var home = new TempHome();
+        ConfigureHome(home);
+        var calls = 0;
+        await using var dashboard = await StartMutationDashboard(home, onExecute: () => Interlocked.Increment(ref calls));
+        var (server, client) = dashboard;
+        var request = Wire(Request());
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(25);
+        request["mcpDeadline"] = deadline;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
+        using var begin = await client.PostAsJsonAsync("/api/mutations/mcp", request);
+        begin.EnsureSuccessStatusCode();
+        var pending = Assert.IsType<McpMutationReview>((await begin.Content.ReadFromJsonAsync<McpMutationBeginResult>())!.Review);
+        var path = $"/api/mutations/mcp/{pending.Handle}";
+        using var anonymous = new HttpClient { BaseAddress = client.BaseAddress };
+        using var unauthorized = await anonymous.PostAsJsonAsync($"{path}/handoff", new { });
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+
+        using var sse = await client.GetAsync("/api/mutations/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await sse.Content.ReadAsStreamAsync());
+        var snapshot = await ReadSseEvent(reader);
+        Assert.Equal("snapshot", snapshot.Name);
+        Assert.Equal(0, snapshot.Data.GetArrayLength());
+
+        var handoff = client.PostAsJsonAsync($"{path}/handoff", new { });
+        var added = await ReadSseEvent(reader);
+        Assert.Equal("added", added.Name);
+        Assert.Equal(pending.Handle, added.Data.GetProperty("requestId").GetString());
+        Assert.Equal(deadline, added.Data.GetProperty("expiresAt").GetDateTimeOffset());
+        Assert.False(handoff.IsCompleted);
+        Assert.Equal(0, calls);
+
+        using var replayedMcpDecision = await client.PostAsJsonAsync($"{path}/decide", new { approve = true });
+        Assert.Equal(HttpStatusCode.Conflict, replayedMcpDecision.StatusCode);
+        AddWriteHeaders(client, server.Port);
+        using var approval = await client.PostAsJsonAsync($"/api/mutations/{pending.Handle}/approve", new { });
+        Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+        using var response = await handoff;
+        Assert.Equal(MutationStatus.Success, (await response.Content.ReadFromJsonAsync<MutationBrokerResult>())!.Status);
+        Assert.Equal(1, calls);
+        var mutation = Assert.Single(new JournalReader(home.DatabasePath, ProcessInfo.Current).MutationRequests(null).Items);
+        Assert.Equal(pending.Handle, mutation.RequestId);
+        Assert.Equal("click", mutation.Verification);
+    }
+
+    [Fact]
     public async Task Events_stream_sends_added_and_removed_after_its_snapshot()
     {
         using var home = new TempHome();

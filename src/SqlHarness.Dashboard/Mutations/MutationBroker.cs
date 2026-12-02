@@ -13,7 +13,7 @@ internal sealed record PendingMutationView(string RequestId, MutationRequest Req
     DateTimeOffset ExpiresAt);
 
 internal abstract record BrokerEvent;
-internal sealed record MutationAdded(PendingMutationView View) : BrokerEvent;
+internal sealed record MutationAdded(PendingMutationView View, bool TransferredFromMcp = false) : BrokerEvent;
 internal sealed record MutationRemoved(string RequestId, MutationState State, MutationChannel Channel = MutationChannel.Dashboard) : BrokerEvent;
 internal sealed record MutationEventEnvelope(long Sequence, BrokerEvent Event);
 
@@ -202,6 +202,31 @@ internal sealed class MutationBroker
 
     internal Task<MutationBrokerResult?> CancelMcpAsync(string handle) => DecideMcpCoreAsync(handle, null);
 
+    internal async Task<MutationBrokerResult?> HandoffToDashboardAsync(string handle, CancellationToken ct)
+    {
+        PendingRequest pending;
+        bool dispatchEvents;
+        lock (_gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!_mcpHandles.TryGetValue(handle, out pending!) || pending.State != MutationState.Pending)
+                return null;
+            if (time.GetUtcNow() >= pending.View.ExpiresAt)
+                return Result(MutationStatus.Timeout);
+
+            _mcpHandles.Remove(handle);
+            pending.Channel = MutationChannel.Dashboard;
+            pending.HandoffCancellation = ct;
+            dispatchEvents = QueueEventUnderLock(new MutationAdded(pending.View, TransferredFromMcp: true));
+        }
+
+        using var registration = ct.Register(() => Cancel(pending));
+        pending.HandleTimer?.Dispose();
+        if (dispatchEvents) DispatchEvents();
+        try { return await pending.Completion.Task.ConfigureAwait(false); }
+        catch (OperationCanceledException) { return Result("cancelled"); }
+    }
+
     private async Task<MutationBrokerResult?> DecideMcpCoreAsync(string handle, bool? approve)
     {
         PendingRequest pending;
@@ -273,11 +298,12 @@ internal sealed class MutationBroker
         bool busy;
         lock (_gate)
         {
-            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending || pending.Channel != channel)
+            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending ||
+                pending.Channel != channel || pending.HandoffCancellation.IsCancellationRequested)
                 return MutationApprovalResult.NotPending;
             var now = time.GetUtcNow();
             if (now > pending.View.ExpiresAt ||
-                (channel == MutationChannel.Mcp && now == pending.View.ExpiresAt))
+                (pending.StartedInMcp && now == pending.View.ExpiresAt))
             {
                 if (Transition(pending, MutationState.Expired))
                 {
@@ -319,11 +345,12 @@ internal sealed class MutationBroker
         var dispatchEvents = false;
         lock (_gate)
         {
-            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending || pending.Channel != channel)
+            if (!_pendingById.TryGetValue(requestId, out var pending) || pending.State != MutationState.Pending ||
+                pending.Channel != channel || pending.HandoffCancellation.IsCancellationRequested)
                 return false;
             var now = time.GetUtcNow();
             if (now > pending.View.ExpiresAt ||
-                (channel == MutationChannel.Mcp && now == pending.View.ExpiresAt))
+                (pending.StartedInMcp && now == pending.View.ExpiresAt))
             {
                 if (Transition(pending, MutationState.Expired))
                 {
@@ -510,7 +537,9 @@ internal sealed class MutationBroker
     private sealed class PendingRequest(MutationRequest request, PendingMutationView view, MutationChannel channel)
     {
         internal MutationRequest Request { get; } = request;
-        internal MutationChannel Channel { get; } = channel;
+        internal MutationChannel Channel { get; set; } = channel;
+        internal bool StartedInMcp { get; } = channel == MutationChannel.Mcp;
+        internal CancellationToken HandoffCancellation { get; set; }
         internal PendingMutationView View { get; } = view;
         internal MutationState State { get; set; } = MutationState.Pending;
         internal TaskCompletionSource<MutationBrokerResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

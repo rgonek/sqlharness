@@ -41,6 +41,7 @@ internal static class MutationEndpoints
         routes.MapMethods("/mutations/mcp", [HttpMethods.Post], (Delegate)((HttpContext context) => SubmitAsync(context, services, true)));
         routes.MapMethods("/mutations/mcp/{id}/decide", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideMcpAsync(context, id, false, services)));
         routes.MapMethods("/mutations/mcp/{id}/cancel", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideMcpAsync(context, id, true, services)));
+        routes.MapMethods("/mutations/mcp/{id}/handoff", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => HandoffToDashboardAsync(context, id, services)));
         routes.MapMethods("/mutations/events", [HttpMethods.Get], (Delegate)((HttpContext context) => EventsAsync(context, services, reader)));
         routes.MapMethods("/mutations/{id}/approve", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideAsync(context, id, true, services)));
         routes.MapMethods("/mutations/{id}/deny", [HttpMethods.Post], (Delegate)((HttpContext context, string id) => DecideAsync(context, id, false, services)));
@@ -216,6 +217,14 @@ internal static class MutationEndpoints
         return Results.Json(result, services.Json);
     }
 
+    private static async Task<IResult> HandoffToDashboardAsync(HttpContext context, string id, MutationEndpointServices services)
+    {
+        var result = await services.Broker.HandoffToDashboardAsync(id, context.RequestAborted).ConfigureAwait(false);
+        if (result is null) return Results.Conflict(new { error = "request_not_pending" });
+        if (result.Status != "cancelled") PersistTerminal(services, id, result.Status);
+        return Results.Json(result, services.Json);
+    }
+
     private static async Task<IResult> DecideAsync(HttpContext context, string id, bool approve, MutationEndpointServices services)
     {
         if (id.Length != 32 || id.Any(character => !Uri.IsHexDigit(character)) || id != id.ToLowerInvariant())
@@ -294,7 +303,9 @@ internal static class MutationEndpoints
 
     internal static void PersistEvent(MutationEndpointServices services, BrokerEvent change)
     {
-        if (change is MutationRemoved removed)
+        if (change is MutationAdded { TransferredFromMcp: true } added)
+            services.Journal.UpdateMutation(added.View.RequestId, "pending", null, "click", services.Time.GetUtcNow());
+        else if (change is MutationRemoved removed)
         {
             var status = removed.State switch
             {

@@ -150,6 +150,9 @@ public sealed class HttpMutationBrokerClient : IMutationBrokerClient, IMcpMutati
     public Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct) =>
         SendMcpDecisionAsync(handle, "decide", JsonContent.Create(new { approve }), ct);
 
+    public Task<MutationBrokerResult> HandoffToDashboardAsync(string handle, CancellationToken ct) =>
+        SendMcpDecisionAsync(handle, "handoff", JsonContent.Create(new { }), ct);
+
     public Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct) =>
         SendMcpDecisionAsync(handle, "cancel", JsonContent.Create(new { }), ct);
 

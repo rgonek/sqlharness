@@ -434,7 +434,8 @@ public sealed class CapabilitiesCommandTests
 
         Assert.Contains("dashboard mutation policy", mutation.Description, StringComparison.Ordinal);
         Assert.Contains("CLI approvals use the dashboard", mutation.Description, StringComparison.Ordinal);
-        Assert.Contains("MCP approvals use form elicitation when supported, otherwise the dashboard", mutation.Description, StringComparison.Ordinal);
+        Assert.Contains("MCP approvals use form elicitation when supported", mutation.Description, StringComparison.Ordinal);
+        Assert.Contains("the dashboard handles clients without form support and forms declined without a decision", mutation.Description, StringComparison.Ordinal);
         Assert.Contains("non-success status", mutation.Description, StringComparison.Ordinal);
         Assert.Equal(["text", "json", "agent", "toon"], capabilities.OutputModesByCommand["mutation"]);
     }

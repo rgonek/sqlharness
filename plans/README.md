@@ -18,7 +18,7 @@ Plan [126](126-dashboard-quality-iteration.md): **COMPLETE / INTEGRATED** — re
 
 ## In progress
 
-[MCP mutation elicitation](../docs/superpowers/plans/2026-11-25-mcp-mutation-elicitation.md): **INTEGRATED** — Sol low whole-branch review approved. Windows gate passed on `main` at `41a9c114`.
+[MCP mutation elicitation](../docs/superpowers/plans/2026-11-25-mcp-mutation-elicitation.md): **INTEGRATED** — Sol low whole-branch review approved. Windows gate passed on `main` at `41a9c114`. A follow-up adds dashboard handoff for forms declined without a decision.
 
 
 | Plan | Scope | Dependencies | Status |
