@@ -222,7 +222,7 @@ public sealed class McpToolHandlers(
         {
             prompt = new ElicitRequestParams
             {
-                Message = $"Approve mutation?\nProfile: {review.Request.Profile}\nDatabase: {review.Request.Database}\nRisk tier: {review.Request.Tier}\nSQL: {review.Request.Sql}\nParameters: {System.Text.Json.JsonSerializer.Serialize(review.Request.Parameters)}",
+                Message = $"Choose Approve or Deny in this form. If the client declines the form without a decision, review the request in the SQLHarness dashboard.\nProfile: {review.Request.Profile}\nDatabase: {review.Request.Database}\nRisk tier: {review.Request.Tier}\nSQL: {review.Request.Sql}\nParameters: {System.Text.Json.JsonSerializer.Serialize(review.Request.Parameters)}",
                 RequestedSchema = new ElicitRequestParams.RequestSchema
                 {
                     Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
@@ -266,7 +266,6 @@ public sealed class McpToolHandlers(
             await CancelReservationAsync(pending.Broker, pending.Review.Handle);
             return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Mutation approval expired.");
         }
-        deadline.CancelAfter(remaining);
         ElicitResult? answer = null;
         try
         {
@@ -278,6 +277,11 @@ public sealed class McpToolHandlers(
             await CancelReservationAsync(pending.Broker, pending.Review.Handle);
             return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid mutation approval response.");
         }
+        // The dashboard owns the approval timer. After approval, the handoff waits for execution
+        // using the original operation budget, even if the approval window closes meanwhile.
+        var waitUntil = IsDeclinedForm(answer) ? pending.OperationDeadline : pending.Deadline;
+        var wait = waitUntil - DateTimeOffset.UtcNow;
+        deadline.CancelAfter(wait > TimeSpan.Zero ? wait : TimeSpan.Zero);
         var result = await DecideMutationAsync(pending.Broker, pending.Review.Handle, answer, deadline.Token);
         return MutationOutcome(result, pending.Outcome);
     }
@@ -288,8 +292,16 @@ public sealed class McpToolHandlers(
         catch (Exception) { }
     }
 
+    private static bool IsDeclinedForm(ElicitResult? answer) =>
+        answer is { Action: "decline", Content: null or { Count: 0 } };
+
     private static async Task<MutationBrokerResult> DecideMutationAsync(IMcpMutationBrokerClient broker, string handle, ElicitResult? answer, CancellationToken token)
     {
+        if (!token.IsCancellationRequested && IsDeclinedForm(answer))
+        {
+            try { return await broker.HandoffToDashboardAsync(handle, token); }
+            catch (Exception) { return new MutationBrokerResult("outcome_unknown", "The dashboard handoff outcome is unknown.", null); }
+        }
         if (answer?.Action != "accept" || answer.Content is null || !answer.Content.TryGetValue("decision", out var value) ||
             value.ValueKind != System.Text.Json.JsonValueKind.String || value.GetString() is not ("approve" or "deny"))
         {
@@ -867,7 +879,7 @@ public static class McpToolCatalog
     public const string SqlServerParameterSetFilesDescription = "1..32 .sqljson files under input roots (16 MiB/file; 32 MiB total raw bytes per call); scalar/typed; TVP/list for read-only measure/compare; exclusive with parameterSets/matrix; fixed names must not overlap.";
     public const string ParameterSetsDescription = "1..32 named sets with matching parameter shapes; exclusive with parameterSetFiles/matrix; fixed names must not overlap.";
     public const string MatrixDescription = "1..32 distinct values for one parameter; exclusive with parameterSets/parameterSetFiles; fixed names must not overlap.";
-    public const string MutationDescription = "Persistent change (DML/DDL/GRANT/EXEC) on the scope's profile. Table-valued and list parameters are not supported. Dashboard policy decides. When approval is required, form-capable MCP clients ask the operator; otherwise the dashboard does. The broker accepts only the assigned channel's decision. Any status other than success: stop and report; do not retry.";
+    public const string MutationDescription = "Persistent change (DML/DDL/GRANT/EXEC) on the scope's profile. Table-valued and list parameters are not supported. Dashboard policy decides. When approval is required, form-capable MCP clients ask the operator; the dashboard handles clients without form support and forms declined without a decision. The broker accepts only the assigned channel's decision. Any status other than success: stop and report; do not retry.";
     public const string MeasureDescription = "Measure repeats. Optimization: subject+textual scope, independent of compare.requireContext. Ordered sets: isolated sessions/setup; failure stops, completed sets retained. Stability: per-set, not cross-set equivalence. TVP/list: no valueHash; low-entropy excluded from unkeyed hashes. statementEvidence: per-case collected counters, not total cost. Optional saved diagnostics; no diagnostic read is required for every optimization: artifactId via sqlharness_artifact sections metrics/statements holds memory, compile, IO. Exact repetitions/row limits: section=statements.";
     public const string CompareDescription = "Compare baseline/candidate measures+rows. subject/scope follow frozen compare.requireContext (capabilities); request target selects DB. Session/setup per set; failure stops, completed cells retained. Verdict/reasons, not exitCode: pass=no policy elapsed regression, not improvement. Equivalence follows selected order/duplicates/nullability, not domain equivalence. Dry-run validates only; execution not run; reports setup/baseline/candidate classifications. statementEvidence: counters per variant/set/cell, not total cost. Optional saved diagnostics; no diagnostic read is required for every optimization: artifactId via sqlharness_artifact sections metrics/statements holds memory, compile, IO. Exact repetitions/row limits: section=statements.";
     public const string ArtifactSectionDescription = "metrics: grant/compile by planDocumentOrdinal/planQueryOrdinal; STATISTICS IO ScanCount. statements: planDiagnostics, object logicalReads/lobLogicalReads, separate Showplan ActualScans. Missing=unavailable/partial, not zero; exact identities. Operators capped; planShapeStable is shape only; null=insufficient evidence. statement-summary: variant/set/cell/ordinal/hash CPU/elapsed; no operators/repetition; missing values unavailable/null.";

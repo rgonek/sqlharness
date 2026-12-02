@@ -54,3 +54,7 @@ The feature branch passed the Terra high implementation and Sol low task and who
 - Codex CLI 0.172.0 negotiated `2025-06-18` in the interactive synthetic check and displayed the exact approval request. Approval produced one simulated execution, no dashboard submissions, and a v3 success result. The newer protocol was exercised through stdio tests.
 
 Integrated into main by fast-forward at `41a9c114`. Windows `just verify` exited 0 again in the main checkout.
+
+## Follow-up: dashboard handoff
+
+When an MCP client declines a form without supplying a decision, transfer the existing broker reservation to the dashboard. Preserve the request and deadline, revoke MCP decision authority, and wait for the dashboard outcome. Keep explicit Deny and protocol cancellation terminal. Cover both MCP wire paths and dashboard approval, denial, disconnect and expiry with synthetic tests.

@@ -55,6 +55,53 @@ public sealed class MutationBrokerTests
         Assert.Equal(MutationStatus.Success, decisions.Single(result => result is not null)!.Status);
     }
 
+    [Theory]
+    [InlineData("approve", MutationStatus.Success, 1)]
+    [InlineData("deny", MutationStatus.Denied, 0)]
+    [InlineData("disconnect", "cancelled", 0)]
+    [InlineData("expire", MutationStatus.Timeout, 0)]
+    public async Task Handoff_retains_the_reservation_and_accepts_only_dashboard_decisions(string action, string status, int executions)
+    {
+        var clock = new ManualTimeProvider(Start);
+        var calls = 0;
+        var broker = Broker(clock, (_, _) => { calls++; return Task.FromResult(Success()); });
+        var request = Request();
+        var original = broker.BeginMcp(request, MutationDecisionKind.AskOperator, Ttl, View("mcp", request), default);
+        using var subscription = broker.Subscribe();
+        using var disconnect = new CancellationTokenSource();
+        var handoff = broker.HandoffToDashboardAsync("mcp", disconnect.Token);
+
+        Assert.Equal(original.Pending, Assert.Single(broker.Pending));
+        Assert.True(subscription.Events.TryRead(out var notification));
+        Assert.Equal(original.Pending, Assert.IsType<MutationAdded>(notification.Event).View);
+        Assert.Equal(0, calls);
+        Assert.False(handoff.IsCompleted);
+        Assert.Null(await broker.DecideMcpAsync("mcp", true));
+        Assert.Null(await broker.HandoffToDashboardAsync("mcp", default));
+
+        switch (action)
+        {
+            case "approve":
+                Assert.True(broker.TryApprove("mcp", "click"));
+                break;
+            case "deny":
+                Assert.True(broker.TryDeny("mcp"));
+                break;
+            case "disconnect":
+                disconnect.Cancel();
+                break;
+            case "expire":
+                clock.Advance(Ttl, dispatchTimers: false);
+                Assert.False(broker.TryApprove("mcp", "click"));
+                break;
+        }
+
+        Assert.Equal(status, (await handoff)!.Status);
+        Assert.False(broker.TryApprove("mcp", "click"));
+        Assert.Empty(broker.Pending);
+        Assert.Equal(executions, calls);
+    }
+
     [Fact]
     public async Task Mcp_expiry_and_denial_never_execute()
     {

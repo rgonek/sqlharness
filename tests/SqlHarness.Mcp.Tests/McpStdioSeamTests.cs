@@ -261,6 +261,9 @@ public sealed class McpStdioSeamTests : IDisposable
             if (approve) ExecutionCount++;
             return Task.FromResult(new MutationBrokerResult(approve ? MutationStatus.Success : MutationStatus.Denied, null, null));
         }
+        public Task<MutationBrokerResult> HandoffToDashboardAsync(string handle, CancellationToken ct) =>
+            throw new InvalidOperationException("Unexpected dashboard handoff.");
+
         public async Task<MutationBrokerResult> CancelAsync(string handle, CancellationToken ct)
         {
             CancellationStarted.TrySetResult();

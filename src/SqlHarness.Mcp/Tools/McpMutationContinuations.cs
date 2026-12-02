@@ -39,6 +39,7 @@ public sealed class McpMutationContinuations
         internal required SqlHarnessOutcome Outcome { get; init; }
         internal required JsonNode? Arguments { get; init; }
         internal required DateTimeOffset Deadline { get; init; }
+        internal required DateTimeOffset OperationDeadline { get; init; }
         internal required CancellationTokenSource Lifetime { get; init; }
     }
 
@@ -55,6 +56,7 @@ public sealed class McpMutationContinuations
             Outcome = outcome,
             Arguments = JsonSerializer.SerializeToNode(context.Params!.Arguments),
             Deadline = deadline < review.ExpiresAt ? deadline : review.ExpiresAt,
+            OperationDeadline = deadline,
             Lifetime = lifetime,
         };
         lock (_gate)
