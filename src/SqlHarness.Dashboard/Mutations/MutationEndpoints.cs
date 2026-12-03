@@ -275,7 +275,7 @@ internal static class MutationEndpoints
                     case MutationAdded added:
                         await WriteEvent(context, "added", envelope.Sequence, WithRequester(added.View, reader), services.Json, stream.Token).ConfigureAwait(false);
                         break;
-                    case MutationRemoved removed:
+                    case MutationRemoved removed when removed.Channel == MutationChannel.Dashboard:
                         await WriteEvent(context, "removed", envelope.Sequence,
                             new { requestId = removed.RequestId, state = StateName(removed.State) }, services.Json, stream.Token).ConfigureAwait(false);
                         break;

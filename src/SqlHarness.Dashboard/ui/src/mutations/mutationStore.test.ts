@@ -18,3 +18,10 @@ test("a digest join keeps the original visible approval request", () => {
   expect(mutationStore.getSnapshot().pending.map(item => item.requestId)).toEqual(["r-2"])
   mutationStore.reset()
 })
+
+test("removing an unknown request does not publish a terminal toast", () => {
+  mutationStore.reset()
+  mutationStore.remove("never-shown", "cancelled")
+  expect(mutationStore.getSnapshot().terminal).toBeNull()
+  mutationStore.reset()
+})

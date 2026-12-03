@@ -237,6 +237,66 @@ public sealed class McpStdioSeamTests : IDisposable
         Assert.Equal(1, broker.ExecutionCount);
     }
 
+    [Fact]
+    public async Task Raw_mrtr_cancellation_reports_safe_structural_diagnostics_without_values()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var input = new Pipe();
+        var output = new Pipe();
+        var log = new StringWriter();
+        var broker = new SyntheticFormBroker();
+        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), log, McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        using var writer = new StreamWriter(input.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        using var reader = new StreamReader(output.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
+
+        const string sql = "INSERT INTO dbo.T VALUES (1)";
+        static JsonObject BaseParams(string sqlText) => new()
+        {
+            ["name"] = "sqlharness_mutation",
+            ["arguments"] = new JsonObject { ["sql"] = sqlText },
+            ["_meta"] = new JsonObject
+            {
+                ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "raw-test", ["version"] = "1" },
+                ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } },
+            },
+        };
+
+        await writer.WriteLineAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "tools/call", ["params"] = BaseParams(sql) }.ToJsonString());
+        using var first = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        var state = first.RootElement.GetProperty("result").GetProperty("requestState").GetString()!;
+
+        var secondParams = BaseParams(sql);
+        secondParams["requestState"] = state;
+        secondParams["inputResponses"] = new JsonObject
+        {
+            ["approval"] = new JsonObject
+            {
+                ["error"] = new JsonObject { ["code"] = -32601, ["message"] = "SECRET_CLIENT_VALUE" },
+            },
+        };
+        await writer.WriteLineAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "tools/call", ["params"] = secondParams }.ToJsonString());
+        using var second = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+        var envelopeText = second.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        using var envelope = JsonDocument.Parse(envelopeText);
+
+        Assert.Equal("cancelled", envelope.RootElement.GetProperty("status").GetString());
+        var errorMessage = envelope.RootElement.GetProperty("error").GetProperty("message").GetString()!;
+        Assert.Contains("mrtr=true", errorMessage, StringComparison.Ordinal);
+        Assert.Contains("keys=[error]", errorMessage, StringComparison.Ordinal);
+        Assert.Contains("rawAction=missing", errorMessage, StringComparison.Ordinal);
+        Assert.Contains("parsedAction=cancel", errorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET_CLIENT_VALUE", errorMessage, StringComparison.Ordinal);
+
+        await input.Writer.CompleteAsync();
+        Assert.Equal(0, await host.WaitAsync(cts.Token));
+
+        var stderr = log.ToString();
+        Assert.Contains("mutation elicitation cancelled", stderr, StringComparison.Ordinal);
+        Assert.Contains("keys=[error]", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET_CLIENT_VALUE", stderr, StringComparison.Ordinal);
+    }
+
     private sealed class SyntheticFormBroker : IMutationBrokerClient, IMcpMutationBrokerClient
     {
         public int BeginCount, ExecutionCount, SubmitCount;

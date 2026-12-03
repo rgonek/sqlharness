@@ -40,11 +40,12 @@ public sealed class McpMutationContinuations
         internal required JsonNode? Arguments { get; init; }
         internal required DateTimeOffset Deadline { get; init; }
         internal required DateTimeOffset OperationDeadline { get; init; }
+        internal required DateTimeOffset PromptedAt { get; init; }
         internal required CancellationTokenSource Lifetime { get; init; }
     }
 
     internal string Add(RequestContext<CallToolRequestParams> context, IMcpMutationBrokerClient broker,
-        McpMutationReview review, SqlHarnessOutcome outcome, DateTimeOffset deadline, CancellationToken hostShutdown, CancellationToken requestCancellation)
+        McpMutationReview review, SqlHarnessOutcome outcome, DateTimeOffset deadline, DateTimeOffset promptedAt, CancellationToken hostShutdown, CancellationToken requestCancellation)
     {
         var entries = _entries;
         var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -57,6 +58,7 @@ public sealed class McpMutationContinuations
             Arguments = JsonSerializer.SerializeToNode(context.Params!.Arguments),
             Deadline = deadline < review.ExpiresAt ? deadline : review.ExpiresAt,
             OperationDeadline = deadline,
+            PromptedAt = promptedAt,
             Lifetime = lifetime,
         };
         lock (_gate)
