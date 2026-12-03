@@ -132,6 +132,14 @@ public sealed class ReleaseWorkflowTests
     }
 
     [Fact]
+    public void Publish_step_enables_ready_to_run_for_the_cli()
+    {
+        var workflow = File.ReadAllText(FindRepositoryFile(".github", "workflows", "release.yml"));
+
+        Assert.Contains("PublishReadyToRun=true", workflow, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Publish_step_stamps_the_version_from_the_release_tag()
     {
         var workflow = File.ReadAllText(FindRepositoryFile(".github", "workflows", "release.yml"));
