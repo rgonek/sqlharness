@@ -42,8 +42,8 @@ jobs:
         run: >-
           dotnet publish src/SqlHarness.Cli -c Release -r ${{ matrix.rid }}
           --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=false
-          -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None
-          -p:DebugSymbols=false -p:Version=${GITHUB_REF_NAME#v} -o out/${{ matrix.rid }}
+          -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=None -p:DebugSymbols=false -p:Version=${GITHUB_REF_NAME#v} -o out/${{ matrix.rid }}
       - name: Archive Windows binary
         if: matrix.rid == 'win-x64'
         shell: pwsh

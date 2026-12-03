@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Builds the same binary as the release workflow (self-contained, single file,
-    untrimmed) for the current OS and architecture, then copies it into the install
-    directory. The install directory is, in order: -InstallDir, the
+    untrimmed, ReadyToRun) for the current OS and architecture, then copies it
+    into the install directory. The install directory is, in order: -InstallDir, the
     SQLHARNESS_INSTALL_DIR environment variable, the directory of the sqlharness
     currently on PATH, or ~/.sqlharness/bin.
 
@@ -89,7 +89,8 @@ if (Test-Path $out) {
 }
 dotnet publish (Join-Path $repo 'src/SqlHarness.Cli') -c Release -r $Runtime `
     --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=false `
-    -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false `
+    -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:DebugType=None -p:DebugSymbols=false `
     -o $out
 if ($LASTEXITCODE -ne 0) { throw "Publish failed (exit code $LASTEXITCODE)." }
 
