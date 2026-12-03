@@ -604,6 +604,45 @@ public sealed class MutationEndpointsTests
     }
 
     [Fact]
+    public async Task Mcp_channel_cancellation_does_not_emit_removed_event_to_dashboard_stream()
+    {
+        using var home = new TempHome();
+        ConfigureHome(home);
+        await using var dashboard = await StartMutationDashboard(home);
+        var (server, client) = dashboard;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
+
+        using var sse = await client.GetAsync("/api/mutations/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await sse.Content.ReadAsStreamAsync());
+        var snapshot = await ReadSseEvent(reader);
+        Assert.Equal("snapshot", snapshot.Name);
+        Assert.Equal(0, snapshot.Data.GetArrayLength());
+
+        var mcpRequest = Wire(Request(sql: "UPDATE dbo.T SET x = 1"));
+        mcpRequest["mcpDeadline"] = DateTimeOffset.UtcNow.AddSeconds(25);
+        using var begin = await client.PostAsJsonAsync("/api/mutations/mcp", mcpRequest);
+        begin.EnsureSuccessStatusCode();
+        var pending = Assert.IsType<McpMutationReview>((await begin.Content.ReadFromJsonAsync<McpMutationBeginResult>())!.Review);
+        using var cancel = await client.PostAsJsonAsync($"/api/mutations/mcp/{pending.Handle}/cancel", new { });
+        cancel.EnsureSuccessStatusCode();
+
+        var dashboardSubmit = client.PostAsJsonAsync("/api/mutations", Request(sql: "UPDATE dbo.T SET x = 2"));
+        var nextEvent = await ReadSseEvent(reader);
+        Assert.Equal("added", nextEvent.Name);
+        var dashboardId = nextEvent.Data.GetProperty("requestId").GetString()!;
+        Assert.NotEqual(pending.Handle, dashboardId);
+
+        AddWriteHeaders(client, server.Port);
+        using var deny = await client.PostAsJsonAsync($"/api/mutations/{dashboardId}/deny", new { });
+        deny.EnsureSuccessStatusCode();
+        var removed = await ReadSseEvent(reader);
+        Assert.Equal("removed", removed.Name);
+        Assert.Equal(dashboardId, removed.Data.GetProperty("requestId").GetString());
+        using var result = await dashboardSubmit;
+        Assert.Equal(MutationStatus.Denied, (await result.Content.ReadFromJsonAsync<MutationBrokerResult>())!.Status);
+    }
+
+    [Fact]
     public async Task Events_stream_sends_added_and_removed_after_its_snapshot()
     {
         using var home = new TempHome();

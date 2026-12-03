@@ -53,7 +53,8 @@ public sealed class McpToolHandlers(
     IMutationBrokerClient? mutationBroker = null,
     string? mutationSessionKey = null,
     bool operationAnnotationsEnabled = false,
-    int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds)
+    int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
+    TextWriter? diagnosticLog = null)
 {
     internal McpMutationContinuations Continuations { get; init; } = new();
     private readonly McpScope scope = mcpScope;
@@ -65,6 +66,7 @@ public sealed class McpToolHandlers(
     private readonly string _mutationSessionKey = mutationSessionKey ?? "mcp:" + Guid.NewGuid().ToString("N");
     private readonly bool _operationAnnotationsEnabled = operationAnnotationsEnabled;
     private readonly int _defaultExecutionTimeoutSeconds = defaultExecutionTimeoutSeconds;
+    private readonly TextWriter? _diagnosticLog = diagnosticLog;
 
     public Task<CallToolResult> CapabilitiesAsync(
         RequestContext<CallToolRequestParams> ctx,
@@ -211,6 +213,8 @@ public sealed class McpToolHandlers(
         }, ct);
     }
 
+    internal static readonly TimeSpan FastCancelFallbackThreshold = TimeSpan.FromMilliseconds(500);
+
     private async Task<MutationBrokerResult> SubmitMcpMutationAsync(RequestContext<CallToolRequestParams> ctx,
         IMcpMutationBrokerClient broker, MutationRequest request, SqlHarnessOutcome outcome, DateTimeOffset deadline, CancellationToken token)
     {
@@ -234,7 +238,7 @@ public sealed class McpToolHandlers(
             };
             if (ctx.Server.IsMrtrSupported)
             {
-                var state = Continuations.Add(ctx, broker, review, outcome, deadline, _hostShutdown, token);
+                var state = Continuations.Add(ctx, broker, review, outcome, deadline, _clock.UtcNow, _hostShutdown, token);
                 throw new InputRequiredException(new Dictionary<string, InputRequest> { ["approval"] = InputRequest.ForElicitation(prompt) }, state);
             }
         }
@@ -244,6 +248,7 @@ public sealed class McpToolHandlers(
             await CancelReservationAsync(broker, review.Handle);
             throw;
         }
+        var promptedAt = _clock.UtcNow;
         ElicitResult answer;
         try { answer = await ctx.Server.ElicitAsync(prompt, token); }
         catch
@@ -251,7 +256,10 @@ public sealed class McpToolHandlers(
             await CancelReservationAsync(broker, review.Handle);
             throw;
         }
-        return await DecideMutationAsync(broker, review.Handle, answer, token);
+        var elapsed = _clock.UtcNow - promptedAt;
+        var handoff = ShouldHandoffToDashboard(answer, explicitCancelAction: answer?.Action == "cancel", elapsed);
+        var diagnostic = DescribeDirectApprovalResponse(ctx, answer, elapsed);
+        return await DecideMutationAsync(broker, review.Handle, answer, handoff, diagnostic, token);
     }
 
     private async Task<SqlHarnessOutcome> ContinueMutationAsync(RequestContext<CallToolRequestParams> ctx, CancellationToken token)
@@ -266,23 +274,29 @@ public sealed class McpToolHandlers(
             await CancelReservationAsync(pending.Broker, pending.Review.Handle);
             return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Mutation approval expired.");
         }
+        var elapsed = _clock.UtcNow - pending.PromptedAt;
         ElicitResult? answer = null;
+        InputResponse? approvalResponse = null;
+        var hasApproval = ctx.Params?.InputResponses?.TryGetValue("approval", out approvalResponse) == true;
         try
         {
-            if (ctx.Params?.InputResponses?.TryGetValue("approval", out var response) == true)
-                answer = response.Deserialize(InputResponse.ElicitResultJsonTypeInfo);
+            if (hasApproval && approvalResponse is not null)
+                answer = approvalResponse.Deserialize(InputResponse.ElicitResultJsonTypeInfo);
         }
         catch (System.Text.Json.JsonException)
         {
+            WriteDiagnostic($"mutation elicitation json-error ({DescribeMrtrApprovalResponse(ctx, hasApproval, approvalResponse, null, elapsed)})");
             await CancelReservationAsync(pending.Broker, pending.Review.Handle);
             return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid mutation approval response.");
         }
         // The dashboard owns the approval timer. After approval, the handoff waits for execution
         // using the original operation budget, even if the approval window closes meanwhile.
-        var waitUntil = IsDeclinedForm(answer) ? pending.OperationDeadline : pending.Deadline;
+        var handoff = ShouldHandoffToDashboard(answer, HasExplicitCancelAction(approvalResponse), elapsed);
+        var waitUntil = handoff ? pending.OperationDeadline : pending.Deadline;
         var wait = waitUntil - DateTimeOffset.UtcNow;
         deadline.CancelAfter(wait > TimeSpan.Zero ? wait : TimeSpan.Zero);
-        var result = await DecideMutationAsync(pending.Broker, pending.Review.Handle, answer, deadline.Token);
+        var diagnostic = DescribeMrtrApprovalResponse(ctx, hasApproval, approvalResponse, answer, elapsed);
+        var result = await DecideMutationAsync(pending.Broker, pending.Review.Handle, answer, handoff, diagnostic, deadline.Token);
         return MutationOutcome(result, pending.Outcome);
     }
 
@@ -295,22 +309,112 @@ public sealed class McpToolHandlers(
     private static bool IsDeclinedForm(ElicitResult? answer) =>
         answer is { Action: "decline", Content: null or { Count: 0 } };
 
-    private static async Task<MutationBrokerResult> DecideMutationAsync(IMcpMutationBrokerClient broker, string handle, ElicitResult? answer, CancellationToken token)
+    private static bool ShouldHandoffToDashboard(ElicitResult? answer, bool explicitCancelAction, TimeSpan elapsed) =>
+        IsDeclinedForm(answer) ||
+        (explicitCancelAction &&
+         answer is { Action: "cancel", Content: null or { Count: 0 } } &&
+         elapsed < FastCancelFallbackThreshold);
+
+    private static bool HasExplicitCancelAction(InputResponse? approvalResponse) =>
+        approvalResponse is { RawValue.ValueKind: System.Text.Json.JsonValueKind.Object } &&
+        approvalResponse.RawValue.TryGetProperty("action", out var action) &&
+        action.ValueKind == System.Text.Json.JsonValueKind.String &&
+        string.Equals(action.GetString(), "cancel", StringComparison.Ordinal);
+
+    private async Task<MutationBrokerResult> DecideMutationAsync(IMcpMutationBrokerClient broker, string handle, ElicitResult? answer, bool handoff, string diagnostic, CancellationToken token)
     {
-        if (!token.IsCancellationRequested && IsDeclinedForm(answer))
+        if (!token.IsCancellationRequested && handoff)
         {
+            WriteDiagnostic($"mutation elicitation handoff ({diagnostic})");
             try { return await broker.HandoffToDashboardAsync(handle, token); }
             catch (Exception) { return new MutationBrokerResult("outcome_unknown", "The dashboard handoff outcome is unknown.", null); }
         }
         if (answer?.Action != "accept" || answer.Content is null || !answer.Content.TryGetValue("decision", out var value) ||
             value.ValueKind != System.Text.Json.JsonValueKind.String || value.GetString() is not ("approve" or "deny"))
         {
-            return await broker.CancelAsync(handle, CancellationToken.None);
+            WriteDiagnostic($"mutation elicitation cancelled ({diagnostic})");
+            var cancelled = await broker.CancelAsync(handle, CancellationToken.None);
+            return cancelled.Status == "cancelled" && string.IsNullOrWhiteSpace(cancelled.Message)
+                ? cancelled with { Message = $"Mutation approval was cancelled ({diagnostic})." }
+                : cancelled;
         }
         if (token.IsCancellationRequested)
+        {
+            WriteDiagnostic($"mutation elicitation cancelled-after-token ({diagnostic})");
             return await broker.CancelAsync(handle, CancellationToken.None);
+        }
         try { return await broker.DecideAsync(handle, value.GetString() == "approve", token); }
         catch (Exception) { return new MutationBrokerResult("outcome_unknown", "The decision outcome is unknown.", null); }
+    }
+
+    private void WriteDiagnostic(string message)
+    {
+        if (_diagnosticLog is null) return;
+        lock (_diagnosticLog)
+            _diagnosticLog.WriteLine($"sqlharness-mcp: {message}");
+    }
+
+    private static string DescribeDirectApprovalResponse(RequestContext<CallToolRequestParams> ctx, ElicitResult? answer, TimeSpan elapsed)
+    {
+        var protocol = SafeDiagnosticToken(ctx.Server?.NegotiatedProtocolVersion, "unknown");
+        var parsedAction = SafeDiagnosticToken(answer?.Action, "null");
+        var contentKeys = answer?.Content is { } content ? content.Count.ToString() : "null";
+        return $"protocol={protocol}, mrtr=false, elapsedMs={(long)elapsed.TotalMilliseconds}, parsedAction={parsedAction}, contentKeys={contentKeys}";
+    }
+
+    private static string DescribeMrtrApprovalResponse(
+        RequestContext<CallToolRequestParams> ctx,
+        bool hasApproval,
+        InputResponse? approvalResponse,
+        ElicitResult? answer,
+        TimeSpan elapsed)
+    {
+        var protocol = SafeDiagnosticToken(ctx.Server?.NegotiatedProtocolVersion, "unknown");
+        var responseKeys = FormatDiagnosticKeys(ctx.Params?.InputResponses?.Keys);
+        var parsedAction = SafeDiagnosticToken(answer?.Action, "null");
+        var elapsedMs = (long)elapsed.TotalMilliseconds;
+        if (!hasApproval || approvalResponse is null)
+            return $"protocol={protocol}, mrtr=true, elapsedMs={elapsedMs}, hasApproval=false, responseKeys=[{responseKeys}], parsedAction={parsedAction}";
+
+        var raw = approvalResponse.RawValue;
+        if (raw.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return $"protocol={protocol}, mrtr=true, elapsedMs={elapsedMs}, hasApproval=true, responseKeys=[{responseKeys}], rawKind={raw.ValueKind}, parsedAction={parsedAction}";
+
+        var rawKeys = new List<string>();
+        var rawAction = "missing";
+        var contentShape = "missing";
+        foreach (var property in raw.EnumerateObject())
+        {
+            if (rawKeys.Count < 8)
+                rawKeys.Add(SafeDiagnosticToken(property.Name, "<empty>"));
+            if (string.Equals(property.Name, "action", StringComparison.Ordinal))
+                rawAction = property.Value.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? SafeDiagnosticToken(property.Value.GetString(), "<empty>")
+                    : $"<{property.Value.ValueKind}>";
+            else if (string.Equals(property.Name, "content", StringComparison.Ordinal))
+                contentShape = property.Value.ValueKind == System.Text.Json.JsonValueKind.Object
+                    ? property.Value.EnumerateObject().Count().ToString()
+                    : property.Value.ValueKind == System.Text.Json.JsonValueKind.Null ? "null" : $"<{property.Value.ValueKind}>";
+        }
+        return $"protocol={protocol}, mrtr=true, elapsedMs={elapsedMs}, hasApproval=true, responseKeys=[{responseKeys}], rawKind=Object, keys=[{string.Join(",", rawKeys)}], rawAction={rawAction}, contentKeys={contentShape}, parsedAction={parsedAction}";
+    }
+
+    private static string FormatDiagnosticKeys(IEnumerable<string>? keys)
+    {
+        if (keys is null) return string.Empty;
+        return string.Join(",", keys.Take(8).Select(key => SafeDiagnosticToken(key, "<empty>")));
+    }
+
+    private static string SafeDiagnosticToken(string? value, string empty)
+    {
+        if (string.IsNullOrEmpty(value)) return empty;
+        if (value.Length > 32) return "<redacted>";
+        foreach (var ch in value)
+        {
+            if (ch is not ((>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '.' or '_' or '-'))
+                return "<redacted>";
+        }
+        return value;
     }
 
     private static SqlHarnessOutcome MutationOutcome(MutationBrokerResult brokerResult, SqlHarnessOutcome outcome)
@@ -923,12 +1027,13 @@ public static class McpToolCatalog
         Func<McpScope, ISqlHarnessModule>? moduleFactory = null,
         IMutationBrokerClient? mutationBroker = null,
         string? mutationSessionKey = null,
-        McpMutationContinuations? continuations = null)
+        McpMutationContinuations? continuations = null,
+        TextWriter? diagnosticLog = null)
     {
         ArgumentNullException.ThrowIfNull(process);
         if (!process.RequestScope)
-            return CreateTools(process.FixedScope!, moduleFactory?.Invoke(process.FixedScope!) ?? process.Decorate(process.FixedScope!.CreateModule(process.CompareConfig, process.Config.Connection)), clock, hostShutdown, process.CompareConfig, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, process.Config.Journal.OperationAnnotations, process.Config.Execution.DefaultTimeoutSeconds, continuations);
-        var requestHandlers = new McpRequestToolHandlers(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey ?? process.MutationSessionKey)
+            return CreateTools(process.FixedScope!, moduleFactory?.Invoke(process.FixedScope!) ?? process.Decorate(process.FixedScope!.CreateModule(process.CompareConfig, process.Config.Connection)), clock, hostShutdown, process.CompareConfig, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, process.Config.Journal.OperationAnnotations, process.Config.Execution.DefaultTimeoutSeconds, continuations, diagnosticLog);
+        var requestHandlers = new McpRequestToolHandlers(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, diagnosticLog)
         { Continuations = continuations ?? new() };
         var factory = new ToolFactory(requestHandlers, RequestScopeEngine, process.Config.Journal.OperationAnnotations);
         var tools = new List<McpServerTool>(ToolNames.Count)
@@ -959,11 +1064,12 @@ public static class McpToolCatalog
         Func<McpScope, ISqlHarnessModule>? moduleFactory = null,
         IMutationBrokerClient? mutationBroker = null,
         string? mutationSessionKey = null,
-        McpMutationContinuations? continuations = null)
+        McpMutationContinuations? continuations = null,
+        TextWriter? diagnosticLog = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         var collection = new McpServerPrimitiveCollection<McpServerTool>();
-        foreach (var tool in CreateTools(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey, continuations)) collection.Add(tool);
+        foreach (var tool in CreateTools(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey, continuations, diagnosticLog)) collection.Add(tool);
         options.ToolCollection = collection;
     }
 
@@ -977,14 +1083,16 @@ public static class McpToolCatalog
         string? mutationSessionKey = null,
         bool operationAnnotationsEnabled = false,
         int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
-        McpMutationContinuations? continuations = null)
+        McpMutationContinuations? continuations = null,
+        TextWriter? diagnosticLog = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(module);
         var policy = compareConfig ?? SqlHarnessConfig.Default.Compare;
         var handlers = new McpToolHandlers(scope, module, clock, hostShutdown, compareConfig: policy,
             mutationBroker: mutationBroker, mutationSessionKey: mutationSessionKey ?? "mcp:" + Guid.NewGuid().ToString("N"),
-            operationAnnotationsEnabled: operationAnnotationsEnabled, defaultExecutionTimeoutSeconds: defaultExecutionTimeoutSeconds)
+            operationAnnotationsEnabled: operationAnnotationsEnabled, defaultExecutionTimeoutSeconds: defaultExecutionTimeoutSeconds,
+            diagnosticLog: diagnosticLog)
         { Continuations = continuations ?? new() };
         var factory = new ToolFactory(handlers, scope.ResolvedTarget.Engine, operationAnnotationsEnabled);
         var tools = new List<McpServerTool>(ToolNames.Count)

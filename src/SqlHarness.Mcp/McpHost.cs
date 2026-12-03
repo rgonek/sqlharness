@@ -192,7 +192,7 @@ public static class McpHost
             config.Config.Diagnostics));
         var continuations = new Tools.McpMutationContinuations();
         Tools.McpToolCatalog.Wire(serverOptions, process, hostShutdown: lifetime.Token,
-            mutationBroker: mutationBroker, mutationSessionKey: sessionKey, continuations: continuations);
+            mutationBroker: mutationBroker, mutationSessionKey: sessionKey, continuations: continuations, diagnosticLog: log);
         try
         {
             started?.Invoke(config.Config);

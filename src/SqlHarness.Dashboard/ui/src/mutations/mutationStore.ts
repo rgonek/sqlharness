@@ -26,6 +26,8 @@ export const mutationStore = {
     publish({ ...state, pending })
   },
   remove(requestId: string, terminalState: string) {
+    const existed = state.pending.some(item => item.requestId === requestId) || state.openRequestId === requestId
+    if (!existed) return
     const pending = state.pending.filter(item => item.requestId !== requestId)
     publish({ pending, openRequestId: state.openRequestId === requestId ? null : state.openRequestId, terminal: { requestId, state: terminalState } })
     window.setTimeout(() => { if (state.terminal?.requestId === requestId) publish({ ...state, terminal: null }) }, 3_000)

@@ -19,7 +19,8 @@ public sealed class McpRequestToolHandlers(
     CancellationToken hostShutdown = default,
     Func<McpScope, ISqlHarnessModule>? moduleFactory = null,
     IMutationBrokerClient? mutationBroker = null,
-    string? mutationSessionKey = null)
+    string? mutationSessionKey = null,
+    TextWriter? diagnosticLog = null)
 {
     private static readonly JsonSerializerOptions ScopeJsonOptions = new(JsonSerializerDefaults.Web);
     internal McpMutationContinuations Continuations { get; init; } = new();
@@ -268,7 +269,8 @@ public sealed class McpRequestToolHandlers(
         var handlers = new McpToolHandlers(scope, _moduleFactory(scope), _clock, hostShutdown, acceptRequestScope: true,
             compareConfig: process.CompareConfig, mutationBroker: _mutationBroker, mutationSessionKey: _mutationSessionKey,
             operationAnnotationsEnabled: process.Config.Journal.OperationAnnotations,
-            defaultExecutionTimeoutSeconds: process.Config.Execution.DefaultTimeoutSeconds)
+            defaultExecutionTimeoutSeconds: process.Config.Execution.DefaultTimeoutSeconds,
+            diagnosticLog: diagnosticLog)
         { Continuations = Continuations };
         return invoke(handlers);
     }
