@@ -297,8 +297,67 @@ public sealed class McpStdioSeamTests : IDisposable
         Assert.DoesNotContain("SECRET_CLIENT_VALUE", stderr, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Raw_mrtr_answer_after_the_approval_window_reports_approval_timeout_once()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var input = new Pipe();
+        var output = new Pipe();
+        var broker = new SyntheticFormBroker { ApprovalWindow = TimeSpan.FromMilliseconds(200) };
+        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        using var writer = new StreamWriter(input.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        using var reader = new StreamReader(output.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
+
+        async Task<JsonElement> Call(int id, string sql, string? state = null)
+        {
+            var parameters = new JsonObject
+            {
+                ["name"] = "sqlharness_mutation",
+                ["arguments"] = new JsonObject { ["sql"] = sql },
+                ["_meta"] = new JsonObject
+                {
+                    ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                    ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "raw-test", ["version"] = "1" },
+                    ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } },
+                },
+            };
+            if (state is not null)
+            {
+                parameters["requestState"] = state;
+                parameters["inputResponses"] = new JsonObject { ["approval"] = new JsonObject { ["action"] = "accept", ["content"] = new JsonObject { ["decision"] = "approve" } } };
+            }
+            await writer.WriteLineAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = "tools/call", ["params"] = parameters }.ToJsonString());
+            using var response = JsonDocument.Parse((await reader.ReadLineAsync(cts.Token))!);
+            return response.RootElement.GetProperty("result").Clone();
+        }
+
+        static JsonElement Envelope(JsonElement result)
+        {
+            using var envelope = JsonDocument.Parse(result.GetProperty("content")[0].GetProperty("text").GetString()!);
+            return envelope.RootElement.Clone();
+        }
+
+        const string sql = "INSERT INTO dbo.T VALUES (1)";
+        var state = (await Call(1, sql)).GetProperty("requestState").GetString()!;
+        await broker.Cancelled.Task.WaitAsync(cts.Token);
+
+        var changed = Envelope(await Call(2, "INSERT INTO dbo.T VALUES (2)", state)).GetProperty("error");
+        Assert.Equal("safety_rejected", changed.GetProperty("code").GetString());
+        var late = Envelope(await Call(3, sql, state)).GetProperty("error");
+        Assert.Equal(MutationStatus.Timeout, late.GetProperty("code").GetString());
+        Assert.Contains("No SQL was executed", late.GetProperty("message").GetString(), StringComparison.Ordinal);
+        var replayed = Envelope(await Call(4, sql, state)).GetProperty("error");
+        Assert.Equal("safety_rejected", replayed.GetProperty("code").GetString());
+        Assert.Equal(1, broker.BeginCount);
+        Assert.Equal(0, broker.ExecutionCount);
+
+        await input.Writer.CompleteAsync();
+        Assert.Equal(0, await host.WaitAsync(cts.Token));
+    }
+
     private sealed class SyntheticFormBroker : IMutationBrokerClient, IMcpMutationBrokerClient
     {
+        public TimeSpan ApprovalWindow { get; init; } = TimeSpan.FromMinutes(1);
         public int BeginCount, ExecutionCount, SubmitCount;
         public MutationRequest? Request { get; private set; }
         public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -314,7 +373,7 @@ public sealed class McpStdioSeamTests : IDisposable
         {
             BeginCount++;
             Request = request;
-            return Task.FromResult(new McpMutationBeginResult(new McpMutationReview("fake", request, "synthetic", false, DateTimeOffset.UtcNow.AddMinutes(1)), null));
+            return Task.FromResult(new McpMutationBeginResult(new McpMutationReview("fake", request, "synthetic", false, DateTimeOffset.UtcNow + ApprovalWindow), null));
         }
         public Task<MutationBrokerResult> DecideAsync(string handle, bool approve, CancellationToken ct)
         {

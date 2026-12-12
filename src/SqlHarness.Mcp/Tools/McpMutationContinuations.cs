@@ -14,7 +14,11 @@ namespace SqlHarness.Mcp.Tools;
 // State is scoped to a server connection, never to a caller-supplied identifier.
 public sealed class McpMutationContinuations
 {
+    private const int MaxExpired = 64;
     private readonly ConcurrentDictionary<string, Pending> _entries = new();
+    // Continuations that outlived their approval window, kept so a late answer is told it was too late.
+    private readonly Dictionary<string, Pending> _expired = [];
+    private readonly Queue<string> _expiredOrder = new();
     private readonly object _gate = new();
     private readonly HashSet<Task> _cleanup = [];
     private bool _closed;
@@ -77,19 +81,44 @@ public sealed class McpMutationContinuations
         return key;
     }
 
-    private static async Task ExpireAsync(ConcurrentDictionary<string, Pending> entries, string key, Pending pending)
+    private async Task ExpireAsync(ConcurrentDictionary<string, Pending> entries, string key, Pending pending)
     {
+        var expired = true;
         try
         {
             var remaining = pending.Deadline - DateTimeOffset.UtcNow;
             if (remaining > TimeSpan.Zero) await Task.Delay(remaining, pending.Lifetime.Token);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { expired = false; }
         if (entries.TryRemove(new KeyValuePair<string, Pending>(key, pending)))
         {
+            if (expired) RememberExpired(key, pending);
             try { await pending.Broker.CancelAsync(pending.Review.Handle, CancellationToken.None); }
             catch (Exception) { }
             pending.Lifetime.Dispose();
+        }
+    }
+
+    private void RememberExpired(string key, Pending pending)
+    {
+        lock (_gate)
+        {
+            _expired[key] = pending;
+            _expiredOrder.Enqueue(key);
+            if (_expiredOrder.Count > MaxExpired) _expired.Remove(_expiredOrder.Dequeue());
+        }
+    }
+
+    /// <summary>Returns, once, a continuation whose approval window closed, when the arguments still match.</summary>
+    internal Pending? TakeExpired(RequestContext<CallToolRequestParams> context)
+    {
+        if (context.Params?.RequestState is not { } key) return null;
+        var args = JsonSerializer.SerializeToNode(context.Params.Arguments);
+        lock (_gate)
+        {
+            if (!_expired.TryGetValue(key, out var pending) || !JsonNode.DeepEquals(args, pending.Arguments)) return null;
+            _expired.Remove(key);
+            return pending;
         }
     }
 

@@ -266,13 +266,15 @@ public sealed class McpToolHandlers(
     {
         var pending = Continuations.Take(ctx);
         if (pending is null)
-            return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid or expired mutation continuation.");
+            return Continuations.TakeExpired(ctx) is { } expired
+                ? ApprovalExpired(expired.Outcome)
+                : new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid mutation continuation.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, _hostShutdown);
         var remaining = pending.Deadline - DateTimeOffset.UtcNow;
         if (remaining <= TimeSpan.Zero)
         {
             await CancelReservationAsync(pending.Broker, pending.Review.Handle);
-            return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Mutation approval expired.");
+            return ApprovalExpired(pending.Outcome);
         }
         var elapsed = _clock.UtcNow - pending.PromptedAt;
         ElicitResult? answer = null;
@@ -416,6 +418,11 @@ public sealed class McpToolHandlers(
         }
         return value;
     }
+
+    private static SqlHarnessOutcome ApprovalExpired(SqlHarnessOutcome prepared) =>
+        MutationOutcome(new MutationBrokerResult(MutationStatus.Timeout,
+            "The approval window closed before a decision arrived. No SQL was executed. Ask the operator before submitting the mutation again.", null),
+            prepared);
 
     private static SqlHarnessOutcome MutationOutcome(MutationBrokerResult brokerResult, SqlHarnessOutcome outcome)
     {
