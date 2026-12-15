@@ -2,13 +2,6 @@ using SqlHarness.Core;
 
 namespace SqlHarness.Tests;
 
-/// <summary>
-/// 010/T3 characteristic pins: the numeric bounds and duration rules used by the CLI
-/// and MCP adapters. These cases use only long-standing adapter
-/// behavior (public window parser, capabilities limits) so they hold before
-/// and after the OperationLimits extraction; the refactor must keep every
-/// value, unit policy, and transport message identical.
-/// </summary>
 public sealed class OperationLimitsTests
 {
     [Theory]
