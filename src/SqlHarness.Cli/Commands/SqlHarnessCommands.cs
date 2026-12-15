@@ -272,7 +272,7 @@ public sealed class QueryCommand(ISqlHarnessModule module, OutputContext output,
         [Description("Read fixed typed parameters from a bounded .sqljson file; exclusive with --param.")]
         [CommandOption("--params-json <PATH>")]
         public string? ParametersJson { get; set; }
-        [Description("SQL execution timeout in seconds (1..300); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
+        [Description("SQL execution timeout in seconds (1..900); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [Description("Presentation-only row cap (0..500). The server still computes the full result; canonical hashes and equivalence cover all rows.")]
         [CommandOption("--max-rows <COUNT>")][DefaultValue(50)] public int MaxRows { get; set; } = 50;
         [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; missing SQL parameters are named. Exit 0 when allowed, 2 when rejected.")]
@@ -291,7 +291,8 @@ public sealed class QueryCommand(ISqlHarnessModule module, OutputContext output,
             var sql = hasFile ? await SqlInputReader.ReadFileAsync(settings.File!, ct) : await SqlInputReader.ReadStdinAsync(input.Stdin, ct);
             var typedParameters = await ParameterInputCliReader.ReadAsync(settings.ParametersJson, settings.Parameters, ct);
             var timeout = settings.Timeout ?? DefaultExecutionTimeoutSeconds;
-            if (timeout is < 1 or > 300) return Invalid("--timeout must be 1..300.");
+            if (!OperationLimits.IsQueryTimeoutSeconds(timeout, OperationLimits.CliQueryTimeoutSecondsMax))
+                return Invalid($"--timeout must be 1..{OperationLimits.CliQueryTimeoutSecondsMax}.");
             return await Dispatch(new SqlHarnessQueryOperation(target, sql, settings.Parameters, timeout, settings.MaxRows, false, null) { TypedParameters = typedParameters, DryRun = settings.DryRun }, ResolveOutputMode(settings.Json, output: settings.Output), ct, new AgentOutputOptions(settings.MaxOutputBytes, settings.MaxCellChars));
         }
         catch (OperationCanceledException) { throw; }
@@ -322,7 +323,7 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--param-set <PATH>")]
         public string[] ParameterSets { get; set; } = [];
         [CommandOption("--repeat <COUNT>")][DefaultValue(5)] public int Repeat { get; set; } = 5;
-        [Description("SQL execution timeout in seconds (1..300); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
+        [Description("SQL execution timeout in seconds (1..900); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [CommandOption("--json-summary")] public bool JsonSummary { get; set; }
         [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; missing SQL parameters are named. Exit 0 when allowed, 2 when rejected.")]
         [CommandOption("--dry-run")] public bool DryRun { get; set; }
@@ -333,7 +334,8 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
         if (s.Json && s.JsonSummary || s.Output is not null && (s.Json || s.JsonSummary)) return Invalid("Choose only one of --output, --json, or --json-summary.");
         if (string.IsNullOrWhiteSpace(s.Query)) return Invalid("--query SQL file is required.");
         var timeout = s.Timeout ?? DefaultExecutionTimeoutSeconds;
-        if (timeout is < 1 or > 300 || s.Repeat is < 1 or > 100) return Invalid("--timeout must be 1..300 and --repeat must be 1..100.");
+        if (!OperationLimits.IsQueryTimeoutSeconds(timeout, OperationLimits.CliQueryTimeoutSecondsMax) || !OperationLimits.IsRepeat(s.Repeat))
+            return Invalid($"--timeout must be 1..{OperationLimits.CliQueryTimeoutSecondsMax} and --repeat must be 1..100.");
         var setPaths = s.ParameterSets ?? [];
         CompareContext? measureContext;
         try
@@ -405,7 +407,7 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--matrix <NAME:TYPE=VALUES>")]
         public string[] Matrix { get; set; } = [];
         [CommandOption("--repeat <COUNT>")][DefaultValue(5)] public int Repeat { get; set; } = 5;
-        [Description("SQL execution timeout in seconds (1..300); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
+        [Description("SQL execution timeout in seconds (1..900); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [Description("Compare observed rows: ordered, multiset, set, or off. Read regression verdict/reasons separately; it does not change the exit code.")]
         [CommandOption("--compare-results <MODE>")]
         [DefaultValue("ordered")]
@@ -428,7 +430,8 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
             : "--baseline SQL file is required.");
         if (string.IsNullOrWhiteSpace(s.Candidate)) return Invalid("--candidate SQL file is required.");
         var timeout = s.Timeout ?? DefaultExecutionTimeoutSeconds;
-        if (timeout is < 1 or > 300 || s.Repeat is < 1 or > 100) return Invalid("--timeout must be 1..300 and --repeat must be 1..100.");
+        if (!OperationLimits.IsQueryTimeoutSeconds(timeout, OperationLimits.CliQueryTimeoutSecondsMax) || !OperationLimits.IsRepeat(s.Repeat))
+            return Invalid($"--timeout must be 1..{OperationLimits.CliQueryTimeoutSecondsMax} and --repeat must be 1..100.");
         if (!TryParseCompareResults(s.CompareResults, out var compareResults))
             return Invalid("--compare-results must be ordered, multiset, set, or off.");
         if (s.CompareNullability && compareResults == ResultComparisonMode.Off)

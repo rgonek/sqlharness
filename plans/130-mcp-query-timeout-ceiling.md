@@ -30,3 +30,18 @@ accepted timeout range and caps the fallback for that call.
   Core passed 4985 with 11 skipped, and MCP passed 576 with 4 skipped.
   A dashboard shutdown test failed in the standalone Core run, then passed
   in isolation and in the full gate.
+
+### CLI follow-up
+
+Allow explicit timeouts of 1..900 seconds for CLI query, measure, and compare.
+Use the same ceiling in CLI dispatch, Core validation and CLI capabilities.
+Verify all three commands through the real CLI entry point before the local
+publication.
+
+The working tree based on `3dc39d5d` passed Windows `just verify`.
+All three CLI commands accepted 600 and 900 seconds and rejected 901 seconds
+in offline process tests. The full gate passed 575 dashboard tests, 4988 Core
+tests with 11 skipped, and 576 MCP tests with 4 skipped.
+The local single-file installation matched the publish artifact by SHA-256.
+The installed executable passed the same dry-run boundaries for all three
+commands, and its help and capabilities reported 1..900 seconds.

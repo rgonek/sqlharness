@@ -151,7 +151,7 @@ Evidence from completed plans, former queues, rejected proposals and audit decis
 
 When a plan is completed, update its status, move the entry from the queue to the history and keep the link to the evidence.
 
-[Plan 130 verification](history.md#plan-130-verified-in-the-working-tree) covers the configurable MCP command timeout ceiling.
+[Plan 130 verification](history.md#plan-130-verified-in-the-working-tree) covers the configurable MCP command timeout ceiling and the [CLI follow-up](130-mcp-query-timeout-ceiling.md#cli-follow-up).
 
 Plan 121 hover follow-up (2026-10-28): Activity session and IO statement row background feedback; six browser states passed, Windows gate FAILED on one unchanged shutdown lifecycle test; isolated rerun passed. [Evidence](121-evidence/layout-polish/hover/README.md).
 

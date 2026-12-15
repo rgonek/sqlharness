@@ -31,7 +31,7 @@ public sealed class CommandTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(301)]
+    [InlineData(901)]
     public async Task Query_rejects_explicit_timeout_outside_safety_bounds(int timeout)
     {
         var module = new FakeModule(Success(QueryReport()));

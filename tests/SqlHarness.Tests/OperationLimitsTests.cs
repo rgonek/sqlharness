@@ -3,8 +3,8 @@ using SqlHarness.Core;
 namespace SqlHarness.Tests;
 
 /// <summary>
-/// 010/T3 characteristic pins: the numeric bounds and duration rules the CLI
-/// and MCP adapters must share. These cases use only long-standing adapter
+/// 010/T3 characteristic pins: the numeric bounds and duration rules used by the CLI
+/// and MCP adapters. These cases use only long-standing adapter
 /// behavior (public window parser, capabilities limits) so they hold before
 /// and after the OperationLimits extraction; the refactor must keep every
 /// value, unit policy, and transport message identical.
@@ -12,7 +12,7 @@ namespace SqlHarness.Tests;
 public sealed class OperationLimitsTests
 {
     [Theory]
-    [InlineData("queryTimeoutSeconds", 1, 300)]
+    [InlineData("queryTimeoutSeconds", 1, 900)]
     [InlineData("queryMaxRows", 0, 500)]
     [InlineData("repeat", 1, 100)]
     public void Capabilities_limits_match_documented_operation_bounds(string name, int min, int max)
@@ -44,7 +44,7 @@ public sealed class OperationLimitsTests
     }
 
     [Theory]
-    [InlineData("queryTimeoutSeconds", 1, 300)]
+    [InlineData("queryTimeoutSeconds", 1, 900)]
     [InlineData("queryMaxRows", 0, 500)]
     [InlineData("repeat", 1, 100)]
     public void Capabilities_limits_follow_the_shared_constants(string name, int min, int max)
@@ -52,7 +52,7 @@ public sealed class OperationLimitsTests
         var (actualMin, actualMax) = LimitRange(name);
         var (expectedMin, expectedMax) = name switch
         {
-            "queryTimeoutSeconds" => (OperationLimits.QueryTimeoutSecondsMin, OperationLimits.QueryTimeoutSecondsMax),
+            "queryTimeoutSeconds" => (OperationLimits.QueryTimeoutSecondsMin, OperationLimits.CliQueryTimeoutSecondsMax),
             "queryMaxRows" => (OperationLimits.MaxRowsMin, OperationLimits.MaxRowsMax),
             _ => (OperationLimits.RepeatMin, OperationLimits.RepeatMax),
         };

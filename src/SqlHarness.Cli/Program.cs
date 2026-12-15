@@ -3,6 +3,7 @@ using System.Text;
 using SqlHarness.Cli;
 using SqlHarness.Cli.Infrastructure;
 using SqlHarness.Core;
+using SqlHarness.Core.Targets;
 
 if (args is ["-v" or "-V" or "--version"])
 {
@@ -19,7 +20,7 @@ static async Task<int> RunCliAsync(string[] args)
         Console.Error.WriteLine(config.Warning);
 
     var module = new JournalingModule(
-        new SqlHarnessModule(config.Config.Compare, config.Config.Connection),
+        new SqlHarnessModule(() => ProfileStore.Load(), config.Config.Compare, config.Config.Connection, OperationLimits.CliQueryTimeoutSecondsMax),
         () => ActivityJournal.Open(config.Config.Journal, Console.Error),
         () => SessionIdentities.Cli(ProcessInfo.Current),
         diagnostics: config.Config.Diagnostics);

@@ -209,7 +209,7 @@ public static class SqlHarnessCapabilitiesProvider
         var buildId = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? version;
         var limits = new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["queryTimeoutSeconds"] = new { min = OperationLimits.QueryTimeoutSecondsMin, max = OperationLimits.QueryTimeoutSecondsMax },
+            ["queryTimeoutSeconds"] = new { min = OperationLimits.QueryTimeoutSecondsMin, max = OperationLimits.CliQueryTimeoutSecondsMax },
             ["connectionTimeoutSeconds"] = (connectionConfig ?? SqlHarnessConfig.Default.Connection).TimeoutSeconds,
             ["queryMaxRows"] = new { min = OperationLimits.MaxRowsMin, max = OperationLimits.MaxRowsMax },
             ["comparisonRowCapPerRun"] = new { min = 0, max = CanonicalComparisonAccumulator.MaximumComparedRows },

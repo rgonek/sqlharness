@@ -12,6 +12,7 @@ public static class OperationLimits
 {
     public const int QueryTimeoutSecondsMin = 1;
     public const int QueryTimeoutSecondsMax = 300;
+    public const int CliQueryTimeoutSecondsMax = 900;
     public const int ConfigurableQueryTimeoutSecondsMax = 86400;
 
     public const int MaxRowsMin = 0;
