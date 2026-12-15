@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Text.Json;
 
@@ -444,6 +445,7 @@ internal sealed class CoreSessionFactory : ISqlSessionFactory
 
     public int ConnectedSessions => Volatile.Read(ref _connectedSessions);
     public List<ResolvedTarget> Targets { get; } = [];
+    public ConcurrentQueue<SqlExecutionCommand> ExecutedCommands { get; } = new();
     public TaskCompletionSource FirstExecuteEntered => _entered[0];
     public TaskCompletionSource FirstSessionDisposed => _disposed[0];
 
@@ -464,6 +466,7 @@ internal sealed class CoreSessionFactory : ISqlSessionFactory
         var tracked = number <= TrackedSessions;
         return Task.FromResult<ISqlSession>(new CoreSession(
             target,
+            ExecutedCommands,
             tracked && number <= _blockedSessions ? _entered[number - 1] : null,
             tracked ? _released[number - 1].Task : Task.CompletedTask,
             () =>
@@ -479,6 +482,7 @@ internal sealed class CoreSessionFactory : ISqlSessionFactory
 
     private sealed class CoreSession(
         ResolvedTarget target,
+        ConcurrentQueue<SqlExecutionCommand> executedCommands,
         TaskCompletionSource? entered,
         Task released,
         Action disposed) : ISqlSession
@@ -493,6 +497,7 @@ internal sealed class CoreSessionFactory : ISqlSessionFactory
                 await released.WaitAsync(ct);
             }
             ct.ThrowIfCancellationRequested();
+            executedCommands.Enqueue(command);
             if (command.Sql.StartsWith("SELECT @@OPTIONS", StringComparison.Ordinal))
                 return new CoreReader([[29560, 2, -1, 7, "mdy", 0]]);
             return new CoreReader();

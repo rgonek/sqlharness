@@ -12,6 +12,7 @@ public static class OperationLimits
 {
     public const int QueryTimeoutSecondsMin = 1;
     public const int QueryTimeoutSecondsMax = 300;
+    public const int ConfigurableQueryTimeoutSecondsMax = 86400;
 
     public const int MaxRowsMin = 0;
     public const int MaxRowsMax = 500;
@@ -22,7 +23,10 @@ public static class OperationLimits
     public static readonly TimeSpan WatchDurationMax = TimeSpan.FromHours(24);
 
     public static bool IsQueryTimeoutSeconds(int value) =>
-        value is >= QueryTimeoutSecondsMin and <= QueryTimeoutSecondsMax;
+        IsQueryTimeoutSeconds(value, QueryTimeoutSecondsMax);
+
+    public static bool IsQueryTimeoutSeconds(int value, int maximum) =>
+        value >= QueryTimeoutSecondsMin && value <= maximum;
 
     public static bool IsMaxRows(int value) =>
         value is >= MaxRowsMin and <= MaxRowsMax;

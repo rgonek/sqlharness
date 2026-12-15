@@ -1,3 +1,5 @@
+using SqlHarness.Core;
+
 namespace SqlHarness.Mcp;
 
 /// <summary>
@@ -39,4 +41,8 @@ public sealed class McpServerOptions
     /// default 900). A single tool call may only lower it.
     /// </summary>
     public int MaxOperationSeconds { get; init; } = McpLimits.DefaultMaxOperationSeconds;
+
+    public int MaxQueryTimeoutSeconds { get; init; } = OperationLimits.QueryTimeoutSecondsMax;
+
+    internal int EffectiveMaxQueryTimeoutSeconds => Math.Min(MaxQueryTimeoutSeconds, MaxOperationSeconds);
 }

@@ -41,7 +41,9 @@ Use the response shape to identify which limit ended the call. A SQL command tim
 {"schemaVersion":3,"status":"error","result":null,"error":{"code":"sql_execution_failed","phase":"sql","message":"<provider timeout message>"}}
 ```
 
-The message is provider text and can vary. `timeout` controls an individual SQL command and stays within 1..300 seconds; when omitted, the process uses `execution.defaultTimeoutSeconds`. The value does not extend the MCP call budget.
+The message is provider text and can vary. `timeout` controls an individual SQL command. For `query`, `measure`, and `compare`, the maximum is the lower of `processLimits.maxQueryTimeoutSeconds` from capabilities and the effective call budget. An explicit value outside that range is rejected with the accepted range. When omitted, the configured SQL timeout fallback is limited to that same maximum. For `mutation`, `watch`, and `snapshot`, the range stays 1..300 seconds.
+
+The operation budget includes connection, setup, every repetition and both sides of a comparison. The call budget is the lower of the startup budget and any requested `maxOperationSeconds`.
 
 When SQLHarness's process or per-call operation budget expires, the server cancels the call and returns its stable cancellation envelope:
 

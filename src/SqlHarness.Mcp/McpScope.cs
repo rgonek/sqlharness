@@ -31,6 +31,7 @@ public sealed class McpScope
         IReadOnlyDictionary<string, TargetProfile> profiles,
         int maxResultBytes,
         int maxOperationSeconds,
+        int maxQueryTimeoutSeconds,
         string configurationRef)
     {
         ConfigurationRef = configurationRef;
@@ -41,6 +42,7 @@ public sealed class McpScope
         Profiles = profiles;
         MaxResultBytes = maxResultBytes;
         MaxOperationSeconds = maxOperationSeconds;
+        MaxQueryTimeoutSeconds = maxQueryTimeoutSeconds;
     }
 
     /// <summary>
@@ -73,6 +75,8 @@ public sealed class McpScope
     /// </summary>
     public int MaxOperationSeconds { get; }
 
+    public int MaxQueryTimeoutSeconds { get; }
+
     /// <summary>Frozen profile snapshot used to resolve this scope.</summary>
     public IReadOnlyDictionary<string, TargetProfile> Profiles { get; }
 
@@ -90,7 +94,7 @@ public sealed class McpScope
     public ISqlHarnessModule CreateModule(CompareConfig? compareConfig = null) => CreateModule(compareConfig, null);
 
     public ISqlHarnessModule CreateModule(CompareConfig? compareConfig, ConnectionConfig? connectionConfig) =>
-        new SqlHarnessModule(ProfileProvider, compareConfig ?? SqlHarnessConfig.Default.Compare, connectionConfig);
+        new SqlHarnessModule(ProfileProvider, compareConfig ?? SqlHarnessConfig.Default.Compare, connectionConfig, MaxQueryTimeoutSeconds);
 
     /// <summary>
     /// Resolves and freezes the startup scope, reading the profile set
@@ -155,7 +159,7 @@ public sealed class McpScope
             throw new McpStartupException($"The MCP profile '{options.Profile}' or its variables are invalid.", exception);
         }
 
-        return CreateResolved(request, resolved, roots, frozenProfiles, options.MaxResultBytes, options.MaxOperationSeconds);
+        return CreateResolved(request, resolved, roots, frozenProfiles, options.MaxResultBytes, options.MaxOperationSeconds, options.EffectiveMaxQueryTimeoutSeconds);
     }
 
     internal static McpScope CreateResolved(
@@ -165,6 +169,7 @@ public sealed class McpScope
         IReadOnlyDictionary<string, TargetProfile> profiles,
         int maxResultBytes,
         int maxOperationSeconds,
+        int maxQueryTimeoutSeconds,
         string? configurationRef = null)
     {
         var frozenVars = new ReadOnlyDictionary<string, string>(
@@ -178,6 +183,7 @@ public sealed class McpScope
             profiles,
             maxResultBytes,
             maxOperationSeconds,
+            maxQueryTimeoutSeconds,
             configurationRef ?? NewConfigurationRef());
     }
 
@@ -193,6 +199,8 @@ public sealed class McpScope
         if (options.MaxOperationSeconds < McpLimits.MinOperationSeconds ||
             options.MaxOperationSeconds > McpLimits.MaxOperationSeconds)
             throw new McpStartupException("The MCP operation budget is invalid.");
+        if (!OperationLimits.IsQueryTimeoutSeconds(options.MaxQueryTimeoutSeconds, OperationLimits.ConfigurableQueryTimeoutSecondsMax))
+            throw new McpStartupException($"--max-query-timeout-seconds must be between 1 and {OperationLimits.ConfigurableQueryTimeoutSecondsMax} seconds.");
         return Array.AsReadOnly(roots.ToArray());
     }
 

@@ -96,7 +96,7 @@ public sealed class McpToolHandlers(
         string? file = null,
         [Description(McpToolCatalog.ParametersDescription)]
         McpParameterArgument[]? parameters = null,
-        [Description("1..300s; omit for config.")]
+        [Description(McpToolCatalog.ReadOnlyTimeoutDescription)]
         int? timeout = null,
         [Description("Presentation row cap 0..500.")]
         int maxRows = 50,
@@ -115,11 +115,11 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null)
     {
         AgentQuerySelection? querySelection = null;
-        return RunDbAsync("sqlharness_query", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, _) =>
+        return RunDbAsync("sqlharness_query", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
             ThrowIfUnknown(ctx, ["sql", "file", "parameters", "timeout", "maxRows", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "resultSetOrdinals", "dryRun", .. AnnotationArgumentNames()]);
             ValidateQueryResultSetOrdinals(resultSetOrdinals);
-            var operation = await McpOperationMapper.MapQueryAsync(scope, sql, file, parameters, timeout, maxRows, token, dryRun, _defaultExecutionTimeoutSeconds);
+            var operation = await McpOperationMapper.MapQueryAsync(scope, sql, file, parameters, timeout, maxRows, token, dryRun, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             var outcome = await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
             if (resultSetOrdinals is null || outcome.ExitCode != SqlHarnessExitCode.Success)
                 return outcome;
@@ -451,7 +451,7 @@ public sealed class McpToolHandlers(
         McpMatrixArgument? matrix = null,
         [Description("Repetitions 1..100.")]
         int repeat = 5,
-        [Description("1..300s; omit for config.")]
+        [Description(McpToolCatalog.ReadOnlyTimeoutDescription)]
         int? timeout = null,
         [Description("Result text: 4096..1048576 bytes; default 65536; capped by process limit.")]
         int? maxResultBytes = null,
@@ -468,10 +468,10 @@ public sealed class McpToolHandlers(
         string? scope = null,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        RunDbAsync("sqlharness_measure", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, _) =>
+        RunDbAsync("sqlharness_measure", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
             ThrowIfUnknown(ctx, ["query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapMeasureAsync(this.scope, query, setup, parameters, parameterSetFiles, repeat, timeout, token, dryRun, parameterSets, matrix, subject, scope, _defaultExecutionTimeoutSeconds);
+            var operation = await McpOperationMapper.MapMeasureAsync(this.scope, query, setup, parameters, parameterSetFiles, repeat, timeout, token, dryRun, parameterSets, matrix, subject, scope, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
 
@@ -490,7 +490,7 @@ public sealed class McpToolHandlers(
         McpParameterArgument[]? parameters = null,
         [Description("Repetitions 1..100.")]
         int repeat = 5,
-        [Description("1..300s; omit for config.")]
+        [Description(McpToolCatalog.ReadOnlyTimeoutDescription)]
         int? timeout = null,
         [Description("Result comparison mode.")]
         [AllowedValues("ordered", "multiset", "set", "off")]
@@ -514,10 +514,10 @@ public sealed class McpToolHandlers(
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, _) =>
+        RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
             ThrowIfUnknown(ctx, ["baseline", "candidate", "subject", "scope", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, subject, scope, _compareConfig, _defaultExecutionTimeoutSeconds);
+            var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, subject, scope, _compareConfig, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
 
@@ -528,6 +528,7 @@ public sealed class McpToolHandlers(
         McpSqlSourceArgument? setup = null,
         McpParameterArgument[]? parameters = null,
         int repeat = 5,
+        [Description(McpToolCatalog.ReadOnlyTimeoutDescription)]
         int? timeout = null,
         [AllowedValues("ordered", "multiset", "set", "off")] string compareResults = "ordered",
         McpMatrixArgument? matrix = null,
@@ -542,10 +543,10 @@ public sealed class McpToolHandlers(
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, _) =>
+        RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
             ThrowIfUnknown(ctx, ["baseline", "candidate", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, compareConfig: new CompareConfig { RequireContext = false }, defaultTimeoutSeconds: _defaultExecutionTimeoutSeconds);
+            var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, compareConfig: new CompareConfig { RequireContext = false }, defaultTimeoutSeconds: _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
 
@@ -973,8 +974,11 @@ internal sealed class UnavailableMutationBrokerClient : IMutationBrokerClient
 public static class McpToolCatalog
 {
     /// <summary>Shared capabilities strings: one definition for the fixed and request catalogs.</summary>
+    internal const string ReadOnlyTimeoutDescription =
+        "SQL command timeout in seconds, bounded by the call budget; omit for the configured default.";
+
     public const string CapabilitiesDescription =
-        "Runtime: scopeMode, compareContext, connectionTimeoutSeconds, SQL timeouts, engines, allowedProfiles, inputRoots, processLimits, configurationRef; query accepts resultSetOrdinals. After redaction, Message/Hint use max(requested cell limit, 2048), capped at 4096 chars and response bytes; Location.Path uses the requested limit. Tiny budgets keep error code/phase and count omissions. Timeouts in seconds; Azure CLI token budget separate; omitted SQL timeouts use defaultExecutionTimeoutSeconds. Reuse per process; refresh after reconnect/restart.";
+        "Runtime: scopeMode, compareContext, connectionTimeoutSeconds, engines, allowedProfiles, inputRoots, processLimits (including maxQueryTimeoutSeconds), configurationRef; query accepts resultSetOrdinals. After redaction, Message/Hint use max(requested cell limit, 2048), capped at 4096 chars and response bytes; Location.Path uses the requested limit. Tiny budgets keep error code/phase and count omissions. Timeouts in seconds; Azure CLI token budget separate; omitted SQL timeouts use defaultExecutionTimeoutSeconds. Reuse per process; refresh after reconnect/restart.";
     public const string CellCharactersDescription = "0..4096; default 2048.";
     public const string IncludeDiagnosticsDescription = "Add inputRootCount and local directory existence flags.";
     public const string InputRootCursorDescription = "Offset into inputRoots; follow inputRootsNextCursor until it is null.";
@@ -1042,7 +1046,7 @@ public static class McpToolCatalog
             return CreateTools(process.FixedScope!, moduleFactory?.Invoke(process.FixedScope!) ?? process.Decorate(process.FixedScope!.CreateModule(process.CompareConfig, process.Config.Connection)), clock, hostShutdown, process.CompareConfig, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, process.Config.Journal.OperationAnnotations, process.Config.Execution.DefaultTimeoutSeconds, continuations, diagnosticLog);
         var requestHandlers = new McpRequestToolHandlers(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, diagnosticLog)
         { Continuations = continuations ?? new() };
-        var factory = new ToolFactory(requestHandlers, RequestScopeEngine, process.Config.Journal.OperationAnnotations);
+        var factory = new ToolFactory(requestHandlers, RequestScopeEngine, process.MaxQueryTimeoutSeconds, process.Config.Journal.OperationAnnotations);
         var tools = new List<McpServerTool>(ToolNames.Count)
         {
             factory.Tool(ToolNames[0], nameof(McpRequestToolHandlers.CapabilitiesAsync), CapabilitiesDescription, true, false, true, false),
@@ -1101,7 +1105,7 @@ public static class McpToolCatalog
             operationAnnotationsEnabled: operationAnnotationsEnabled, defaultExecutionTimeoutSeconds: defaultExecutionTimeoutSeconds,
             diagnosticLog: diagnosticLog)
         { Continuations = continuations ?? new() };
-        var factory = new ToolFactory(handlers, scope.ResolvedTarget.Engine, operationAnnotationsEnabled);
+        var factory = new ToolFactory(handlers, scope.ResolvedTarget.Engine, scope.MaxQueryTimeoutSeconds, operationAnnotationsEnabled);
         var tools = new List<McpServerTool>(ToolNames.Count)
         {
             factory.Tool(ToolNames[0], nameof(McpToolHandlers.CapabilitiesAsync), CapabilitiesDescription, true, false, true, false),
@@ -1153,7 +1157,7 @@ public static class McpToolCatalog
         private readonly AIJsonSchemaCreateOptions _schemaOptions;
         private readonly bool _operationAnnotationsEnabled;
 
-        public ToolFactory(object handlers, SqlEngine engine, bool operationAnnotationsEnabled = false)
+        public ToolFactory(object handlers, SqlEngine engine, int maxQueryTimeoutSeconds, bool operationAnnotationsEnabled)
         {
             _handlers = handlers;
             _engine = engine;
@@ -1178,6 +1182,13 @@ public static class McpToolCatalog
                     {
                         objectSchema.Remove("minimum");
                         itemSchema["minimum"] = 0;
+                    }
+
+                    if (schema is JsonObject timeoutSchema &&
+                        timeoutSchema["description"]?.GetValue<string>() == ReadOnlyTimeoutDescription)
+                    {
+                        timeoutSchema["minimum"] = OperationLimits.QueryTimeoutSecondsMin;
+                        timeoutSchema["maximum"] = maxQueryTimeoutSeconds;
                     }
 
                     return schema;

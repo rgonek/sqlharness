@@ -20,6 +20,7 @@ public sealed class McpProcessContext
         IReadOnlyList<string> inputRoots,
         int maxResultBytes,
         int maxOperationSeconds,
+        int maxQueryTimeoutSeconds,
         CompareConfig compareConfig,
         SqlHarnessConfig config,
         Func<bool> dashboardReachability,
@@ -34,6 +35,7 @@ public sealed class McpProcessContext
         InputRoots = inputRoots;
         MaxResultBytes = maxResultBytes;
         MaxOperationSeconds = maxOperationSeconds;
+        MaxQueryTimeoutSeconds = maxQueryTimeoutSeconds;
         CompareConfig = compareConfig;
         Config = config;
         DashboardReachability = dashboardReachability;
@@ -52,6 +54,7 @@ public sealed class McpProcessContext
     public IReadOnlyList<string> InputRoots { get; }
     public int MaxResultBytes { get; }
     public int MaxOperationSeconds { get; }
+    public int MaxQueryTimeoutSeconds { get; }
     public CompareConfig CompareConfig { get; }
     public SqlHarnessConfig Config { get; }
     private Func<bool> DashboardReachability { get; }
@@ -108,6 +111,7 @@ public sealed class McpProcessContext
                 roots,
                 options.MaxResultBytes,
                 options.MaxOperationSeconds,
+                options.EffectiveMaxQueryTimeoutSeconds,
                 compareConfig ?? SqlHarnessConfig.Default.Compare,
                 effectiveConfig,
                 dashboardReachability ?? (static () => false),
@@ -125,6 +129,7 @@ public sealed class McpProcessContext
             roots,
             options.MaxResultBytes,
             options.MaxOperationSeconds,
+            fixedScope.MaxQueryTimeoutSeconds,
             compareConfig ?? SqlHarnessConfig.Default.Compare,
             effectiveConfig,
             dashboardReachability ?? (static () => false),
@@ -208,6 +213,7 @@ public sealed class McpProcessContext
             Profiles,
             MaxResultBytes,
             MaxOperationSeconds,
+            MaxQueryTimeoutSeconds,
             ConfigurationRef);
     }
 

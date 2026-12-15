@@ -138,7 +138,8 @@ public sealed class McpToolSchemaTests : IDisposable
             return catalog;
         }
 
-        public static async Task<ServedCatalog> CreateAsync(McpProcessContext process)
+        public static async Task<ServedCatalog> CreateAsync(
+            McpProcessContext process, Func<McpScope, ISqlHarnessModule>? moduleFactory = null)
         {
             var catalog = new ServedCatalog();
             var serverOptions = new ModelContextProtocol.Server.McpServerOptions
@@ -146,7 +147,7 @@ public sealed class McpToolSchemaTests : IDisposable
                 ServerInfo = new Implementation { Name = McpHost.ServerName, Version = "t3-test" },
                 ProtocolVersion = McpHost.FallbackProtocolVersion,
             };
-            McpToolCatalog.Wire(serverOptions, process);
+            McpToolCatalog.Wire(serverOptions, process, moduleFactory: moduleFactory);
             var server = McpServer.Create(
                 new StreamServerTransport(catalog._clientToServer.Reader.AsStream(), catalog._serverToClient.Writer.AsStream(), "t3-test-server", NullLoggerFactory.Instance),
                 serverOptions, NullLoggerFactory.Instance, serviceProvider: null);
@@ -1107,7 +1108,9 @@ public sealed class McpToolSchemaTests : IDisposable
         }, () => scope.Profiles, config: config);
         await using var fixedServed = await ServedCatalog.CreateAsync(fixedProcess);
         var fixedCapabilities = await fixedServed.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: CancellationToken.None);
-        Assert.Equal(47, ServedEnvelope(fixedCapabilities, "sqlharness_capabilities").GetProperty("result").GetProperty("defaultExecutionTimeoutSeconds").GetInt32());
+        var fixedResult = ServedEnvelope(fixedCapabilities, "sqlharness_capabilities").GetProperty("result");
+        Assert.Equal(47, fixedResult.GetProperty("defaultExecutionTimeoutSeconds").GetInt32());
+        Assert.Equal(300, fixedResult.GetProperty("processLimits").GetProperty("maxQueryTimeoutSeconds").GetInt32());
 
         var requestProcess = McpProcessContext.Create(new McpServerOptions
         {
@@ -1116,7 +1119,119 @@ public sealed class McpToolSchemaTests : IDisposable
         }, () => scope.Profiles, config: config);
         await using var requestServed = await ServedCatalog.CreateAsync(requestProcess);
         var requestCapabilities = await requestServed.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: CancellationToken.None);
-        Assert.Equal(47, ServedEnvelope(requestCapabilities, "sqlharness_capabilities").GetProperty("result").GetProperty("defaultExecutionTimeoutSeconds").GetInt32());
+        var requestResult = ServedEnvelope(requestCapabilities, "sqlharness_capabilities").GetProperty("result");
+        Assert.Equal(47, requestResult.GetProperty("defaultExecutionTimeoutSeconds").GetInt32());
+        Assert.Equal(300, requestResult.GetProperty("processLimits").GetProperty("maxQueryTimeoutSeconds").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false, 300, 900, 300, false)]
+    [InlineData(true, 300, 900, 300, true)]
+    [InlineData(false, 750, 900, 750, true)]
+    [InlineData(true, 750, 900, 750, false)]
+    [InlineData(false, 1200, 900, 900, false)]
+    [InlineData(true, 1200, 900, 900, true)]
+    public async Task Read_only_timeout_matches_schema_capabilities_and_execution(
+        bool requestScope, int commandCeiling, int operationCeiling, int expectedCeiling, bool requireCompareContext)
+    {
+        const string sql = "SELECT 789 AS timeout_probe";
+        const string candidate = "SELECT 789 AS candidate_probe";
+        var vars = new Dictionary<string, string> { ["tenant"] = "frozen" };
+        var compareConfig = new CompareConfig { RequireContext = requireCompareContext };
+        var config = new SqlHarnessConfig { Execution = new ExecutionConfig { DefaultTimeoutSeconds = 47 } };
+        var process = McpProcessContext.Create(new McpServerOptions
+        {
+            RequestScope = requestScope,
+            Profile = requestScope ? string.Empty : ProfileName,
+            Vars = requestScope ? new Dictionary<string, string>() : vars,
+            AllowedProfiles = requestScope ? [ProfileName] : [],
+            MaxOperationSeconds = operationCeiling,
+            MaxQueryTimeoutSeconds = commandCeiling,
+        }, () => Scope().Profiles, compareConfig, config);
+        var sessions = new CoreSessionFactory(blockFirstSession: false);
+        await using var served = await ServedCatalog.CreateAsync(process, scope =>
+            new SqlHarnessModule(sessions, scope.ProfileProvider, compareConfig: compareConfig,
+                maxQueryTimeoutSeconds: scope.MaxQueryTimeoutSeconds));
+
+        var capabilities = await served.Client.CallToolAsync("sqlharness_capabilities", cancellationToken: CancellationToken.None);
+        var limits = ServedEnvelope(capabilities, "sqlharness_capabilities").GetProperty("result").GetProperty("processLimits");
+        Assert.Equal(expectedCeiling, limits.GetProperty("maxQueryTimeoutSeconds").GetInt32());
+
+        var tools = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
+        foreach (var name in new[] { "sqlharness_query", "sqlharness_measure", "sqlharness_compare" })
+        {
+            var schema = Properties(ServedSchema(Assert.Single(tools, tool => tool.Name == name))).GetProperty("timeout");
+            Assert.Equal(1, schema.GetProperty("minimum").GetInt32());
+            Assert.Equal(expectedCeiling, schema.GetProperty("maximum").GetInt32());
+
+            var arguments = new Dictionary<string, object?>();
+            if (requestScope)
+                arguments["target"] = new { profile = ProfileName, vars };
+
+            if (name == "sqlharness_query")
+                arguments["sql"] = sql;
+            else
+                arguments["repeat"] = 1;
+
+            if (name == "sqlharness_measure")
+                arguments["query"] = new { sql };
+            if (name == "sqlharness_compare")
+            {
+                arguments["baseline"] = new { sql };
+                arguments["candidate"] = new { sql = candidate };
+                arguments["compareResults"] = "off";
+                if (requireCompareContext)
+                {
+                    arguments["subject"] = "timeout-probe";
+                    arguments["scope"] = "whole";
+                }
+            }
+
+            foreach (var (timeout, budget, expectedTimeout, expectedError) in new (int?, int?, int?, string?)[]
+            {
+                (expectedCeiling, null, expectedCeiling, null),
+                (expectedCeiling + 1, null, null, $"SQL timeout must be between 1 and {expectedCeiling} seconds."),
+                (0, null, null, $"SQL timeout must be between 1 and {expectedCeiling} seconds."),
+                (101, 100, null, "SQL timeout must be between 1 and 100 seconds."),
+                (100, 100, 100, null),
+                (null, null, 47, null),
+                (null, 20, 20, null),
+            })
+            {
+                arguments["timeout"] = timeout;
+                arguments["maxOperationSeconds"] = budget;
+                sessions.ExecutedCommands.Clear();
+                var result = await served.Client.CallToolAsync(name, arguments, cancellationToken: CancellationToken.None);
+                if (expectedError is not null)
+                {
+                    Assert.True(result.IsError);
+                    Assert.Equal(expectedError, ServedEnvelope(result, name).GetProperty("error").GetProperty("message").GetString());
+                    Assert.Empty(sessions.ExecutedCommands);
+                    continue;
+                }
+
+                Assert.False(result.IsError == true, Assert.Single(result.Content.OfType<TextContentBlock>()).Text);
+                var actual = sessions.ExecutedCommands.Where(command => command.Sql == sql || command.Sql == candidate).ToArray();
+                Assert.Contains(actual, command => command.Sql == sql);
+                if (name == "sqlharness_compare")
+                    Assert.Contains(actual, command => command.Sql == candidate);
+                Assert.All(actual, command => Assert.Equal(expectedTimeout, command.TimeoutSeconds));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(86401)]
+    public void Startup_rejects_an_invalid_read_only_timeout_ceiling(int ceiling)
+    {
+        var scope = Scope();
+        var error = Assert.Throws<McpStartupException>(() => McpProcessContext.Create(new McpServerOptions
+        {
+            Profile = ProfileName,
+            MaxQueryTimeoutSeconds = ceiling,
+        }, () => scope.Profiles));
+        Assert.Contains("--max-query-timeout-seconds", error.Message);
     }
 
     [Fact]

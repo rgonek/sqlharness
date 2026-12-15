@@ -47,6 +47,7 @@ internal static class CompareOperationPreparer
         string candidateSql,
         IReadOnlyList<string> parameterInputs,
         int timeoutSeconds,
+        int maxQueryTimeoutSeconds,
         int repeat,
         List<string> knownSecrets,
         IReadOnlyList<SqlHarnessParameterInput>? typedParameters = null,
@@ -59,8 +60,8 @@ internal static class CompareOperationPreparer
         ArgumentNullException.ThrowIfNull(parameterInputs);
         ArgumentNullException.ThrowIfNull(knownSecrets);
 
-        if (timeoutSeconds is < 1 or > 300)
-            throw new SqlHarnessSafetyException("SQL timeout must be between 1 and 300 seconds.");
+        if (!OperationLimits.IsQueryTimeoutSeconds(timeoutSeconds, maxQueryTimeoutSeconds))
+            throw new SqlHarnessSafetyException($"SQL timeout must be between 1 and {maxQueryTimeoutSeconds} seconds.");
         if (repeat is < 1 or > 100)
             throw new SqlHarnessSafetyException("Compare repetitions must be between 1 and 100.");
 

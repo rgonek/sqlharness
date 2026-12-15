@@ -26,7 +26,7 @@ public sealed class McpMappingException(string message) : Exception(message)
 }
 
 /// <summary>Enforced process ceilings reported by capabilities.</summary>
-public sealed record McpProcessLimits(int MaxResultBytes, int MaxOperationSeconds);
+public sealed record McpProcessLimits(int MaxResultBytes, int MaxOperationSeconds, int MaxQueryTimeoutSeconds);
 public sealed record McpParameterFileIngressLimits(int MaxFileBytes, int MaxTotalBytes);
 public sealed record McpArtifactPageLimits(
     int MinPageSize,
@@ -162,7 +162,7 @@ public static partial class McpOperationMapper
             scope.ConfigurationRef,
             "fixed",
             [engine],
-            new McpProcessLimits(scope.MaxResultBytes, scope.MaxOperationSeconds),
+            new McpProcessLimits(scope.MaxResultBytes, scope.MaxOperationSeconds, scope.MaxQueryTimeoutSeconds),
             SqlHarnessCapabilitiesProvider.CompareContextPolicy(compareConfig),
             Diagnostics: includeDiagnostics ? LocalDiagnostics(scope.InputRoots) : null,
             Mutations: SqlHarnessCapabilitiesProvider.MutationCapability(null, false),
@@ -195,7 +195,7 @@ public static partial class McpOperationMapper
             context.ConfigurationRef,
             "request",
             ["sqlserver"],
-            new McpProcessLimits(context.MaxResultBytes, context.MaxOperationSeconds),
+            new McpProcessLimits(context.MaxResultBytes, context.MaxOperationSeconds, context.MaxQueryTimeoutSeconds),
             SqlHarnessCapabilitiesProvider.CompareContextPolicy(context.CompareConfig),
             context.AllowedProfiles,
             includeDiagnostics ? LocalDiagnostics(context.InputRoots) : null,
@@ -322,8 +322,9 @@ public static partial class McpOperationMapper
         int maxRows,
         CancellationToken ct,
         bool dryRun = false,
-        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds) =>
-        MapQueryAsync(scope, new McpSqlSourceArgument { Sql = sql, File = file }, parameters, timeout, maxRows, ct, dryRun, defaultTimeoutSeconds);
+        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
+        int? operationBudgetSeconds = null) =>
+        MapQueryAsync(scope, new McpSqlSourceArgument { Sql = sql, File = file }, parameters, timeout, maxRows, ct, dryRun, defaultTimeoutSeconds, operationBudgetSeconds);
 
     internal static async Task<SqlHarnessQueryOperation> MapQueryAsync(
         McpScope scope,
@@ -333,7 +334,8 @@ public static partial class McpOperationMapper
         int maxRows,
         CancellationToken ct,
         bool dryRun = false,
-        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds)
+        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
+        int? operationBudgetSeconds = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(source);
@@ -343,7 +345,7 @@ public static partial class McpOperationMapper
         // plus session-local temp rules.
         return new SqlHarnessQueryOperation(
             scope.TargetRequest, sqlText, [],
-            RequireTimeout(timeout, defaultTimeoutSeconds), RequireMaxRows(maxRows), AllowMutation: false, ConfirmDatabase: null)
+            RequireReadOnlyTimeout(scope, timeout, defaultTimeoutSeconds, operationBudgetSeconds), RequireMaxRows(maxRows), AllowMutation: false, ConfirmDatabase: null)
         {
             TypedParameters = MapParameters(parameters),
             DryRun = dryRun,
@@ -395,7 +397,8 @@ public static partial class McpOperationMapper
         McpMatrixArgument? matrix = null,
         string? subject = null,
         string? optimizationScope = null,
-        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds)
+        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
+        int? operationBudgetSeconds = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(query);
@@ -414,7 +417,7 @@ public static partial class McpOperationMapper
         }
         return new SqlHarnessMeasureOperation(
             scope.TargetRequest, setupSql, querySql, [],
-            RequireTimeout(timeout, defaultTimeoutSeconds), RequireRepeat(repeat), sets)
+            RequireReadOnlyTimeout(scope, timeout, defaultTimeoutSeconds, operationBudgetSeconds), RequireRepeat(repeat), sets)
         {
             TypedParameters = MapParameters(parameters),
             TypedMatrix = matrix is null ? null : MapMatrix(matrix),
@@ -441,7 +444,8 @@ public static partial class McpOperationMapper
         string? subject = null,
         string? optimizationScope = null,
         CompareConfig? compareConfig = null,
-        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds)
+        int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
+        int? operationBudgetSeconds = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(baseline);
@@ -472,7 +476,7 @@ public static partial class McpOperationMapper
         var setupSql = await ReadOptionalSourceAsync(setup, scope, "setup", ct);
         var typedParameters = MapParameters(parameters);
         var parameterSetInputs = await MapParameterSetsAsync(parameterSets, parameterSetFiles, scope, ct);
-        var validatedTimeout = RequireTimeout(timeout, defaultTimeoutSeconds);
+        var validatedTimeout = RequireReadOnlyTimeout(scope, timeout, defaultTimeoutSeconds, operationBudgetSeconds);
         var validatedRepeat = RequireRepeat(repeat);
         if (matrix is null && parameterSetInputs is null)
             return new SqlHarnessCompareOperation(
@@ -765,13 +769,21 @@ public static partial class McpOperationMapper
         return await ReadParameterSetsOrNullAsync(parameterSetFiles, scope, ct, ingressBudget);
     }
 
-    private static int RequireTimeout(int? timeout, int defaultTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds)
+    private static int RequireReadOnlyTimeout(
+        McpScope scope, int? timeout, int defaultTimeoutSeconds, int? operationBudgetSeconds)
+    {
+        var maximum = Math.Min(scope.MaxQueryTimeoutSeconds, operationBudgetSeconds ?? scope.MaxOperationSeconds);
+        return RequireTimeout(timeout, Math.Min(defaultTimeoutSeconds, maximum), maximum);
+    }
+
+    private static int RequireTimeout(
+        int? timeout, int defaultTimeoutSeconds, int maximum = OperationLimits.QueryTimeoutSecondsMax)
     {
         // Range lives in Core; the default and the MCP message stay here.
         if (timeout is null)
             timeout = defaultTimeoutSeconds;
-        if (!OperationLimits.IsQueryTimeoutSeconds(timeout.Value))
-            throw new McpMappingException("SQL timeout must be between 1 and 300 seconds.");
+        if (!OperationLimits.IsQueryTimeoutSeconds(timeout.Value, maximum))
+            throw new McpMappingException($"SQL timeout must be between 1 and {maximum} seconds.");
         return timeout.Value;
     }
 

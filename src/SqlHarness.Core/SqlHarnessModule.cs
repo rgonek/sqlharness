@@ -47,6 +47,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
     private readonly CompareMatrixRunner _matrixRunner;
     private readonly Func<IReadOnlyDictionary<string, TargetProfile>> _loadProfiles;
     private readonly CompareConfig _compareConfig;
+    private readonly int _maxQueryTimeoutSeconds;
     private readonly IWatchClock _watchClock;
     private readonly ISnapshotStore _snapshotStore;
 
@@ -89,13 +90,21 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
     }
 
     public SqlHarnessModule(Func<IReadOnlyDictionary<string, TargetProfile>> loadProfiles, CompareConfig compareConfig, ConnectionConfig? connectionConfig)
+        : this(loadProfiles, compareConfig, connectionConfig, OperationLimits.QueryTimeoutSecondsMax)
+    {
+    }
+
+    public SqlHarnessModule(
+        Func<IReadOnlyDictionary<string, TargetProfile>> loadProfiles, CompareConfig compareConfig,
+        ConnectionConfig? connectionConfig, int maxQueryTimeoutSeconds)
         : this(
             new EngineSessionFactory(
                 new SqlClientSessionFactory(new AzureCli(), (connectionConfig ?? SqlHarnessConfig.Default.Connection).TimeoutSeconds),
                 new NpgsqlSessionFactory((connectionConfig ?? SqlHarnessConfig.Default.Connection).TimeoutSeconds)),
             new CompareArtifactWriter(),
             loadProfiles,
-            compareConfig: compareConfig)
+            compareConfig: compareConfig,
+            maxQueryTimeoutSeconds: maxQueryTimeoutSeconds)
     {
     }
 
@@ -104,14 +113,16 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         Func<IReadOnlyDictionary<string, TargetProfile>> loadProfiles,
         IWatchClock? watchClock = null,
         ISnapshotStore? snapshotStore = null,
-        CompareConfig? compareConfig = null)
+        CompareConfig? compareConfig = null,
+        int maxQueryTimeoutSeconds = OperationLimits.QueryTimeoutSecondsMax)
         : this(
             sessionFactory,
             new CompareArtifactWriter(),
             loadProfiles,
             watchClock,
             snapshotStore,
-            compareConfig)
+            compareConfig,
+            maxQueryTimeoutSeconds)
     {
     }
 
@@ -121,7 +132,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         Func<IReadOnlyDictionary<string, TargetProfile>> loadProfiles,
         IWatchClock? watchClock = null,
         ISnapshotStore? snapshotStore = null,
-        CompareConfig? compareConfig = null)
+        CompareConfig? compareConfig = null,
+        int maxQueryTimeoutSeconds = OperationLimits.QueryTimeoutSecondsMax)
     {
         _sessionFactory = new TimedSessionFactory(sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory)));
         _artifactWriter = artifactWriter ?? throw new ArgumentNullException(nameof(artifactWriter));
@@ -129,6 +141,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         _matrixRunner = new CompareMatrixRunner(_cellRunner);
         _loadProfiles = loadProfiles ?? throw new ArgumentNullException(nameof(loadProfiles));
         _compareConfig = compareConfig ?? SqlHarnessConfig.Default.Compare;
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxQueryTimeoutSeconds, OperationLimits.QueryTimeoutSecondsMin);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxQueryTimeoutSeconds, OperationLimits.ConfigurableQueryTimeoutSecondsMax);
+        _maxQueryTimeoutSeconds = maxQueryTimeoutSeconds;
         _watchClock = watchClock ?? new SystemWatchClock();
         _snapshotStore = snapshotStore ?? new SnapshotStore(SqlHarnessPaths.SnapshotsDir);
     }
@@ -194,7 +209,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
 
         try
         {
-            ValidateBounds(query);
+            ValidateBounds(query, _maxQueryTimeoutSeconds);
             var target = query.ResolvedTarget ?? TargetResolver.Resolve(query.Target, _loadProfiles());
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
@@ -322,7 +337,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 TypedParameters = operation.Parameters,
                 DryRun = operation.DryRun,
             };
-            ValidateBounds(query);
+            ValidateBounds(query, OperationLimits.QueryTimeoutSecondsMax);
             target = TargetResolver.Resolve(operation.Target, _loadProfiles());
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
@@ -487,6 +502,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 compare.CandidateSql,
                 compare.Parameters,
                 compare.TimeoutSeconds,
+                _maxQueryTimeoutSeconds,
                 compare.Repeat,
                 knownSecrets,
                 compare.TypedParameters);
@@ -620,6 +636,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 operation.CandidateSql,
                 operation.Parameters,
                 operation.TimeoutSeconds,
+                _maxQueryTimeoutSeconds,
                 operation.Repeat,
                 knownSecrets,
                 operation.TypedParameters,
@@ -1272,10 +1289,10 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             ct,
             sessionState);
 
-    private static void ValidateMeasure(SqlHarnessMeasureOperation measure)
+    private void ValidateMeasure(SqlHarnessMeasureOperation measure)
     {
-        if (measure.TimeoutSeconds is < 1 or > 300)
-            throw new SqlHarnessSafetyException("SQL timeout must be between 1 and 300 seconds.");
+        if (!OperationLimits.IsQueryTimeoutSeconds(measure.TimeoutSeconds, _maxQueryTimeoutSeconds))
+            throw new SqlHarnessSafetyException($"SQL timeout must be between 1 and {_maxQueryTimeoutSeconds} seconds.");
         if (measure.Repeat is < 1 or > 100)
             throw new SqlHarnessSafetyException("Measurement repetitions must be between 1 and 100.");
         if (measure.TypedMatrix is not null && measure.ParameterSets is not null)
@@ -1294,10 +1311,10 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         }
     }
 
-    private static void ValidateBounds(SqlHarnessQueryOperation query)
+    private static void ValidateBounds(SqlHarnessQueryOperation query, int maxTimeoutSeconds)
     {
-        if (query.TimeoutSeconds is < 1 or > 300)
-            throw new SqlHarnessSafetyException("SQL timeout must be between 1 and 300 seconds.");
+        if (!OperationLimits.IsQueryTimeoutSeconds(query.TimeoutSeconds, maxTimeoutSeconds))
+            throw new SqlHarnessSafetyException($"SQL timeout must be between 1 and {maxTimeoutSeconds} seconds.");
         if (query.MaxRows is < 0 or > 500)
             throw new SqlHarnessSafetyException("Maximum displayed rows must be between 0 and 500.");
     }

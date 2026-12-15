@@ -62,6 +62,10 @@ public sealed class McpServeCommand(
         [Description("Process DB time budget 1..86400 seconds. Default 900; a call may only lower it.")]
         public int MaxOperationSeconds { get; set; } = 900;
 
+        [CommandOption("--max-query-timeout-seconds <SECONDS>")]
+        [Description("SQL command timeout ceiling for MCP query, measure and compare, 1..86400 seconds. Default 300; bounded by the operation budget.")]
+        public int MaxQueryTimeoutSeconds { get; set; } = OperationLimits.QueryTimeoutSecondsMax;
+
         [CommandOption("--unsafe-direct")]
         [Description("Blocked for mcp serve; MCP v1 has no unsafe-direct.")]
         public bool UnsafeDirect { get; set; }
@@ -117,6 +121,7 @@ public sealed class McpServeCommand(
             InputRoots = settings.InputRoots,
             MaxResultBytes = settings.MaxResultBytes,
             MaxOperationSeconds = settings.MaxOperationSeconds,
+            MaxQueryTimeoutSeconds = settings.MaxQueryTimeoutSeconds,
         };
         return SqlHarness.Mcp.McpHost.RunAsync(
             options,
