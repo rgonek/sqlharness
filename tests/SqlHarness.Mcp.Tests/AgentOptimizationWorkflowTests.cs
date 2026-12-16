@@ -16,7 +16,6 @@ using Xunit.Abstractions;
 
 namespace SqlHarness.Mcp.Tests;
 
-[Collection("McpStdioProcess")]
 public sealed class AgentOptimizationWorkflowTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(60);

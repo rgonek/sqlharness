@@ -136,7 +136,8 @@ test("falls back to both raw texts when either formatter fails", async () => {
 
 test("formatting expansion cannot bypass the combined diff size limit", async () => {
   localStorage.setItem("sqlharness.sqlDiff.ignoreFormatting", "true")
-  const compactSql = `SELECT ${Array.from({ length: 55_000 }, () => "a").join(",")}`
+  // Formatting puts each select item on its own line, exceeding the combined line cap.
+  const compactSql = `SELECT ${"a,".repeat(2000)}a`
   expect(new TextEncoder().encode(compactSql).byteLength * 2).toBeLessThan(256 * 1024)
   stubFetch({
     "/api/sessions/5/sql": (url: URL) => {

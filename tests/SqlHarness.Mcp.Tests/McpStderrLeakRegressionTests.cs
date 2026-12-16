@@ -13,7 +13,6 @@ namespace SqlHarness.Mcp.Tests;
 /// These tests FAIL on the old McpHost logger (all levels enabled, SDK
 /// formatter rendered to stderr) and define the oracle T2/T3 must satisfy.
 /// </summary>
-[Collection("McpStdioProcess")]
 public sealed class McpStderrLeakRegressionTests
 {
     private static readonly string PlanXml = File.ReadAllText(McpStdioProcessHarness.FindRepositoryFile(

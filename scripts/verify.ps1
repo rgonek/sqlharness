@@ -137,8 +137,8 @@ Add-Stage -Name 'ui-install' -Skipped:$uiState.Installed -SkipReason $uiState.Re
     if ($install.ExitCode -ne 0) { exit $install.ExitCode }
 }
 
-# ui-check needs no .NET artifacts, so it runs beside the build instead of in front of
-# it. WorkingDirectory is the repository root so the --prefix argument means the same
+# ui-check needs no .NET artifacts, so it can also run while the .NET tests execute.
+# WorkingDirectory is the repository root so the --prefix argument means the same
 # thing here as it does when the gate is launched from the root.
 $uiCheck = $null
 try {
@@ -162,29 +162,39 @@ if ($null -eq $uiCheck) {
 else {
     $script:stageCount++
     $buildResult = Add-Stage -Name 'build' -ReportOnly -Action { dotnet build SqlHarness.sln -warnaserror }
-    $uiCheckResult = Complete-BackgroundGateStage -Name 'ui-check' -LogDirectory $LogDirectory -Process $uiCheck -Stream:$Stream
 
-    # Both stages are reported before either stops the gate, so a UI failure is never
-    # hidden behind a build failure. The build's code wins: it is the stage that ran
-    # first, and it is the code the gate returns.
+    $formatCheck = $null
+    if ($buildResult.ExitCode -eq 0) {
+        $changedFiles = @(& (Join-Path $PSScriptRoot 'format-changed.ps1') -ListOnly | Where-Object { $_ -match '\.cs$' })
+        if ($changedFiles.Count -gt 0) {
+            $script:stageCount++
+            $formatCheck = Start-BackgroundGateStage -Name 'format' -LogDirectory $LogDirectory -FilePath 'dotnet' `
+                -Arguments (@('format', 'SqlHarness.sln', '--no-restore', '--include') + $changedFiles + '--verify-no-changes') -WorkingDirectory $repoRoot
+        }
+
+        # List both projects explicitly so they can run concurrently. GateParityTests
+        # checks that the Windows and Linux gates cover all projects in SqlHarness.sln.
+        $testResult = Add-Stage -Name 'test' -Project @(
+            'tests/SqlHarness.Tests/SqlHarness.Tests.csproj'
+            'tests/SqlHarness.Mcp.Tests/SqlHarness.Mcp.Tests.csproj'
+        ) -Arguments @('--no-build', '--filter', 'FullyQualifiedName!~Integration') -ReportOnly
+    }
+
+    $uiCheckResult = Complete-BackgroundGateStage -Name 'ui-check' -LogDirectory $LogDirectory -Process $uiCheck -Stream:$Stream
+    if ($null -ne $formatCheck) {
+        $formatResult = Complete-BackgroundGateStage -Name 'format' -LogDirectory $LogDirectory -Process $formatCheck -Stream:$Stream
+    }
+
+    # Report every started stage before returning the first failure in gate order.
     if ($buildResult.ExitCode -ne 0) { Stop-Gate -Name 'build' -Result $buildResult }
     if ($uiCheckResult.ExitCode -ne 0) { Stop-Gate -Name 'ui-check' -Result $uiCheckResult }
-}
-
-# The test projects are named here rather than handed to dotnet as a solution, because that
-# is what lets them run at the same time. The list is explicit on purpose: GateParityTests
-# reads SqlHarness.sln and fails when a project appears there that neither gate names, so
-# adding a test project cannot quietly leave it unrun.
-Add-Stage -Name 'test' -Project @(
-    'tests/SqlHarness.Tests/SqlHarness.Tests.csproj'
-    'tests/SqlHarness.Mcp.Tests/SqlHarness.Mcp.Tests.csproj'
-) -Arguments @('--no-build', '--filter', 'FullyQualifiedName!~Integration')
-
-# The list is resolved before the stage runs so an unchanged tree never pays for
-# loading the MSBuild workspace inside dotnet format.
-$changedFiles = @(& (Join-Path $PSScriptRoot 'format-changed.ps1') -ListOnly | Where-Object { $_ -match '\.cs$' })
-Add-Stage -Name 'format' -Skipped:($changedFiles.Count -eq 0) -SkipReason '0 changed C# files' -Action {
-    dotnet format SqlHarness.sln --no-restore --include $changedFiles --verify-no-changes
+    if ($testResult.ExitCode -ne 0) { Stop-Gate -Name 'test' -Result $testResult }
+    if ($null -eq $formatCheck) {
+        Add-Stage -Name 'format' -Skipped -SkipReason '0 changed C# files' -Action {}
+    }
+    elseif ($formatResult.ExitCode -ne 0) {
+        Stop-Gate -Name 'format' -Result $formatResult
+    }
 }
 
 $total.Stop()

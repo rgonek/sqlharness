@@ -12,11 +12,12 @@ public sealed class GateParityTests
     [Theory]
     [InlineData("scripts/verify.ps1")]
     [InlineData("scripts/verify-linux.ps1")]
-    public void Every_local_gate_runs_the_same_three_dotnet_stages_in_the_same_order(string path)
+    public void Every_local_gate_builds_before_running_tests_and_format(string path)
     {
         var verbs = StageVerbs(File.ReadAllText(RepositoryFile.Locate(path.Split('/'))));
 
-        Assert.Equal(ExpectedVerbs, verbs);
+        Assert.Equal(ExpectedVerbs[0], verbs[0]);
+        Assert.Equal(ExpectedVerbs.Skip(1).Order(), verbs.Skip(1).Order());
     }
 
     [Theory]
@@ -733,6 +734,9 @@ public sealed class GateParityTests
         @"Add-Stage\s+-Name\s+'test'\s+-Project\s*@\((?<projects>.*?)\)\s*-Arguments\s*@\((?<arguments>.*?)\)",
         RegexOptions.Singleline);
 
+    private static readonly Regex BackgroundFormatStage = new(
+        @"Start-BackgroundGateStage\s+-Name\s+'format'[^\r\n]*-FilePath\s+'dotnet'\s*`\s*-Arguments\s*\(@\((?<arguments>[^)]*)\)\s*\+\s*(?<include>\$\w+)\s*\+\s*'(?<tail>[^']+)'\)");
+
     private static readonly Regex TestProjectArgument = new(@"^dotnet test\s+(?<project>\S+\.csproj)");
 
     // The declaration that marks a project as one `dotnet test` does not run. Case-insensitive
@@ -776,6 +780,9 @@ public sealed class GateParityTests
             verbs.Add((match.Index, match.Groups["verb"].Value));
         }
 
+        foreach (Match match in BackgroundFormatStage.Matches(content))
+            verbs.Add((match.Index, "format"));
+
         // A project list is one `dotnet test` command per project, and the Windows gate hands
         // that list to the shared parallel stage helper rather than spelling the commands
         // out, so each project contributes a `test` at the position of the stage running it.
@@ -788,9 +795,8 @@ public sealed class GateParityTests
             }
         }
 
-        // Distinct, in first-occurrence order. The ORDER of the stages is the property under
-        // test; the count is not, because two `test` verbs now means two test projects running
-        // at once. The stages that must appear exactly once are asserted separately.
+        // Distinct, in first-occurrence order. The stages that must appear exactly once
+        // are asserted separately from the dependency on the build.
         return verbs
             .OrderBy(entry => entry.Index)
             .Select(entry => entry.Verb)
@@ -805,10 +811,16 @@ public sealed class GateParityTests
         // with the command so what is compared is the command and not how the shell runs
         // it; the backgrounding itself is pinned by
         // The_linux_gate_starts_both_test_projects_in_the_background_and_waits_for_both.
-        return Regex.Matches(content, StagePattern(verb))
+        var commands = Regex.Matches(content, StagePattern(verb))
             .Select(match => NormalizeCommand(
-                Regex.Replace(match.Groups["command"].Value, @"(?:\s+#.*$|\s+&\s*$)", "")))
-            .ToArray();
+                Regex.Replace(match.Groups["command"].Value, @"(?:\s+#.*$|\s+&\s*$)", "")));
+
+        if (verb == "format")
+            commands = commands.Concat(BackgroundFormatStage.Matches(content).Select(match => string.Join(" ",
+                new[] { "dotnet" }.Concat(ParseStringArray(match.Groups["arguments"].Value))
+                    .Append(match.Groups["include"].Value).Append(match.Groups["tail"].Value))));
+
+        return commands.ToArray();
     }
 
     internal static string StageCommand(string content, string verb)

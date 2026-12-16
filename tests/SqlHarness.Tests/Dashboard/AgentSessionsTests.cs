@@ -249,8 +249,8 @@ public sealed class AgentSessionsTests
         var seed = new JournalSeed(home.DatabasePath);
         var child = JournalSeed.Session("codex:paged", "codex");
         var exact = seed.Operation(child, agent: new AgentCallMetadata("target", null, null, "target-conversation", null, null, null));
-        for (var i = 0; i < 500; i++)
-            seed.Operation(child, agent: new AgentCallMetadata($"unassigned-{i}", null, null, null, null, null, null));
+        var unassigned = seed.Operation(child, agent: new AgentCallMetadata("unassigned", null, null, null, null, null, null));
+        seed.RepeatAgentOperation(unassigned, 499);
         await using var dashboard = await StartEnabled(home);
         var (_, client) = dashboard;
 
@@ -287,8 +287,8 @@ public sealed class AgentSessionsTests
         var seed = new JournalSeed(home.DatabasePath);
         var child = JournalSeed.Session("codex:shared-page", "codex");
         var target = seed.Operation(child, agent: new AgentCallMetadata("target", null, null, "target-conversation", null, null, null));
-        for (var i = 0; i < 501; i++)
-            seed.Operation(child, agent: new AgentCallMetadata($"foreign-{i}", null, null, $"foreign-conversation-{i}", null, null, null));
+        var foreign = seed.Operation(child, agent: new AgentCallMetadata("foreign", null, null, "foreign-conversation", null, null, null));
+        seed.RepeatAgentOperation(foreign, 500);
         await using var dashboard = await StartEnabled(home);
         var (_, client) = dashboard;
 
@@ -402,11 +402,9 @@ public sealed class AgentSessionsTests
         var olderConversationOperation = seed.Operation(shared, agent: new AgentCallMetadata("tool-a", null, null, null, null, null, null));
         JournalSeed.Link(home.DatabasePath, olderConversationOperation.OperationId, "claude", "conversation-a", "A");
 
-        for (var i = 0; i < 500; i++)
-        {
-            var otherConversationOperation = seed.Operation(shared, agent: new AgentCallMetadata($"tool-b-{i}", null, null, null, null, null, null));
-            JournalSeed.Link(home.DatabasePath, otherConversationOperation.OperationId, "claude", "conversation-b", "B");
-        }
+        var otherConversationOperation = seed.Operation(shared, agent: new AgentCallMetadata("tool-b", null, null, null, null, null, null));
+        JournalSeed.Link(home.DatabasePath, otherConversationOperation.OperationId, "claude", "conversation-b", "B");
+        seed.RepeatAgentOperation(otherConversationOperation, 499);
 
         await using var dashboard = await StartEnabled(home);
         var (_, client) = dashboard;

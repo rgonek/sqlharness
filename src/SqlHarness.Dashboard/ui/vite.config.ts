@@ -9,6 +9,7 @@ import { defineConfig } from "vite"
 // (the t= value it printed); the token is sent as the session cookie by the proxy only.
 const target = process.env.SQLHARNESS_DASHBOARD_URL ?? "http://127.0.0.1:47800"
 const token = process.env.SQLHARNESS_DASHBOARD_TOKEN ?? ""
+const isWindows = process.platform === "win32"
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -30,15 +31,14 @@ export default defineConfig({
     },
   },
   test: {
-    // The Windows gate stalled without a summary under vmThreads after tests were
-    // still making progress. The full suite completed with forks/1 (50 files,
-    // 260 tests, 170.26s); favor the stable worker lifecycle over parallel speed.
+    // On Windows, VM contexts retain per-file isolation while forked workers
+    // reuse dependency loads across files.
     environment: "happy-dom",
     setupFiles: ["./src/test/setup.ts"],
     css: false,
     restoreMocks: true,
-    pool: "forks",
-    maxWorkers: 1,
+    pool: isWindows ? "vmForks" : "forks",
+    maxWorkers: isWindows ? 4 : 1,
     // StatsPage interactions exceed Vitest's 5s default on the Linux gate.
     testTimeout: 20_000,
   },

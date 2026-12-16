@@ -57,6 +57,51 @@ internal sealed class JournalSeed
         return handle;
     }
 
+    /// <summary>Seeds newer copies of an agent operation for reader pagination tests in one transaction.</summary>
+    public void RepeatAgentOperation(JournalHandle template, int count)
+    {
+        using var connection = new SqliteConnection($"Data Source={_databasePath}");
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        using var insert = connection.CreateCommand();
+        insert.Transaction = transaction;
+        // Direct conversation IDs vary by row. Transcript links keep the original conversation.
+        insert.CommandText = """
+            INSERT INTO operations (session_id, operation, host_pid, host_started_at, started_at, updated_at,
+                finished_at, status, exit_code, duration_ms, profile, engine, server, database, result_sets,
+                rows_returned, sql_hash, client_call_id, agent_session_id)
+            SELECT session_id, operation, host_pid, host_started_at, $seen, $seen, $seen,
+                status, exit_code, duration_ms, profile, engine, server, database, result_sets,
+                rows_returned, sql_hash, client_call_id || '-' || $index, agent_session_id || '-' || $index
+            FROM operations WHERE id = $template;
+
+            INSERT INTO operation_agent_links (operation_id, conversation, model, effort)
+            SELECT last_insert_rowid(), conversation, model, effort
+            FROM operation_agent_links WHERE operation_id = $template;
+            """;
+        insert.Parameters.AddWithValue("$template", template.OperationId);
+        var index = insert.Parameters.AddWithValue("$index", 0);
+        var seen = insert.Parameters.AddWithValue("$seen", Timestamp(_time.Now));
+        for (var copy = 0; copy < count; copy++)
+        {
+            index.Value = copy;
+            seen.Value = Timestamp(_time.Now);
+            insert.ExecuteNonQuery();
+            _time.Now = _time.Now.AddSeconds(2);
+        }
+
+        using var session = connection.CreateCommand();
+        session.Transaction = transaction;
+        session.CommandText = """
+            UPDATE sessions SET last_seen = $seen
+            WHERE id = (SELECT session_id FROM operations WHERE id = $template);
+            """;
+        session.Parameters.AddWithValue("$template", template.OperationId);
+        session.Parameters.AddWithValue("$seen", seen.Value);
+        session.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
     public JournalHandle Compare(SessionIdentity session, string? subject, string? scope, string? baselineHash,
         string? candidateHash, string status = "succeeded", bool complete = true, AgentCallMetadata? agent = null)
     {

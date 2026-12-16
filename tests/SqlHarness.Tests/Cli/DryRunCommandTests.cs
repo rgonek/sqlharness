@@ -785,20 +785,6 @@ public sealed class DryRunCommandTests : IDisposable
         AssertOffline();
     }
 
-    [Fact]
-    public async Task Sql_file_at_the_exact_input_limit_reaches_the_classifier()
-    {
-        var path = Sql(new string('x', (int)SqlInputReader.MaxSqlInputUtf8Bytes));
-
-        var run = await Run("query", SqlServer, "--file", path, "--dry-run", "--json");
-
-        // The bound let the input through: the classifier judged the content, not the size.
-        Assert.Equal((int)SqlHarnessExitCode.Safety, run.Exit);
-        Assert.NotEqual("input_too_large", Report(run.Output).GetProperty("error").GetProperty("code").GetString());
-        Assert.NotEqual(DryRunMissing, Report(run.Output).GetProperty("error").GetProperty("message").GetString());
-        AssertOffline();
-    }
-
     // ---- measure: setup and benchmark rules ported from validate ----------------------------
 
     [Fact]

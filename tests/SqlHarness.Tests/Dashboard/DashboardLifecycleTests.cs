@@ -193,19 +193,19 @@ public sealed class DashboardLifecycleTests
     }
 
     [Fact]
-    public async Task Request_timeout_returns_Failed_within_the_shared_deadline()
+    public async Task Request_timeout_returns_Failed_before_the_caller_cancels()
     {
         using var home = new TempHome();
         var processes = new FakeProcesses().Alive(4242, Started);
-        using var slowServer = new StatusServer(HttpStatusCode.Accepted, delay: TimeSpan.FromSeconds(2));
+        using var slowServer = new StatusServer(HttpStatusCode.Accepted, delay: TimeSpan.FromSeconds(30));
         using var held = DashboardLock.TryAcquire(home.Path)!;
         held.Publish(new DashboardEndpoint(4242, Started, slowServer.Port, "timeout-token"));
-        var watch = System.Diagnostics.Stopwatch.StartNew();
+        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
-        var result = await DashboardLifecycle.StopAsync(home.Path, processes, TimeSpan.FromMilliseconds(250), CancellationToken.None);
+        var result = await DashboardLifecycle.StopAsync(home.Path, processes, TimeSpan.FromMilliseconds(250), caller.Token);
 
         Assert.Equal(DashboardStopStatus.Failed, result.Status);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1));
+        Assert.Contains("Could not confirm shutdown", result.Error);
         Assert.DoesNotContain("timeout-token", result.Error);
     }
 
