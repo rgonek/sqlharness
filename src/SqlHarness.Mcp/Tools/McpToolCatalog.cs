@@ -224,9 +224,27 @@ public sealed class McpToolHandlers(
         ElicitRequestParams prompt;
         try
         {
+            var environment = review.Environment;
+            var warning = environment.Equals("prod", StringComparison.OrdinalIgnoreCase) ||
+                environment.Equals("production", StringComparison.OrdinalIgnoreCase) ||
+                environment.Equals("staging", StringComparison.OrdinalIgnoreCase) ||
+                environment.Equals("unknown", StringComparison.OrdinalIgnoreCase);
+            var change = review.Request.Tier switch
+            {
+                "dml" => "Data change",
+                "schema" => "Schema change",
+                "privilege" => "Permission change",
+                "opaque" => "Unclassified SQL",
+                _ => review.Request.Tier,
+            };
+            var target = review.Request;
+            var message = $"{(warning ? "WARNING: " : "")}[{environment}] {change} approval\n\nDatabase: {target.Database}\nServer: {target.Server}\nProfile: {target.Profile}\n";
+            if (target.Parameters.Count > 0)
+                message += $"\nParameters:\n{System.Text.Json.JsonSerializer.Serialize(target.Parameters)}\n";
+
             prompt = new ElicitRequestParams
             {
-                Message = $"Choose Approve or Deny in this form. If the client declines the form without a decision, review the request in the SQLHarness dashboard.\nProfile: {review.Request.Profile}\nDatabase: {review.Request.Database}\nRisk tier: {review.Request.Tier}\nSQL: {review.Request.Sql}\nParameters: {System.Text.Json.JsonSerializer.Serialize(review.Request.Parameters)}",
+                Message = $"{message}\nSQL:\n{target.Sql}",
                 RequestedSchema = new ElicitRequestParams.RequestSchema
                 {
                     Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition>
