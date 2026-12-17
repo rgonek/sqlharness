@@ -28,6 +28,24 @@ public sealed class McpMutationToolTests
     };
 
     [Fact]
+    public async Task Mutation_form_shows_target_and_sql_without_decision_instructions()
+    {
+        var broker = new FormBroker();
+        string? message = null;
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker, form: true, decision: "approve", version: "2025-11-25",
+            onElicit: prompt => message = prompt?.Message);
+
+        await host.CallMutationAsync(Args());
+
+        Assert.NotNull(message);
+        Assert.StartsWith("[test] Data change approval\n\nDatabase: testdb\nServer: localhost\nProfile: mutation-test\n", message);
+        Assert.Contains("Parameters:\n", message, StringComparison.Ordinal);
+        Assert.EndsWith("SQL:\n" + Sql, message);
+        Assert.DoesNotContain("Choose Approve or Deny", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SQLHarness dashboard", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Catalog_exposes_nine_tools_with_mutation_within_tools_list_budget()
     {
         var scope = FixedScope();
@@ -70,7 +88,7 @@ public sealed class McpMutationToolTests
         var clock = new ManualClock(DateTimeOffset.UtcNow);
         await using var host = await HostedServer.CreateAsync(
             FixedScope(), broker, form: true, version: version, clock: clock,
-            onElicit: () => clock.Advance(McpToolHandlers.FastCancelFallbackThreshold));
+            onElicit: _ => clock.Advance(McpToolHandlers.FastCancelFallbackThreshold));
         var result = await host.CallMutationAsync(Args());
         Assert.True(broker.Cancels == 1, string.Join(";", result.Content.OfType<TextContentBlock>().Select(x => x.Text)));
         Assert.Equal(1, broker.Begins);
@@ -88,7 +106,7 @@ public sealed class McpMutationToolTests
         var clock = new ManualClock(DateTimeOffset.UtcNow);
         await using var host = await HostedServer.CreateAsync(
             FixedScope(), broker, form: true, version: version, clock: clock,
-            onElicit: () => clock.Advance(TimeSpan.FromMilliseconds(150)));
+            onElicit: _ => clock.Advance(TimeSpan.FromMilliseconds(150)));
         var result = await host.CallMutationAsync(Args());
         Assert.Equal("success", Envelope(result).RootElement.GetProperty("status").GetString());
         Assert.Equal(1, broker.Handoffs);
@@ -403,7 +421,7 @@ public sealed class McpMutationToolTests
             _cts = cts;
         }
 
-        public static Task<HostedServer> CreateAsync(McpScope scope, IMutationBrokerClient broker, bool form = false, string? decision = null, string? version = null, IMcpClock? clock = null, Action? onElicit = null) =>
+        public static Task<HostedServer> CreateAsync(McpScope scope, IMutationBrokerClient broker, bool form = false, string? decision = null, string? version = null, IMcpClock? clock = null, Action<ElicitRequestParams?>? onElicit = null) =>
             CreateAsync(options => McpToolCatalog.Wire(options, scope, scope.CreateModule(),
                 clock: clock, mutationBroker: broker, mutationSessionKey: "mcp:stable-test"), form, decision, version, onElicit);
 
@@ -411,7 +429,7 @@ public sealed class McpMutationToolTests
             CreateAsync(options => McpToolCatalog.Wire(options, process,
                 mutationBroker: broker, mutationSessionKey: "mcp:stable-test"));
 
-        private static async Task<HostedServer> CreateAsync(Action<ModelContextProtocol.Server.McpServerOptions> wire, bool form = false, string? decision = null, string? version = null, Action? onElicit = null)
+        private static async Task<HostedServer> CreateAsync(Action<ModelContextProtocol.Server.McpServerOptions> wire, bool form = false, string? decision = null, string? version = null, Action<ElicitRequestParams?>? onElicit = null)
         {
             var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var clientToServer = new Pipe();
@@ -435,9 +453,9 @@ public sealed class McpMutationToolTests
                     ClientInfo = new Implementation { Name = "mutation-tests", Version = "1" },
                     Handlers = form ? new McpClientHandlers
                     {
-                        ElicitationHandler = (_, _) =>
+                        ElicitationHandler = (prompt, _) =>
                         {
-                            onElicit?.Invoke();
+                            onElicit?.Invoke(prompt);
                             return ValueTask.FromResult(decision is null or "decline" ? new ElicitResult { Action = decision ?? "cancel" } : new ElicitResult { Action = "accept", Content = new Dictionary<string, JsonElement> { ["decision"] = JsonSerializer.SerializeToElement(decision) } });
                         },
                     } : new McpClientHandlers(),
