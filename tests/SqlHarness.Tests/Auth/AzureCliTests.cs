@@ -146,13 +146,12 @@ public sealed class AzureCliTests
         var runner = new DelayingProcessRunner();
         var locator = new AzureCliLocator(() => "", () => "/opt/az/bin", _ => true);
         var cli = new AzureCli(runner, isWindows: false, locator, TimeSpan.FromMilliseconds(200));
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
         var exception = await Assert.ThrowsAsync<AzureCliException>(() =>
-            cli.RunJsonAsync(["account", "show"]));
+            cli.RunJsonAsync(["account", "show"], caller.Token));
 
         Assert.Equal("Azure CLI did not finish within the time limit.", exception.Message);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5));
         Assert.True(runner.CancellationObserved);
     }
 

@@ -20,8 +20,8 @@ public sealed class SessionOperationPaginationTests
             .Sessions(new SqlHarness.Dashboard.SessionQuery()).Items;
         var ordinaryId = sessions.Single(item => item.SessionKey == ordinary.SessionKey).Id;
         var foreignId = sessions.Single(item => item.SessionKey == foreign.SessionKey).Id;
-        InsertOperations(home.DatabasePath, ordinaryId, 1000);
-        InsertOperations(home.DatabasePath, foreignId, 1000);
+        InsertOperations(home.DatabasePath, ordinaryId, 4);
+        InsertOperations(home.DatabasePath, foreignId, 1);
         var empty = JournalSeed.Session("cli:empty-pagination");
         seed.Operation(empty);
         var emptyId = new SqlHarness.Dashboard.JournalReader(home.DatabasePath, new FakeProcesses())
@@ -39,10 +39,10 @@ public sealed class SessionOperationPaginationTests
         var (_, client) = dashboard;
         var collected = new List<long>();
         long? cursor = null;
-        int[] pageSizes = [500, 500, 1];
+        int[] pageSizes = [2, 2, 1];
         for (var pageIndex = 0; pageIndex < pageSizes.Length; pageIndex++)
         {
-            var url = $"/api/sessions/{ordinaryId}/operations?limit=500" + (cursor is null ? "" : $"&cursor={cursor}");
+            var url = $"/api/sessions/{ordinaryId}/operations?limit=2" + (cursor is null ? "" : $"&cursor={cursor}");
             using var page = JsonDocument.Parse(await client.GetStringAsync(url));
             var items = page.RootElement.GetProperty("items").EnumerateArray().ToArray();
             Assert.Equal(pageSizes[pageIndex], items.Length);
@@ -56,12 +56,12 @@ public sealed class SessionOperationPaginationTests
             Assert.Equal(pageIndex < pageSizes.Length - 1, cursor is not null);
         }
 
-        Assert.Equal(1001, collected.Count);
-        Assert.Equal(1001, collected.Distinct().Count());
+        Assert.Equal(5, collected.Count);
+        Assert.Equal(5, collected.Distinct().Count());
         using var sessionList = JsonDocument.Parse(await client.GetStringAsync("/api/sessions?limit=500"));
         var summary = sessionList.RootElement.GetProperty("items").EnumerateArray()
             .Single(item => item.GetProperty("id").GetInt64() == ordinaryId);
-        Assert.Equal(1001, summary.GetProperty("operations").GetInt32());
+        Assert.Equal(5, summary.GetProperty("operations").GetInt32());
 
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/sessions/{ordinaryId}/operations?cursor=0")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/sessions/{ordinaryId}/operations?cursor=-1")).StatusCode);
@@ -69,10 +69,6 @@ public sealed class SessionOperationPaginationTests
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/sessions/{ordinaryId}/operations?limit=abc")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/sessions/987654/operations")).StatusCode);
 
-        using var defaultLimit = JsonDocument.Parse(await client.GetStringAsync($"/api/sessions/{ordinaryId}/operations"));
-        Assert.Equal(500, defaultLimit.RootElement.GetProperty("items").GetArrayLength());
-        using var clamped = JsonDocument.Parse(await client.GetStringAsync($"/api/sessions/{ordinaryId}/operations?limit=9000"));
-        Assert.Equal(500, clamped.RootElement.GetProperty("items").GetArrayLength());
         using var minimum = JsonDocument.Parse(await client.GetStringAsync($"/api/sessions/{ordinaryId}/operations?limit=0"));
         Assert.Single(minimum.RootElement.GetProperty("items").EnumerateArray());
         using var emptyPage = JsonDocument.Parse(await client.GetStringAsync($"/api/sessions/{emptyId}/operations"));
@@ -88,7 +84,7 @@ public sealed class SessionOperationPaginationTests
         {
             delete.CommandText = "DELETE FROM operations WHERE session_id = $session AND id < $cursor;";
             delete.Parameters.AddWithValue("$session", ordinaryId);
-            delete.Parameters.AddWithValue("$cursor", collected[499]);
+            delete.Parameters.AddWithValue("$cursor", collected[1]);
             delete.ExecuteNonQuery();
         }
         using (var insert = connection.CreateCommand())
@@ -103,9 +99,17 @@ public sealed class SessionOperationPaginationTests
         }
 
         using var afterRetention = JsonDocument.Parse(await client.GetStringAsync(
-            $"/api/sessions/{ordinaryId}/operations?cursor={collected[499]}&limit=500"));
+            $"/api/sessions/{ordinaryId}/operations?cursor={collected[1]}&limit=2"));
         Assert.Empty(afterRetention.RootElement.GetProperty("items").EnumerateArray());
         Assert.Equal(JsonValueKind.Null, afterRetention.RootElement.GetProperty("nextCursor").ValueKind);
+
+        InsertOperations(home.DatabasePath, ordinaryId, 498);
+        using var defaultLimit = JsonDocument.Parse(await client.GetStringAsync($"/api/sessions/{ordinaryId}/operations"));
+        using var clamped = JsonDocument.Parse(await client.GetStringAsync($"/api/sessions/{ordinaryId}/operations?limit=9000"));
+        Assert.Equal(500, defaultLimit.RootElement.GetProperty("items").GetArrayLength());
+        Assert.Equal(500, clamped.RootElement.GetProperty("items").GetArrayLength());
+        Assert.Equal(JsonValueKind.Number, defaultLimit.RootElement.GetProperty("nextCursor").ValueKind);
+        Assert.Equal(defaultLimit.RootElement.GetProperty("nextCursor").GetInt64(), clamped.RootElement.GetProperty("nextCursor").GetInt64());
     }
 
     private static void InsertOperations(string databasePath, long sessionId, int count)

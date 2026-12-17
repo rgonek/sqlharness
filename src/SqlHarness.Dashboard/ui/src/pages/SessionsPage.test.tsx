@@ -1,3 +1,4 @@
+import "@/test/page-layout"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, test } from "vitest"
@@ -177,26 +178,6 @@ test("matching on lists expandable agent rows and leaves unmatched sessions at t
   expect(await screen.findByRole("link", { name: "mcp:child" })).toBeInTheDocument()
 })
 
-test("agent search preserves matches on child session titles", async () => {
-  stubFetch({
-    "/api/settings": { status: "valid", settings: { dashboard: { agentTranscripts: { enabled: true } } } },
-    "/api/agents": [],
-    "/api/sessions?archived=false&starred=true&limit=50": { items: [], nextCursor: null, matching: true },
-    "/api/sessions?archived=false&starred=false&limit=50": { items: [], nextCursor: null, matching: true },
-    "/api/agent-sessions?archived=false&starred=true&limit=50": { items: [], nextCursor: null },
-    "/api/agent-sessions?archived=false&starred=false&limit=50": { items: [{
-      key: { agentKind: "claude", conversationId: "child-title-search" }, title: "Conversation", conversationTitle: null,
-      ownerTitle: null, notePreview: null, starred: false, archived: false, exact: 1, inferred: 0, unassigned: 0,
-      lastSeen: "2026-10-07T09:05:00.000Z", children: [{ session: session({ id: 21, sessionKey: "mcp:child-title-search", title: "Distinct child title" }), exact: 1, inferred: 0, unassigned: 0 }],
-    }], nextCursor: null },
-    "/api/agent-sessions/unmatched?archived=false&starred=true&limit=50": { items: [], nextCursor: null, matching: true },
-    "/api/agent-sessions/unmatched?archived=false&starred=false&limit=50": { items: [], nextCursor: null, matching: true },
-  })
-  renderApp("/sessions")
-  await userEvent.type(await screen.findByRole("searchbox", { name: "Search sessions" }), "Distinct child title")
-  expect(await screen.findByRole("link", { name: "Conversation" })).toBeInTheDocument()
-})
-
 test("does not label a matched child not matched when its agent row is on a later page", async () => {
   stubFetch({
     "/api/settings": { status: "valid", settings: { dashboard: { agentTranscripts: { enabled: true } } } },
@@ -250,10 +231,9 @@ test("matching off returns immediately to per-session rows even when agent rows 
   })
   const { router } = renderApp("/sessions")
   expect(await screen.findByText("stale agent row")).toBeInTheDocument()
-  await userEvent.click(screen.getByRole("link", { name: "Settings" }))
+  await router.navigate({ to: "/settings" })
   await userEvent.click(await screen.findByRole("switch", { name: "Read agent transcripts" }))
   await waitFor(() => expect(enabled).toBe(false))
-  await userEvent.click(screen.getByRole("link", { name: "Activity" }))
   await router.navigate({ to: "/sessions" })
   expect((await screen.findAllByText("mcp:plain")).length).toBe(1)
   expect(screen.queryByText("stale agent row")).not.toBeInTheDocument()

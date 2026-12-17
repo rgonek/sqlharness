@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { stats } from "@/test/fixtures"
 import { failureRate, pivotPerDay } from "./stats"

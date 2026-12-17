@@ -1,3 +1,4 @@
+import "@/test/page-layout"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -161,20 +162,20 @@ test("switching from a profile named unprofiled to no-profile resets matrix cont
   const calls = stubFetch({
     "/api/stats": (url: URL) => {
       const unprofiled = url.searchParams.get("unprofiled") === "true"
-      const values = Array.from({ length: 30 }, (_, index) => dimensionValue(
+      const values = Array.from({ length: 26 }, (_, index) => dimensionValue(
         unprofiled ? "region" : "project", `${unprofiled ? "scope" : "profile"}-value-${index}`, 1, 10))
-      const column = dimensionValue("component", "api", 30, 300)
+      const column = dimensionValue("component", "api", values.length, values.length * 10)
       const response = stats({
-        profileOperations: [{ profile: "unprofiled", operations: 30 }, { profile: null, operations: 30 }],
+        profileOperations: [{ profile: "unprofiled", operations: values.length }, { profile: null, operations: values.length }],
         profileDimensions: {
-          profile: unprofiled ? null : "unprofiled", profileDefinitionAvailable: !unprofiled, operations: 30,
+          profile: unprofiled ? null : "unprofiled", profileDefinitionAvailable: !unprofiled, operations: values.length,
           dimensions: [{ name: unprofiled ? "region" : "project", values }, { name: "component", values: [column] }],
-          targets: [{ profile: unprofiled ? null : "unprofiled", database: "db", engine: "sqlserver", server: "srv", count: 30 }],
+          targets: [{ profile: unprofiled ? null : "unprofiled", database: "db", engine: "sqlserver", server: "srv", count: values.length }],
           targetCount: 1,
           matrix: {
             rowDimension: unprofiled ? "region" : "project", columnDimension: "component",
             cells: values.map(value => ({ row: value, column, metrics: matrixMetrics(1, 10) })),
-            totals: matrixMetrics(30, 300),
+            totals: matrixMetrics(values.length, values.length * 10),
           },
         },
       })
@@ -191,11 +192,11 @@ test("switching from a profile named unprofiled to no-profile resets matrix cont
   renderApp("/stats")
 
   const profile = await screen.findByRole("combobox", { name: "Statistics profile" })
-  await screen.findByText(/Showing 25 of 30 row values/)
+  await screen.findByText(/Showing 25 of 26 row values/)
   expect(profile).toHaveTextContent("unprofiled")
   await userEvent.click(screen.getByRole("combobox", { name: "Metric" }))
   await userEvent.click(await screen.findByRole("option", { name: "Failed operations" }))
-  setMatrixSearch("profile-value-29")
+  setMatrixSearch("profile-value-25")
   await userEvent.click(screen.getByRole("combobox", { name: "Display limit per axis" }))
   await userEvent.click(await screen.findByRole("option", { name: "10" }))
 
@@ -208,7 +209,7 @@ test("switching from a profile named unprofiled to no-profile resets matrix cont
   expect(screen.getByRole("combobox", { name: "Metric" })).toHaveTextContent("Operations")
   expect(screen.getByRole("textbox", { name: "Search row and column values" })).toHaveValue("")
   expect(screen.getByRole("combobox", { name: "Display limit per axis" })).toHaveTextContent("25")
-  expect(screen.getByText(/Showing 25 of 30 row values/)).toBeInTheDocument()
+  expect(screen.getByText(/Showing 25 of 26 row values/)).toBeInTheDocument()
 })
 
 test("dimension disclosures start open and retain choices as dimensions are added or removed", async () => {

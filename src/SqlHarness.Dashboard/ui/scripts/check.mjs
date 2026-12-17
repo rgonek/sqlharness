@@ -10,28 +10,26 @@
 // failing script's own output is what the reader sees.
 import { spawn } from "node:child_process"
 
-const checks = [
-  { name: "typecheck", command: "npm", args: ["run", "typecheck"] },
-  { name: "lint", command: "npm", args: ["run", "lint"] },
-  { name: "test", command: "npm", args: ["run", "test"] },
-]
+const checks = ["typecheck", "lint", "test"]
+const npmEntrypoint = process.env.npm_execpath
+const command = npmEntrypoint ? process.execPath : "npm"
+const npmArgs = npmEntrypoint ? [npmEntrypoint] : []
+const shell = !npmEntrypoint && process.platform === "win32"
 
-const stdio = "inherit"
-
-const run = (check) =>
+const run = (name) =>
   new Promise((resolve) => {
-    const child = spawn(check.command, check.args, { stdio, shell: process.platform === "win32" })
+    const child = spawn(command, [...npmArgs, "run", name], { stdio: "inherit", shell })
     child.on("error", (error) => {
-      console.error(`${check.name}: could not start (${error.message})`)
-      resolve({ name: check.name, code: 1 })
+      console.error(`${name}: could not start (${error.message})`)
+      resolve({ name, code: 1 })
     })
     child.on("close", (code, signal) => {
       if (signal) {
-        console.error(`${check.name}: killed by ${signal}`)
-        resolve({ name: check.name, code: 1 })
+        console.error(`${name}: killed by ${signal}`)
+        resolve({ name, code: 1 })
         return
       }
-      resolve({ name: check.name, code: code ?? 1 })
+      resolve({ name, code: code ?? 1 })
     })
   })
 

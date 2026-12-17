@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import type { TableIoRow } from "@/api/types"
 import { tableIoDelta } from "./tableIoDelta"

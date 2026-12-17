@@ -39,18 +39,19 @@ public sealed class DashboardServerTests
                 TargetsPath = Path.Combine(home.Path, "targets.json"),
             }),
             CancellationToken.None);
-        var handler = new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() };
-        var client = new HttpClient(handler) { BaseAddress = server.BaseUri };
-        var dashboard = new AuthenticatedDashboard(server, client);
         try
         {
-            using var exchange = await client.GetAsync($"/?t={server.Token}");
-            Assert.Equal(HttpStatusCode.OK, exchange.StatusCode);
-            return dashboard;
+            // Token exchange is exercised by its own HTTP tests. The endpoint
+            // fixtures start with the session cookie a browser would already have.
+            var cookies = new CookieContainer();
+            cookies.Add(server.BaseUri, new Cookie(DashboardSecurity.CookieName, server.Token, "/"));
+            var handler = new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = cookies };
+            var client = new HttpClient(handler) { BaseAddress = server.BaseUri };
+            return new AuthenticatedDashboard(server, client);
         }
         catch
         {
-            await dashboard.DisposeAsync();
+            await server.DisposeAsync();
             throw;
         }
     }
@@ -77,23 +78,7 @@ public sealed class DashboardServerTests
     }
 
     [Fact]
-    public async Task Shutdown_requires_the_write_protections_and_stops_after_successful_response()
-    {
-        using var home = new TempHome();
-        await using var dashboard = await StartAuthenticated(home);
-        var (server, client) = dashboard;
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/shutdown") { Content = JsonContent.Create(new { }) };
-        request.Headers.Add(DashboardSecurity.WriteHeader, "1");
-
-        using var response = await client.SendAsync(request);
-
-        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Empty(await response.Content.ReadAsByteArrayAsync());
-        Assert.True(server.Stopping.WaitHandle.WaitOne(TimeSpan.FromSeconds(2)));
-    }
-
-    [Fact]
-    public async Task Rejected_shutdown_requests_never_stop_the_server()
+    public async Task Only_an_authorized_shutdown_stops_the_server_after_responding()
     {
         using var home = new TempHome();
         await using var dashboard = await StartAuthenticated(home);
@@ -119,6 +104,12 @@ public sealed class DashboardServerTests
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.GetAsync("/api/shutdown")).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.DeleteAsync("/api/shutdown")).StatusCode);
         Assert.False(server.Stopping.IsCancellationRequested);
+
+        using var valid = ShutdownRequest();
+        using var response = await client.SendAsync(valid);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Empty(await response.Content.ReadAsByteArrayAsync());
+        Assert.True(server.Stopping.WaitHandle.WaitOne(TimeSpan.FromSeconds(15)));
 
         static HttpRequestMessage ShutdownRequest(string suffix = "")
         {
@@ -356,6 +347,26 @@ public sealed class DashboardServerTests
         Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("max-age=34560000", cookie, StringComparison.OrdinalIgnoreCase);
+
+        using var uppercaseToken = await client.GetAsync($"/sessions?T={server.Token}&view=x");
+        Assert.Equal(HttpStatusCode.OK, uppercaseToken.StatusCode);
+        var uppercaseBody = await uppercaseToken.Content.ReadAsStringAsync();
+        Assert.Contains("url=/sessions?view=x", uppercaseBody);
+        Assert.DoesNotContain(server.Token, uppercaseBody);
+
+        foreach (var path in new[] { "//evil.example/x", "///evil.example/x", "/%5Cevil.example/x", "/%5C/evil.example/x" })
+        {
+            using var ambiguous = await client.GetAsync(new Uri($"http://127.0.0.1:{server.Port}{path}?t={server.Token}"));
+            Assert.Equal(HttpStatusCode.OK, ambiguous.StatusCode);
+            var ambiguousBody = await ambiguous.Content.ReadAsStringAsync();
+            const string marker = "url=";
+            Assert.Contains(marker, ambiguousBody, StringComparison.Ordinal);
+            var start = ambiguousBody.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
+            var location = WebUtility.HtmlDecode(ambiguousBody[start..ambiguousBody.IndexOf('"', start)]);
+            Assert.StartsWith("/", location);
+            Assert.False(location.Length > 1 && location[1] is '/' or '\\', location);
+            Assert.DoesNotContain("%5C", location[..Math.Min(4, location.Length)], StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]
@@ -495,13 +506,13 @@ public sealed class DashboardServerTests
     }
 
     [Fact]
-    public async Task Responses_carry_security_headers()
+    public async Task Spa_fallback_and_api_routes_preserve_headers_status_and_head_semantics()
     {
         using var home = new TempHome();
         await using var dashboard = await StartAuthenticated(home);
-        var (server, client) = dashboard;
+        var (_, client) = dashboard;
 
-        var response = await client.GetAsync("/");
+        using var response = await client.GetAsync("/sessions/42");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("text/html", response.Content.Headers.ContentType!.MediaType);
@@ -511,6 +522,15 @@ public sealed class DashboardServerTests
         Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
         Assert.Contains("default-src 'self'", response.Headers.GetValues("Content-Security-Policy").Single());
         Assert.Contains("media-src 'self' blob:", response.Headers.GetValues("Content-Security-Policy").Single());
+
+        using var missing = await client.GetAsync("/api/nope");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+
+        using var head = new HttpRequestMessage(HttpMethod.Head, "/api/sessions");
+        using var headers = await client.SendAsync(head);
+        Assert.Equal(HttpStatusCode.OK, headers.StatusCode);
+        Assert.Equal("no-store", headers.Headers.CacheControl!.ToString());
+        Assert.Empty(await headers.Content.ReadAsByteArrayAsync());
     }
 
     [Fact]
@@ -840,17 +860,6 @@ public sealed class DashboardServerTests
     }
 
     [Fact]
-    public async Task Unknown_non_api_paths_serve_the_spa_entry_and_unknown_api_paths_are_404()
-    {
-        using var home = new TempHome();
-        await using var dashboard = await StartAuthenticated(home);
-        var (server, client) = dashboard;
-
-        Assert.Equal("text/html", (await client.GetAsync("/sessions/42")).Content.Headers.ContentType!.MediaType);
-        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/nope")).StatusCode);
-    }
-
-    [Fact]
     public async Task Busy_preferred_port_falls_back_to_the_next_free_port()
     {
         using var home = new TempHome();
@@ -884,59 +893,6 @@ public sealed class DashboardServerTests
         Assert.NotEqual(IPEndPoint.MaxPort, server.Port);
         Assert.InRange(server.Port, 1, IPEndPoint.MaxPort - 1);
         Assert.Equal(new Uri($"http://127.0.0.1:{server.Port}"), new Uri(Assert.Single(server.Addresses)));
-    }
-
-    [Fact]
-    public async Task Head_requests_are_served_like_get()
-    {
-        using var home = new TempHome();
-        await using var dashboard = await StartAuthenticated(home);
-        var (server, client) = dashboard;
-
-        using var head = new HttpRequestMessage(HttpMethod.Head, "/api/sessions");
-        var response = await client.SendAsync(head);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
-        Assert.Empty(await response.Content.ReadAsByteArrayAsync());
-    }
-
-    [Fact]
-    public async Task Token_query_key_is_removed_regardless_of_case()
-    {
-        using var home = new TempHome();
-        await using var server = await DashboardServer.StartAsync(new DashboardServerOptions(home.DatabasePath, 0, new FakeProcesses()), CancellationToken.None);
-        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = server.BaseUri };
-
-        var response = await client.GetAsync($"/sessions?T={server.Token}&view=x");
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.Contains("url=/sessions?view=x", body);
-        Assert.DoesNotContain(server.Token, body);
-    }
-
-    [Theory]
-    [InlineData("//evil.example/x")]
-    [InlineData("///evil.example/x")]
-    [InlineData("/%5Cevil.example/x")]
-    [InlineData("/%5C/evil.example/x")]
-    public async Task Token_exchange_redirect_stays_on_the_dashboard(string path)
-    {
-        using var home = new TempHome();
-        await using var server = await DashboardServer.StartAsync(new DashboardServerOptions(home.DatabasePath, 0, new FakeProcesses()), CancellationToken.None);
-        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
-
-        var response = await client.GetAsync(new Uri($"http://127.0.0.1:{server.Port}{path}?t={server.Token}"));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var body = await response.Content.ReadAsStringAsync();
-        var marker = "url=";
-        var start = body.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
-        var location = System.Net.WebUtility.HtmlDecode(body[start..body.IndexOf('"', start)]);
-        Assert.StartsWith("/", location);
-        Assert.False(location.Length > 1 && location[1] is '/' or '\\', location);
-        Assert.DoesNotContain("%5C", location[..Math.Min(4, location.Length)], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

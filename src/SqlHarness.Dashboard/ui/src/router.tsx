@@ -1,16 +1,10 @@
-import { createRootRoute, createRoute, createRouter, type RouterHistory } from "@tanstack/react-router"
+import { createRootRoute, createRoute, createRouter, lazyRouteComponent, type RouterHistory } from "@tanstack/react-router"
 import { AppLayout } from "@/components/AppLayout"
 import { LivePage } from "@/pages/LivePage"
 import { NotFoundPage } from "@/pages/NotFoundPage"
 import { MutationsPage } from "@/pages/MutationsPage"
-import { OperationPage } from "@/pages/OperationPage"
-import { OperationsPage, type OperationListSearch } from "@/pages/OperationsPage"
-import { ProfilesPage } from "@/pages/ProfilesPage"
-import { SessionPage } from "@/pages/SessionPage"
-import { AgentSessionPage } from "@/pages/AgentSessionPage"
+import type { OperationListSearch } from "@/pages/OperationsPage"
 import { SessionsPage } from "@/pages/SessionsPage"
-import { SettingsPage } from "@/pages/SettingsPage"
-import { StatsPage } from "@/pages/StatsPage"
 import { NamedOperationsPage } from "@/pages/NamedOperationsPage"
 import { validateActivitySearch } from "@/lib/activitySearch"
 
@@ -22,7 +16,7 @@ const rootRoute = createRootRoute({ component: AppLayout, notFoundComponent: Not
 
 const liveRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: LivePage, validateSearch: validateActivitySearch })
 const sessionsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/sessions", component: SessionsPage })
-const sessionRoute = createRoute({ getParentRoute: () => rootRoute, path: "/sessions/$id", component: SessionPage,
+const sessionRoute = createRoute({ getParentRoute: () => rootRoute, path: "/sessions/$id", component: lazyRouteComponent(() => import("@/pages/SessionPage"), "SessionPage"),
   validateSearch: (search: Record<string, unknown>): SessionSearch => ({
     subject: typeof search.subject === "string" && search.subject.length <= 64 ? search.subject : undefined,
     db: typeof search.db === "string" && search.db.length <= 128 ? search.db : undefined,
@@ -37,7 +31,7 @@ const sessionRoute = createRoute({ getParentRoute: () => rootRoute, path: "/sess
     view: search.view === "whole" || search.view === "statements" ? search.view : search.view === "changed" ? "changed" : undefined,
     unassigned: search.unassigned === true || search.unassigned === "true",
   }) })
-const agentSessionRoute = createRoute({ getParentRoute: () => rootRoute, path: "/agent-sessions/$kind/$id", component: AgentSessionPage,
+const agentSessionRoute = createRoute({ getParentRoute: () => rootRoute, path: "/agent-sessions/$kind/$id", component: lazyRouteComponent(() => import("@/pages/AgentSessionPage"), "AgentSessionPage"),
   validateSearch: (search: Record<string, unknown>): SessionSearch => ({
     subject: typeof search.subject === "string" && search.subject.length <= 64 ? search.subject : undefined,
     db: typeof search.db === "string" && search.db.length <= 128 ? search.db : undefined,
@@ -51,7 +45,7 @@ const agentSessionRoute = createRoute({ getParentRoute: () => rootRoute, path: "
     view: search.view === "whole" || search.view === "statements" ? search.view : search.view === "changed" ? "changed" : undefined,
     unassigned: search.unassigned === true || search.unassigned === "true",
   }) })
-const operationRoute = createRoute({ getParentRoute: () => rootRoute, path: "/operations/$id", component: OperationPage,
+const operationRoute = createRoute({ getParentRoute: () => rootRoute, path: "/operations/$id", component: lazyRouteComponent(() => import("@/pages/OperationPage"), "OperationPage"),
   validateSearch: (search: Record<string, unknown>): OperationDetailSearch => ({
     case: typeof search.case === "string" && search.case.length <= 256 ? search.case
       : typeof search.case === "number" && Number.isSafeInteger(search.case) ? String(search.case) : undefined,
@@ -82,7 +76,7 @@ const operationRoute = createRoute({ getParentRoute: () => rootRoute, path: "/op
     returnView: search.returnView === "whole" || search.returnView === "statements" ? search.returnView : search.returnView === "changed" ? "changed" : undefined,
     returnUnassigned: search.returnUnassigned === true || search.returnUnassigned === "true",
   }) })
-const operationsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/operations", component: OperationsPage,
+const operationsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/operations", component: lazyRouteComponent(() => import("@/pages/OperationsPage"), "OperationsPage"),
   validateSearch: (search: Record<string, unknown>): OperationListSearch => ({
     from: typeof search.from === "string" ? search.from : undefined,
     to: typeof search.to === "string" ? search.to : undefined,
@@ -93,10 +87,10 @@ const operationsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/o
         ? JSON.stringify(search.dimensions) : undefined,
   }) })
 const namedOperationsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/named-operations", component: NamedOperationsPage })
-const statsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/stats", component: StatsPage })
-const profilesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/profiles", component: ProfilesPage })
+const statsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/stats", component: lazyRouteComponent(() => import("@/pages/StatsPage"), "StatsPage") })
+const profilesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/profiles", component: lazyRouteComponent(() => import("@/pages/ProfilesPage"), "ProfilesPage") })
 const mutationsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/mutations", component: MutationsPage })
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsPage })
+const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: lazyRouteComponent(() => import("@/pages/SettingsPage"), "SettingsPage") })
 
 export const routeTree = rootRoute.addChildren([liveRoute, sessionsRoute, sessionRoute, agentSessionRoute, operationRoute, operationsRoute, namedOperationsRoute, statsRoute, profilesRoute, mutationsRoute, settingsRoute])
 

@@ -423,9 +423,9 @@ public sealed class WorkflowModule : ISqlHarnessModule
     {
         if (planPagingFixture)
         {
-            var children = string.Concat(Enumerable.Range(1, 512).Select(index =>
+            var children = string.Concat(Enumerable.Range(1, WorkflowScenarios.PlanPagingNodeCount - 1).Select(index =>
                 $"<RelOp NodeId=\"{index + 1}\" PhysicalOp=\"Index Seek\" LogicalOp=\"Index Seek\" EstimateRows=\"7\" EstimatedTotalSubtreeCost=\"0.1\"><IndexScan><Object Table=\"[dbo].[Orders]\" Index=\"[IX_Orders]\" /></IndexScan></RelOp>"));
-            return "<?xml version=\"1.0\" encoding=\"utf-8\"?><ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements><StmtSimple StatementText=\"SELECT Id FROM dbo.Orders;\"><QueryPlan><RelOp NodeId=\"1\" PhysicalOp=\"Nested Loops\" LogicalOp=\"Inner Join\" EstimateRows=\"512\" EstimatedTotalSubtreeCost=\"1\"><NestedLoops>" + children + "</NestedLoops></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+            return "<?xml version=\"1.0\" encoding=\"utf-8\"?><ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements><StmtSimple StatementText=\"SELECT Id FROM dbo.Orders;\"><QueryPlan><RelOp NodeId=\"1\" PhysicalOp=\"Nested Loops\" LogicalOp=\"Inner Join\" EstimateRows=\"6\" EstimatedTotalSubtreeCost=\"1\"><NestedLoops>" + children + "</NestedLoops></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
         }
 
         var statements = sql.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

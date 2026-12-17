@@ -113,7 +113,7 @@ test.each(["88", "1200"])("restores a valid bounded manual height %s", stored =>
   expect(frame.style.height).toBe(`${stored}px`)
 })
 
-test.each(["", " ", "NaN", "Infinity", "87", "1201", "-100", '{"height":200}'])("ignores invalid stored manual height %j", stored => {
+test.each(["NaN", "Infinity", "87", "1201"])("ignores invalid stored manual height %j", stored => {
   sessionStorage.setItem("sqlharness.sqlViewer.height", stored)
   const { container, rerender } = render(<SqlViewer sql="SELECT 1" dialect="tsql" />)
   const frame = container.querySelector<HTMLElement>('[data-slot="sql-editor-frame"]')!

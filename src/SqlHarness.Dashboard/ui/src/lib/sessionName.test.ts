@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { session } from "@/test/fixtures"
 import { sessionDisplayName } from "@/lib/sessionName"

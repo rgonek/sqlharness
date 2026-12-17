@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, expect, test, vi } from "vitest"
 import { versionOptions } from "@/lib/compare"
-import { stubFetch } from "@/test/render"
+import { stubFetch } from "@/test/network"
 import { SessionVersionDiff } from "./SessionVersionDiff"
 
 vi.mock("@/components/SqlEditors", () => ({

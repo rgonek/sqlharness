@@ -28,7 +28,8 @@ public static class WorkflowScenarios
     public const string CollidingOperatorsId = "colliding-operators";
     public const string UnavailableMetricsId = "unavailable-metrics";
     public const string RequestScopeId = "request-scope-mapping";
-    public const string PlanPagingId = "plan-paging-513";
+    public const string PlanPagingId = "plan-paging";
+    public const int PlanPagingNodeCount = 7;
     public const string ArtifactReviewStudyId = "artifact-review-study";
     public const string ArtifactReviewStudyV2Id = "artifact-review-study-v2";
     public const string ArtifactDiagnosticEvidenceId = "artifact-diagnostic-evidence";
@@ -73,7 +74,7 @@ public static class WorkflowScenarios
             UnavailableBaselineSql, UnavailableCandidateSql, null, null, null),
         new(RequestScopeId, "request-scope-mapping", 7705, true, "sqlserver",
             NoImprovementBaselineSql, NoImprovementCandidateSql, null, null, null),
-        new(PlanPagingId, "saved-plan-paging-513", 7706, false, "sqlserver",
+        new(PlanPagingId, "saved-plan-paging", 7706, false, "sqlserver",
             "SELECT Id FROM dbo.Orders;", "SELECT Id FROM dbo.Orders;", null, null, null),
         new(ArtifactReviewStudyId, "artifact-review-study", 7707, false, "sqlserver",
             ArtifactReviewBaselineSql, ArtifactReviewCandidateV1Sql, null, null, null),

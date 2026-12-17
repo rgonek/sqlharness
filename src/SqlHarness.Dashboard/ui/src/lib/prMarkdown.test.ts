@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import type { ComparePair } from "@/lib/compare"
 import type { DistilledPlan } from "@/api/types"

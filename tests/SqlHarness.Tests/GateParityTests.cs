@@ -23,18 +23,6 @@ public sealed class GateParityTests
     [Theory]
     [InlineData("scripts/verify.ps1")]
     [InlineData("scripts/verify-linux.ps1")]
-    public void Every_local_gate_builds_and_formats_identically(string path)
-    {
-        var content = File.ReadAllText(RepositoryFile.Locate(path.Split('/')));
-
-        Assert.Contains("-warnaserror", StageCommand(content, "build"), StringComparison.Ordinal);
-        Assert.Contains("--verify-no-changes", StageCommand(content, "format"), StringComparison.Ordinal);
-        Assert.Contains("SqlHarness.sln", StageCommand(content, "format"), StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("scripts/verify.ps1")]
-    [InlineData("scripts/verify-linux.ps1")]
     [InlineData(".github/workflows/ci.yml")]
     public void Every_gate_runs_build_and_format_exactly_once(string path)
     {
@@ -73,73 +61,13 @@ public sealed class GateParityTests
         Assert.DoesNotContain("--no-restore", command, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("scripts/verify.ps1")]
-    [InlineData("scripts/verify-linux.ps1")]
-    [InlineData(".github/workflows/ci.yml")]
-    public void Every_gate_runs_the_same_non_integration_test_selection(string path)
-    {
-        // Every `dotnet test` command, not the first one: a gate that runs one command per
-        // project can carry the right filter on one project and the wrong one on the other.
-        // CI is in this theory so its test steps cannot drift from the local gates' on the
-        // selection they run.
-        var content = File.ReadAllText(RepositoryFile.Locate(path.Split('/')));
-
-        Assert.All(CommandsFor(path, content, "test"), command =>
-        {
-            Assert.Contains("--no-build", command, StringComparison.Ordinal);
-            Assert.Contains("--filter", command, StringComparison.Ordinal);
-            Assert.Contains("FullyQualifiedName!~Integration", command, StringComparison.Ordinal);
-        });
-    }
-
     [Fact]
-    public void Every_gate_names_the_same_test_filter_value()
-    {
-        // One value across all three surfaces and every command in them. A second --filter,
-        // or a different selection in one surface, is exactly the drift the per-project
-        // comparison cannot see because it compares flags rather than the filter.
-        var values = new[] { "scripts/verify.ps1", "scripts/verify-linux.ps1", ".github/workflows/ci.yml" }
-            .SelectMany(path => CommandsFor(path, ReadRepositoryFile(path.Split('/')), "test")
-                .Select(FilterValueOf))
-            .Distinct()
-            .ToArray();
-
-        Assert.Equal(["FullyQualifiedName!~Integration"], values);
-    }
-
-    [Theory]
-    [InlineData("scripts/verify.ps1")]
-    [InlineData("scripts/verify-linux.ps1")]
-    [InlineData(".github/workflows/ci.yml")]
-    public void Every_gate_runs_integration_tests_filtered(string path)
-    {
-        // Exactly one --filter, and its whole value is the exclusion. An unquoted value, a
-        // value with extra conditions glued on, or a second --filter that overrides the first
-        // are all shapes that stop excluding the integration tests, and none of them can be
-        // told apart by looking for a quoted substring.
-        var content = File.ReadAllText(RepositoryFile.Locate(path.Split('/')));
-
-        Assert.All(CommandsFor(path, content, "test"), command =>
-        {
-            var arguments = ArgumentsOf(command);
-            var filters = Enumerable.Range(0, arguments.Length).Where(index => arguments[index] == "--filter").ToArray();
-
-            Assert.Single(filters);
-            Assert.True(
-                filters[0] + 1 < arguments.Length,
-                $"'{command}' passes --filter with no value after it");
-            Assert.Equal("FullyQualifiedName!~Integration", arguments[filters[0] + 1]);
-        });
-    }
-
-    [Fact]
-    public void The_two_gates_have_identical_build_commands()
+    public void The_two_gates_build_the_same_solution_with_the_same_checks()
     {
         var windows = StageCommand(File.ReadAllText(RepositoryFile.Locate("scripts", "verify.ps1")), "build");
         var linux = StageCommand(File.ReadAllText(RepositoryFile.Locate("scripts", "verify-linux.ps1")), "build");
 
-        Assert.Equal(windows, linux);
+        Assert.Equal(linux, windows.Replace(" -maxcpucount:2 -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true -p:EnforceCodeStyleInBuild=true", "", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -159,29 +87,35 @@ public sealed class GateParityTests
     }
 
     [Fact]
-    public void The_two_gates_have_identical_format_commands()
+    public void Windows_checks_quality_in_the_build_and_passes_changed_files_to_the_formatter()
     {
         var windows = StageCommand(File.ReadAllText(RepositoryFile.Locate("scripts", "verify.ps1")), "format");
         var linux = StageCommand(File.ReadAllText(RepositoryFile.Locate("scripts", "verify-linux.ps1")), "format");
 
-        Assert.Equal(FormatShape(linux), FormatShape(windows));
+        var formatScript = ReadRepositoryFile("scripts", "format-changed.ps1");
+        Assert.Equal("pwsh -NoProfile -File scripts/format-changed.ps1 -AfterBuild", windows);
+        Assert.Equal("dotnet format SqlHarness.sln --no-restore --include $changedFiles --verify-no-changes", FormatShape(linux));
+        Assert.Contains("if ($whitespaceOnly) { $arguments.Add('whitespace') }", formatScript, StringComparison.Ordinal);
+        Assert.Contains("$arguments.Add('--include')", formatScript, StringComparison.Ordinal);
+        Assert.Contains("$arguments.Add('--verify-no-changes')", formatScript, StringComparison.Ordinal);
     }
 
     // CI is in this theory, not only the two local gates. When the two gates are compared to
     // each other and a third surface is left out, that surface drifts silently - which is
     // how CI's build step lost its restore guard once already. Every surface runs the
-    // Windows arguments plus its own logger, and nothing else.
+    // same test selection, with platform-specific runner and logging options.
     [Theory]
     [InlineData("scripts/verify-linux.ps1", "--logger console;verbosity=normal")]
     [InlineData(".github/workflows/ci.yml", "--logger trx --results-directory TestResults")]
-    public void Every_gate_runs_the_windows_test_commands_plus_its_own_logger(string path, string logger)
+    public void Every_gate_runs_the_same_test_selection_with_its_own_logger(string path, string logger)
     {
         // Arguments, not command text: the three surfaces quote the same argument three ways
         // because their shells differ, and comparing the text would compare the shells
         // instead of what they run. Compared as sets, because which project a surface runs
         // first is not a parity property - WHICH projects, and with which arguments, is.
         var expected = TestCommands("scripts/verify.ps1", ReadRepositoryFile("scripts", "verify.ps1"))
-            .SelectMany(command => ArgumentsOf(command).Concat(logger.Split(' ')))
+            .SelectMany(command => ArgumentsOf(command.Replace(" -- xUnit.MaxParallelThreads=0.25x", "", StringComparison.Ordinal))
+                .Concat(logger.Split(' ')))
             .OrderBy(argument => argument, StringComparer.Ordinal)
             .ToArray();
         var actual = TestCommands(path, ReadRepositoryFile(path.Split('/')))
@@ -493,7 +427,7 @@ public sealed class GateParityTests
         var linux = ReadRepositoryFile("scripts", "verify-linux.ps1");
         var ci = ReadRepositoryFile(".github", "workflows", "ci.yml");
 
-        Assert.Equal("dotnet build SqlHarness.sln -warnaserror", StageCommand(windows, "build"));
+        Assert.Equal("dotnet build SqlHarness.sln -warnaserror -maxcpucount:2 -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true -p:EnforceCodeStyleInBuild=true", StageCommand(windows, "build"));
         Assert.Equal("dotnet build SqlHarness.sln -warnaserror", StageCommand(linux, "build"));
         Assert.Equal("dotnet build -warnaserror", StageCommand(ci, "build"));
         // The Windows command is composed from the parallel stage's argument list, so its
@@ -502,8 +436,8 @@ public sealed class GateParityTests
         // makes the two spellings compare equal, and it is asserted on all three above.
         Assert.Equal(
             [
-                "dotnet test tests/SqlHarness.Tests/SqlHarness.Tests.csproj --no-build --filter FullyQualifiedName!~Integration",
-                "dotnet test tests/SqlHarness.Mcp.Tests/SqlHarness.Mcp.Tests.csproj --no-build --filter FullyQualifiedName!~Integration",
+                "dotnet test tests/SqlHarness.Tests/SqlHarness.Tests.csproj --no-build --filter FullyQualifiedName!~Integration -- xUnit.MaxParallelThreads=0.25x",
+                "dotnet test tests/SqlHarness.Mcp.Tests/SqlHarness.Mcp.Tests.csproj --no-build --filter FullyQualifiedName!~Integration -- xUnit.MaxParallelThreads=0.25x",
             ],
             TestCommands("scripts/verify.ps1", windows));
         Assert.Equal(
@@ -518,19 +452,8 @@ public sealed class GateParityTests
                 "dotnet test tests/SqlHarness.Mcp.Tests/SqlHarness.Mcp.Tests.csproj --no-build --filter \"FullyQualifiedName!~Integration\" --logger trx --results-directory TestResults",
             ],
             TestCommands(".github/workflows/ci.yml", ci));
-        Assert.Equal("dotnet format SqlHarness.sln --no-restore --include $changedFiles --verify-no-changes", FormatShape(StageCommand(windows, "format")));
+        Assert.Equal("pwsh -NoProfile -File scripts/format-changed.ps1 -AfterBuild", StageCommand(windows, "format"));
         Assert.Equal("dotnet format SqlHarness.sln --no-restore --include $changedFiles --verify-no-changes", FormatShape(StageCommand(linux, "format")));
-    }
-
-    [Theory]
-    [InlineData("scripts/verify.ps1")]
-    [InlineData("scripts/verify-linux.ps1")]
-    public void Every_local_gate_scopes_the_format_check_to_changed_files(string path)
-    {
-        var command = StageCommand(File.ReadAllText(RepositoryFile.Locate(path.Split('/'))), "format");
-
-        Assert.Contains("--include", command, StringComparison.Ordinal);
-        Assert.Contains("--verify-no-changes", command, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -735,7 +658,7 @@ public sealed class GateParityTests
         RegexOptions.Singleline);
 
     private static readonly Regex BackgroundFormatStage = new(
-        @"Start-BackgroundGateStage\s+-Name\s+'format'[^\r\n]*-FilePath\s+'dotnet'\s*`\s*-Arguments\s*\(@\((?<arguments>[^)]*)\)\s*\+\s*(?<include>\$\w+)\s*\+\s*'(?<tail>[^']+)'\)");
+        @"Start-BackgroundGateStage\s+-Name\s+'format'[^\r\n]*-FilePath\s+'pwsh'\s*`\s*-Arguments\s*@\('-NoProfile', '-File', \(Join-Path \$PSScriptRoot '(?<script>[^']+)'\), '(?<mode>[^']+)'\)");
 
     private static readonly Regex TestProjectArgument = new(@"^dotnet test\s+(?<project>\S+\.csproj)");
 
@@ -816,9 +739,8 @@ public sealed class GateParityTests
                 Regex.Replace(match.Groups["command"].Value, @"(?:\s+#.*$|\s+&\s*$)", "")));
 
         if (verb == "format")
-            commands = commands.Concat(BackgroundFormatStage.Matches(content).Select(match => string.Join(" ",
-                new[] { "dotnet" }.Concat(ParseStringArray(match.Groups["arguments"].Value))
-                    .Append(match.Groups["include"].Value).Append(match.Groups["tail"].Value))));
+            commands = commands.Concat(BackgroundFormatStage.Matches(content).Select(match =>
+                $"pwsh -NoProfile -File scripts/{match.Groups["script"].Value} {match.Groups["mode"].Value}"));
 
         return commands.ToArray();
     }
@@ -951,13 +873,6 @@ public sealed class GateParityTests
         Regex.Matches(command, @"""(?<value>[^""]*)""|'(?<value>[^']*)'|(?<value>\S+)")
             .Select(match => match.Groups["value"].Value)
             .ToArray();
-
-    // The filter value of ONE command. It ends at the first space or quote after --filter,
-    // and it may be quoted or bare, because the three surfaces spell it three ways.
-    internal static string FilterValueOf(string command) =>
-        Regex.Match(command, @"--filter\s+['""]?(?<value>[^'""\s]+)")
-            .Groups["value"]
-            .Value;
 
     private static string NormalizeCommand(string command) =>
         command.Trim().Replace('\'', '"');

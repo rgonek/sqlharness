@@ -16,15 +16,6 @@ test("running is an informational badge without an error action", () => {
   expect(screen.queryByRole("button")).not.toBeInTheDocument()
 })
 
-test("failed opens a dialog with the stored message", async () => {
-  render(<StatusBadge operation={operation({ status: "failed", exitCode: 5, errorKind: "sql_execution_failed", errorMessage: "Invalid column name 'x'." })} />)
-  await userEvent.click(screen.getByRole("button", { name: /failed/ }))
-  const dialog = await screen.findByRole("dialog")
-  expect(dialog).toHaveTextContent("sql_execution_failed")
-  expect(dialog).toHaveTextContent("exit 5")
-  expect(dialog).toHaveTextContent("Invalid column name 'x'.")
-})
-
 test("a legacy operation without a stored message explains that details are unavailable", async () => {
   render(<StatusBadge operation={operation({ status: "rejected", exitCode: 2, errorKind: "safety_rejected" })} />)
   await userEvent.click(screen.getByRole("button", { name: /rejected/ }))
@@ -33,10 +24,12 @@ test("a legacy operation without a stored message explains that details are unav
   expect(dialog).not.toHaveTextContent("journal.storeSensitive")
 })
 
-test("renders error message as text", async () => {
+test("failed opens a dialog showing the error kind, exit code and literal message", async () => {
   render(<StatusBadge operation={operation({ status: "failed", exitCode: 5, errorKind: "sql_execution_failed", errorMessage: "<img src=x onerror=alert(1)>" })} />)
   await userEvent.click(screen.getByRole("button", { name: /failed/ }))
   const dialog = await screen.findByRole("dialog")
+  expect(dialog).toHaveTextContent("sql_execution_failed")
+  expect(dialog).toHaveTextContent("exit 5")
   expect(dialog).toHaveTextContent("<img src=x onerror=alert(1)>")
   expect(dialog.querySelector("img")).toBeNull()
 })

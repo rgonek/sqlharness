@@ -1,8 +1,8 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    Local CI gate: UI install, UI check beside the build, then build, test
-    (without integration tests) and format check.
+    Local CI gate: UI install, UI check beside the build and tests
+    (without integration tests), and format check.
 
 .DESCRIPTION
     Installs the dashboard UI, then runs the same three .NET stages as the GitHub
@@ -20,11 +20,10 @@
     the exit code, a short tail and the log path. Use -Stream to watch a run.
 
     The stage lines report in the order the stages finish, not the order they
-    start. The UI check needs no .NET artifacts, so it runs in the background
-    beside the build and is joined before the test stage, which is the
-    memory-hungry one on a box with 8 logical cores; it therefore prints its line
-    after the build it overlapped. ui-install stays a foreground stage so its
-    skip reason is reported before anything starts.
+    start. The UI check runs in the background beside the build and tests.
+    The formatter shares resources with the test
+    processes using a lower processor count. ui-install stays in the foreground
+    so its skip reason is reported before anything starts.
 
     The format stage only checks the C# files the working tree changed; the full
     -solution check stays in CI. See scripts/format-changed.ps1.
@@ -137,7 +136,7 @@ Add-Stage -Name 'ui-install' -Skipped:$uiState.Installed -SkipReason $uiState.Re
     if ($install.ExitCode -ne 0) { exit $install.ExitCode }
 }
 
-# ui-check needs no .NET artifacts, so it can also run while the .NET tests execute.
+# ui-check needs no .NET artifacts and can start before the build.
 # WorkingDirectory is the repository root so the --prefix argument means the same
 # thing here as it does when the gate is launched from the root.
 $uiCheck = $null
@@ -150,34 +149,30 @@ catch {
 }
 
 if ($null -eq $uiCheck) {
-    # An unresolvable or unstartable npm throws out of Start-, and dying on the spot
-    # would leave the run with no ui-check line, no log and no summary at all - less
-    # than a foreground stage reported. Report it through the stage path, and do not
-    # attempt the build: compiling cannot fix a missing npm, and before the overlap the
-    # gate stopped here too. Add-Stage ends the run, so the overlap below never runs
-    # with a process that was never started.
-    $script:stageCount++
     Add-Stage -Name 'ui-check' -Action ([scriptblock]::Create("throw '" + $uiCheckStartFailure.Replace("'", "''") + "'"))
 }
 else {
     $script:stageCount++
-    $buildResult = Add-Stage -Name 'build' -ReportOnly -Action { dotnet build SqlHarness.sln -warnaserror }
+    # Limit MSBuild worker startup while Vitest loads the dashboard suite.
+    $buildResult = Add-Stage -Name 'build' -ReportOnly -Action { dotnet build SqlHarness.sln -warnaserror -maxcpucount:2 -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true -p:EnforceCodeStyleInBuild=true }
 
     $formatCheck = $null
     if ($buildResult.ExitCode -eq 0) {
         $changedFiles = @(& (Join-Path $PSScriptRoot 'format-changed.ps1') -ListOnly | Where-Object { $_ -match '\.cs$' })
         if ($changedFiles.Count -gt 0) {
             $script:stageCount++
-            $formatCheck = Start-BackgroundGateStage -Name 'format' -LogDirectory $LogDirectory -FilePath 'dotnet' `
-                -Arguments (@('format', 'SqlHarness.sln', '--no-restore', '--include') + $changedFiles + '--verify-no-changes') -WorkingDirectory $repoRoot
+            $formatProcessors = [Math]::Max(1, [Math]::Floor([Environment]::ProcessorCount / 4))
+            $formatCheck = Start-BackgroundGateStage -Name 'format' -LogDirectory $LogDirectory -FilePath 'pwsh' `
+                -Arguments @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'format-changed.ps1'), '-AfterBuild') -WorkingDirectory $repoRoot `
+                -EnvironmentVariables @{ DOTNET_PROCESSOR_COUNT = [string]$formatProcessors }
         }
 
-        # List both projects explicitly so they can run concurrently. GateParityTests
-        # checks that the Windows and Linux gates cover all projects in SqlHarness.sln.
+        # Both test projects share the machine with Vitest. Limit xUnit collections
+        # within each project while keeping both projects in the gate.
         $testResult = Add-Stage -Name 'test' -Project @(
             'tests/SqlHarness.Tests/SqlHarness.Tests.csproj'
             'tests/SqlHarness.Mcp.Tests/SqlHarness.Mcp.Tests.csproj'
-        ) -Arguments @('--no-build', '--filter', 'FullyQualifiedName!~Integration') -ReportOnly
+        ) -Arguments @('--no-build', '--filter', 'FullyQualifiedName!~Integration', '--', 'xUnit.MaxParallelThreads=0.25x') -ReportOnly
     }
 
     $uiCheckResult = Complete-BackgroundGateStage -Name 'ui-check' -LogDirectory $LogDirectory -Process $uiCheck -Stream:$Stream

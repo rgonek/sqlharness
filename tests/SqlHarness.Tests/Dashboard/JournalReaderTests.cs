@@ -1396,7 +1396,7 @@ public sealed class JournalReaderTests
 
     private static SqliteConnection OpenSeedDatabase(string databasePath)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString());
+        var connection = new SqliteConnection($"Data Source={databasePath}");
         connection.Open();
         return connection;
     }
@@ -1800,9 +1800,9 @@ public sealed class JournalReaderTests
         using var home = new TempHome();
         var seed = new JournalSeed(home.DatabasePath);
         var session = JournalSeed.Session("cli:reads");
-        for (var i = 0; i < 25; i++)
-            for (var run = 0; run < 3; run++)
-                seed.Operation(session, sql: $"SELECT {i}", durationMs: 1000);
+        for (var i = 0; i < SqlHarness.Dashboard.JournalReader.TopLimit; i++)
+            for (var run = 0; run < 2; run++)
+                seed.Operation(session, sql: $"SELECT {i}", durationMs: 1000, tokens: SeedTokens.None);
         var benchmark = JournalSeed.Benchmark(readsMedian: 70);
         benchmark = benchmark with { Variants = [benchmark.Variants[0], benchmark.Variants[0] with { Variant = "candidate", LogicalReads = null }] };
         seed.Operation(session, sql: "SELECT reads", durationMs: 1, benchmark: benchmark);
@@ -2514,9 +2514,7 @@ public sealed class JournalReaderTests
     public void Starred_list_pages_with_the_id_cursor_without_gaps()
     {
         using var home = new TempHome();
-        // Two full pages of starred sessions plus a partial one is what proves the id cursor;
-        // seeding ten times more only cost twelve seconds of the gate.
-        JournalSeed.Operations(home.DatabasePath, 240, (index, id) =>
+        JournalSeed.Operations(home.DatabasePath, 10, (index, _) =>
         {
             if (index % 2 == 0)
                 JournalSeed.Annotate(home.DatabasePath, $"cli:{index:D3}", starred: true);
@@ -2524,15 +2522,17 @@ public sealed class JournalReaderTests
         var reader = new JournalReader(home.DatabasePath, new FakeProcesses());
 
         var seen = new List<string>();
+        var pageSizes = new List<int>();
         long? cursor = null;
         do
         {
-            var page = reader.Sessions(new SessionQuery(Starred: true, Cursor: cursor, Limit: 100));
-            seen.AddRange(page.Items.Select(s => s.SessionKey));
+            var page = reader.Sessions(new SessionQuery(Starred: true, Cursor: cursor, Limit: 2));
+            pageSizes.Add(page.Items.Count);
+            seen.AddRange(page.Items.Select(session => session.SessionKey));
             cursor = page.NextCursor;
         } while (cursor is not null);
 
-        Assert.Equal(120, seen.Count);
-        Assert.Equal(seen.Count, seen.Distinct().Count());
+        Assert.Equal(new[] { 2, 2, 1 }, pageSizes);
+        Assert.Equal(new[] { "cli:000", "cli:002", "cli:004", "cli:006", "cli:008" }, seen.Order());
     }
 }

@@ -22,7 +22,7 @@ function formatUnexpectedRequest({ method, path, testName }: UnexpectedRequest) 
 
 const isolatedFetch: typeof fetch = async (input, init) => {
   const request = input instanceof Request ? input : undefined
-  const url = new URL(request?.url ?? String(input), window.location.href)
+  const url = new URL(request?.url ?? String(input), globalThis.location?.href ?? "http://localhost/")
   const method = (init?.method ?? request?.method ?? "GET").toUpperCase()
   const path = url.pathname + url.search
   activeCalls?.push(path)

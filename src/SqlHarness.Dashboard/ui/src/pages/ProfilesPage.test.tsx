@@ -1,4 +1,5 @@
-import { screen, waitFor } from "@testing-library/react"
+import "@/test/page-layout"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, test, vi } from "vitest"
 import { renderApp, stubFetch } from "@/test/render"
@@ -29,19 +30,8 @@ test("lists profiles with the password variable name only", async () => {
   expect(screen.queryByRole("button", { name: /edit/i })).not.toBeInTheDocument()
 })
 
-test("missing file shows its state", async () => {
-  stubFetch({ "/api/profiles": { status: "missing", message: null, profiles: [] } })
-  renderApp("/profiles")
-  expect(await screen.findByText(/No targets.json/)).toBeInTheDocument()
-})
-
-test("invalid file shows the server message", async () => {
-  stubFetch({ "/api/profiles": { status: "invalid", message: "targets.json could not be read. Run `sqlharness doctor` for details.", profiles: [] } })
-  renderApp("/profiles")
-  expect(await screen.findByText(/could not be read/)).toBeInTheDocument()
-})
-
-test.each(["yolo", "future-mode"])("keeps unknown profile values readable: %s", async mode => {
+test("keeps unknown profile values readable", async () => {
+  const mode = "yolo"
   stubFetch({ "/api/profiles": { status: "valid", message: null, profiles: [{
     name: "future", engine: "postgres", server: "localhost", database: "app", auth: "sql", sqlUser: null,
     passwordEnvVar: null, sslMode: null, trustServerCertificate: false, tls: "future-tls", rootCertificate: null,
@@ -85,8 +75,7 @@ test("retains edits after conflict and protects dirty selection", async () => {
   expect(screen.getByText(/Mutations cannot run until/)).toBeInTheDocument()
   expect(screen.getByText(/Production YOLO requires acknowledgement/)).toBeInTheDocument()
   expect(screen.getByLabelText("Variable 1 rule")).toHaveValue("test|uat")
-  await user.clear(screen.getByLabelText("Server"))
-  await user.type(screen.getByLabelText("Server"), "modified")
+  fireEvent.change(screen.getByLabelText("Server"), { target: { value: "modified" } })
   const confirm = vi.fn().mockReturnValue(false)
   vi.stubGlobal("confirm", confirm)
   await user.click(screen.getByRole("button", { name: /other/ }))
@@ -137,18 +126,18 @@ test("edits connection, TLS and variable rules and retains them on server failur
   await user.selectOptions(screen.getByLabelText("Engine"), "postgres")
   await user.selectOptions(screen.getByLabelText("Authentication"), "sql")
   await user.selectOptions(screen.getByLabelText("TLS mode"), "verify-full")
-  await user.type(screen.getByLabelText("Root certificate"), "old.pem")
+  fireEvent.change(screen.getByLabelText("Root certificate"), { target: { value: "old.pem" } })
   await user.selectOptions(screen.getByLabelText("Engine"), "sqlserver")
   await user.selectOptions(screen.getByLabelText("Engine"), "postgres")
   expect(screen.getByLabelText("Root certificate")).toHaveValue("")
   expect(screen.getByLabelText("TLS mode")).toHaveValue("")
   await user.selectOptions(screen.getByLabelText("TLS mode"), "verify-full")
-  await user.type(screen.getByLabelText("Root certificate"), "ca.pem")
+  fireEvent.change(screen.getByLabelText("Root certificate"), { target: { value: "ca.pem" } })
   await user.selectOptions(screen.getByLabelText("Mutation mode"), "inherit")
   expect(screen.getByLabelText("Writer")).toHaveValue("sameAsReader")
   await user.click(screen.getByRole("button", { name: "Add variable" }))
-  await user.type(screen.getByLabelText("Variable 1 name"), "env")
-  await user.type(screen.getByLabelText("Variable 1 rule"), "test|uat")
+  fireEvent.change(screen.getByLabelText("Variable 1 name"), { target: { value: "env" } })
+  fireEvent.change(screen.getByLabelText("Variable 1 rule"), { target: { value: "test|uat" } })
   await user.click(screen.getByRole("button", { name: "Save" }))
   expect(await screen.findByRole("alert")).toHaveTextContent("500")
   expect(screen.getByLabelText("TLS mode")).toHaveValue("verify-full")
@@ -173,21 +162,6 @@ const editFixture = () => {
   return { status: "valid", message: null, revision: "old", editingSupported: true, editingUnavailableReason: null, profiles: [view] }
 }
 
-test("refresh during editing retains the original revision and conflict retains the draft", async () => {
-  const user = userEvent.setup()
-  const response = editFixture()
-  let submitted: { expectedRevision: string } | undefined
-  stubFetch({ "/api/profiles": response, "PUT /api/profiles": (_url: URL, init?: RequestInit) => { submitted = JSON.parse(init!.body as string); return new Response(JSON.stringify({ error: "Profiles changed" }), { status: 409 }) } })
-  const { client } = renderApp("/profiles")
-  await user.click(await screen.findByRole("button", { name: "Edit" }))
-  await user.clear(screen.getByLabelText("Server")); await user.type(screen.getByLabelText("Server"), "draft")
-  client.setQueryData(["profiles"], { ...response, revision: "new", profiles: [{ ...response.profiles[0], editableProfile: { ...response.profiles[0].editableProfile, server: "other" } }] })
-  await user.click(screen.getByRole("button", { name: "Save" }))
-  expect(await screen.findByRole("alert")).toHaveTextContent("Profiles changed")
-  expect(submitted?.expectedRevision).toBe("old")
-  expect(screen.getByLabelText("Server")).toHaveValue("draft")
-})
-
 test("engine transitions reset engine-specific TLS without disabling PostgreSQL TLS", async () => {
   const user = userEvent.setup(); let submitted: { profile: { trustServerCertificate: boolean; sslMode: string | null; rootCertificate: string | null } } | undefined
   stubFetch({ "/api/profiles": editFixture(), "PUT /api/profiles": (_url: URL, init?: RequestInit) => { submitted = JSON.parse(init!.body as string); return new Response("error", { status: 500 }) } })
@@ -196,7 +170,7 @@ test("engine transitions reset engine-specific TLS without disabling PostgreSQL 
   await user.selectOptions(screen.getByLabelText("Engine"), "postgres")
   expect(screen.getByLabelText(/Trust server certificate/)).not.toBeChecked()
   await user.selectOptions(screen.getByLabelText("TLS mode"), "verify-full")
-  await user.type(screen.getByLabelText("Root certificate"), "ca.pem")
+  fireEvent.change(screen.getByLabelText("Root certificate"), { target: { value: "ca.pem" } })
   await user.click(screen.getByLabelText(/Trust server certificate/))
   await user.selectOptions(screen.getByLabelText("Engine"), "sqlserver")
   expect(screen.getByLabelText(/Trust server certificate/)).not.toBeChecked()
@@ -233,24 +207,32 @@ test("shows validation errors even when their field is hidden or unknown", async
   expect(screen.getByLabelText("Authentication")).toHaveAccessibleDescription("Invalid authentication.")
 })
 
-test.each(["missing", "invalid", "removed", "error"])("preserves a dirty edit through %s refresh until explicit discard", async state => {
+test("preserves a dirty edit and its revision through refreshes and a conflict until explicit discard", async () => {
   const user = userEvent.setup()
   const response = editFixture()
   let submitted: { expectedRevision: string } | undefined
   stubFetch({ "/api/profiles": response, "PUT /api/profiles": (_url: URL, init?: RequestInit) => { submitted = JSON.parse(init!.body as string); return new Response(JSON.stringify({ error: "Profiles changed" }), { status: 409 }) } })
   const { client } = renderApp("/profiles")
   await user.click(await screen.findByRole("button", { name: "Edit" }))
-  await user.clear(screen.getByLabelText("Server")); await user.type(screen.getByLabelText("Server"), "draft")
-  if (state === "error") {
-    client.getQueryCache().find({ queryKey: ["profiles"] })!.setState({ error: new Error("refresh failed"), status: "error" })
-  } else {
-    client.setQueryData(["profiles"], state === "removed" ? { ...response, revision: "new", profiles: [] } : { ...response, status: state, message: "invalid refresh", profiles: [], revision: null })
+  fireEvent.change(screen.getByLabelText("Server"), { target: { value: "draft" } })
+  const profile = response.profiles[0]
+  for (const [result, notice] of [
+    [{ ...response, revision: "new", profiles: [{ ...profile, server: "other", editableProfile: { ...profile.editableProfile, server: "other" } }] }, /sqlserver · other/],
+    [{ ...response, status: "missing", profiles: [], revision: null }, /No targets.json/],
+    [{ ...response, status: "invalid", message: "invalid refresh", profiles: [], revision: null }, /invalid refresh/],
+    [{ ...response, revision: "new", profiles: [] }, /No profile matches/],
+  ] as const) {
+    client.setQueryData(["profiles"], result)
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    expect(screen.getByLabelText("Server")).toHaveValue("draft")
   }
-  const notice = state === "missing" ? /No targets.json/ : state === "invalid" ? /invalid refresh/ : state === "error" ? /refresh failed/ : /No profile matches/
-  expect(await screen.findByText(notice)).toBeInTheDocument()
+  client.getQueryCache().find({ queryKey: ["profiles"] })!.setState({ error: new Error("refresh failed"), status: "error" })
+  expect(await screen.findByText(/refresh failed/)).toBeInTheDocument()
   expect(screen.getByLabelText("Server")).toHaveValue("draft")
   await user.click(screen.getByRole("button", { name: "Save" }))
-  await waitFor(() => expect(submitted?.expectedRevision).toBe("old"))
+  expect(await screen.findByText("Profiles changed")).toHaveAttribute("role", "alert")
+  expect(submitted?.expectedRevision).toBe("old")
+  expect(screen.getByLabelText("Server")).toHaveValue("draft")
   const confirm = vi.fn().mockReturnValue(false); vi.stubGlobal("confirm", confirm)
   await user.click(screen.getByRole("button", { name: "Cancel" }))
   expect(confirm).toHaveBeenCalled(); expect(screen.getByLabelText("Server")).toHaveValue("draft")

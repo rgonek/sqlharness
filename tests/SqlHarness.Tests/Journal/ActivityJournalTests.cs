@@ -612,13 +612,16 @@ public sealed class ActivityJournalTests
         var journal = Open(temp, ThrowingWriter.Instance);
         var handle = journal.Begin(JournalTestData.Session(), JournalTestData.Start());
         Assert.NotNull(handle);
-        using var holder = new SqliteConnection($"Data Source={temp.DatabasePath};Pooling=False");
-        holder.Open();
-        using (var begin = holder.CreateCommand())
-        {
-            begin.CommandText = "BEGIN IMMEDIATE;";
-            begin.ExecuteNonQuery();
-        }
+        using var connection = new SqliteConnection($"Data Source={temp.DatabasePath};Pooling=False");
+        connection.Open();
+        using var rejectWrites = connection.CreateCommand();
+        rejectWrites.CommandText = """
+            CREATE TRIGGER reject_insert BEFORE INSERT ON operations
+            BEGIN SELECT RAISE(ABORT, 'fixture rejects inserts'); END;
+            CREATE TRIGGER reject_update BEFORE UPDATE ON operations
+            BEGIN SELECT RAISE(ABORT, 'fixture rejects updates'); END;
+            """;
+        rejectWrites.ExecuteNonQuery();
 
         Assert.Null(journal.Begin(JournalTestData.Session(), JournalTestData.Start()));
         Assert.False(journal.Complete(handle, JournalTestData.End()));

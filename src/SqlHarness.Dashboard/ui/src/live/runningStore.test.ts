@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, test } from "vitest"
 import { operation } from "@/test/fixtures"
 import { pushRunning, reconcileRunning, runningOnly } from "./liveStore"

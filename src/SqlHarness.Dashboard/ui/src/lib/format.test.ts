@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, test } from "vitest"
 import { formatAge, formatDuration, formatKb, formatNumber, formatPercent, formatTimestamp, shortHash } from "./format"
 

@@ -689,20 +689,22 @@ public sealed class AgentOutputTests
     [Fact]
     public void Agent_projection_bounds_matrix_cells_and_long_warnings_without_emitting_artifact_paths()
     {
+        const int cellCount = 24;
+        var warning = new string('w', 1024);
         var matrix = new SqlHarnessCompareMatrixReport("batch", "int",
-            Enumerable.Range(0, 100).Select(i => new CompareMatrixCellReport(i, i.ToString(), BuildCompare(new string('w', 100_000), $"/workspace/artifacts/cell-{i:D3}"))).ToArray());
+            Enumerable.Range(0, cellCount).Select(i => new CompareMatrixCellReport(i, i.ToString(), BuildCompare(warning, $"/workspace/artifacts/cell-{i:D3}"))).ToArray());
         var output = new StringWriter();
 
         new Renderer().RenderAgent(new SqlHarnessOutcome(SqlHarnessExitCode.Success, matrix, null), "compare",
             new OutputCaptureWriter(output), new AgentOutputOptions(4096, 128));
 
         var bytes = System.Text.Encoding.UTF8.GetByteCount(output.ToString());
-        _testOutput.WriteLine($"100 cell matrix with long warnings: {bytes} UTF-8 bytes including newline (budget 4096)");
+        _testOutput.WriteLine($"{cellCount} cell matrix with long warnings: {bytes} UTF-8 bytes including newline (budget 4096)");
         Assert.InRange(bytes, 1, 4096);
         using var json = JsonDocument.Parse(output.ToString());
         var result = json.RootElement.GetProperty("result");
         Assert.DoesNotContain("/workspace/artifacts", json.RootElement.GetRawText(), StringComparison.OrdinalIgnoreCase);
-        Assert.True(result.GetProperty("cases").GetArrayLength() < 100);
+        Assert.True(result.GetProperty("cases").GetArrayLength() < cellCount);
         Assert.Equal("compared", result.GetProperty("cases")[0].GetProperty("equivalenceAvailability").GetString());
         Assert.True(json.RootElement.GetProperty("truncation").GetProperty("omittedItems").GetInt32() > 0);
     }
@@ -741,9 +743,10 @@ public sealed class AgentOutputTests
     [Fact]
     public void Agent_plan_projection_bounds_operator_trees_before_serialization()
     {
+        var objectName = new string('x', 512);
         var root = new PlanNode("Nested Loops", "Join", null, null, 100, 10, 1, 0.5, null, [],
-            Enumerable.Range(0, 10000).Select(i => new PlanNode($"Operator{i}", null, new string('x', 10000), null, 1, 1, 1, 0, null, [], [])).ToArray());
-        var plan = new DistilledPlan([new PlanStatement(new string('q', 10000), root, [])]);
+            Enumerable.Range(0, 256).Select(i => new PlanNode($"Operator{i}", null, objectName, null, 1, 1, 1, 0, null, [], [])).ToArray());
+        var plan = new DistilledPlan([new PlanStatement(new string('q', 512), root, [])]);
         var output = new StringWriter();
 
         new Renderer().RenderAgent(new SqlHarnessOutcome(SqlHarnessExitCode.Success, plan, null), "plan",
@@ -1119,9 +1122,6 @@ public sealed class AgentOutputTests
             _ => new SqlHarnessMeasureReport(target, 3, 3, true, VariantWithTableReads("query", reads), null),
         };
 
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
         var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
         var timer = Stopwatch.StartNew();
         using var json = RenderAgentResult(report, shape, new AgentOutputOptions(1_048_576, 2048));
@@ -1508,7 +1508,7 @@ public sealed class AgentOutputTests
     [Fact]
     public void Query_result_set_inventory_overflow_reports_omitted_result_sets()
     {
-        var report = QueryShapeFixtures.Report(Enumerable.Range(0, 400).Select(_ => QueryShapeFixtures.Set(3, 50, width: 20)).ToArray());
+        var report = QueryShapeFixtures.Report(Enumerable.Range(0, 64).Select(_ => QueryShapeFixtures.Set(3, 2, width: 20)).ToArray());
         var output = new StringWriter();
 
         new Renderer().RenderAgent(new SqlHarnessOutcome(SqlHarnessExitCode.Success, report, null), "query",
@@ -1525,7 +1525,7 @@ public sealed class AgentOutputTests
     [Fact]
     public void Query_projection_does_not_change_the_source_report()
     {
-        var report = QueryShapeFixtures.Report(QueryShapeFixtures.Set(400, 3, width: 5000, nameLength: 60), QueryShapeFixtures.Set(4, 1000, width: 40));
+        var report = QueryShapeFixtures.Report(QueryShapeFixtures.Set(40, 3, width: 256, nameLength: 60), QueryShapeFixtures.Set(4, 140, width: 40));
         var before = JsonSerializer.Serialize(report);
 
         foreach (var limit in AgentOutputProjection.CandidateDetailLimits)

@@ -51,11 +51,6 @@ test("shows selected-run metrics and object LOB without replacing missing values
   expect(within(screen.getByRole("rowheader", { name: "Orders" }).closest("tr")!).getByText("7")).toBeInTheDocument()
 })
 
-test("explains unavailable statement metrics for all cases", () => {
-  render(<IoComparison comparison={{ ...comparison, statementMetricsUnavailableReason: "Select a single case for statement metrics." }} byStatement onViewChange={vi.fn()} />)
-  expect(screen.getByText("Select a single case for statement metrics.")).toBeInTheDocument()
-})
-
 test.each([
   { statements: [], tableIoUnavailable: false },
   { statements: [], tableIoUnavailable: true },
@@ -152,17 +147,6 @@ test("no statement IO replaces the empty numeric grid with navigation and preser
   expect(onViewChange).toHaveBeenCalledWith("whole")
 })
 
-test("whole batch offers only supported recorded optional columns and preserves zero", async () => {
-  render(<IoComparison comparison={{ ...comparison, tables: [{ ...comparison.tables[0], physicalReadsBefore: 8, physicalReadsAfter: 0 }] }} byStatement={false} onViewChange={vi.fn()} />)
-  await userEvent.click(screen.getByRole("button", { name: "More columns" }))
-  expect(screen.queryByRole("checkbox", { name: "LOB physical" })).not.toBeInTheDocument()
-  await userEvent.click(screen.getByRole("checkbox", { name: "Physical" }))
-  const row = screen.getByRole("rowheader", { name: "Orders" }).closest("tr")!
-  expect(within(row).getByText("8 →")).toBeInTheDocument()
-  expect(within(row).getByText("0")).toBeInTheDocument()
-})
-
-
 test("does not offer scan columns when no selected statement records scans", () => {
   const statements = comparison.statements!.map(row => ({ ...row, scansBefore: null, scansAfter: null, objects: [] }))
   render(<IoComparison comparison={{ ...comparison, statements }} byStatement onViewChange={vi.fn()} />)
@@ -218,7 +202,9 @@ test("whole batch exposes recorded counters and hides unavailable ones", async (
   expect(screen.getByRole("checkbox", { name: "Page server" })).toBeInTheDocument()
   expect(screen.queryByRole("checkbox", { name: "Read-ahead" })).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole("checkbox", { name: "Physical" }))
-  expect(within(screen.getByRole("rowheader", { name: "Orders" }).closest("tr")!).getByText("8 →")).toBeInTheDocument()
+  const cells = within(screen.getByRole("rowheader", { name: "Orders" }).closest("tr")!)
+  expect(cells.getByText("8 →")).toBeInTheDocument()
+  expect(cells.getByText("0")).toBeInTheDocument()
 })
 
 

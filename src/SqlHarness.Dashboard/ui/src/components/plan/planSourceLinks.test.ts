@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, test } from "vitest"
 import type { PlanGraph, PlanGraphNode, PlanOccurrenceManifest, PlanSourceMapLink } from "@/api/types"
 import { resolvePlanSourceLinks } from "./planSourceLinks"

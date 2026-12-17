@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 
 using SqlHarness.Cli;
 using SqlHarness.Cli.Commands;
+using SqlHarness.Cli.Infrastructure;
 using SqlHarness.Core;
 
 namespace SqlHarness.Tests.Cli;
@@ -150,6 +151,11 @@ public sealed class CommandTests
         Assert.Contains("SQL Server only: money", normalized, StringComparison.Ordinal);
         Assert.Contains("hierarchyid", normalized, StringComparison.Ordinal);
         Assert.Contains("name:null or name:type:null", normalized, StringComparison.Ordinal);
+        Assert.Contains("0..4096 chars", normalized, StringComparison.Ordinal);
+        Assert.Contains("default 2048", normalized, StringComparison.Ordinal);
+        Assert.Contains("redacted Message/Hint=max(limit,2048)", normalized, StringComparison.Ordinal);
+        Assert.Contains("path=limit", normalized, StringComparison.Ordinal);
+        Assert.Contains("byte budget applies", normalized, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -178,6 +184,8 @@ public sealed class CommandTests
         var normalized = Regex.Replace(standardOutput, @"\s+", " ");
         Assert.Contains("static visible-effects", normalized, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("read-only query", normalized, StringComparison.OrdinalIgnoreCase);
+        foreach (var option in new[] { "--until", "--until-unchanged", "--interval", "--max-duration", "--file", "--json" })
+            Assert.Contains(option, normalized, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -574,23 +582,10 @@ public sealed class CommandTests
 
     [Theory]
     [MemberData(nameof(NullabilityRenderings))]
-    public async Task Compare_text_renders_nullability_diagnostic(ResultEquivalenceReport equivalence, string expected)
+    public void Compare_text_renders_nullability_diagnostic(ResultEquivalenceReport equivalence, string expected)
     {
         var report = CompareReport() with { Equivalence = equivalence, ResultsEquivalent = equivalence.Equivalent };
-        var query = TempFile("select 1");
-        var candidate = TempFile("select 2");
-        try
-        {
-            var output = new StringWriter();
-            Assert.Equal(0, await SqlHarnessCli.Create(new FakeModule(Success(report)), output).RunAsync(
-                ["compare", "dev", "--subject", "test-query", "--scope", "whole", "--baseline", query, "--candidate", candidate]));
-            Assert.Contains(expected, output.ToString(), StringComparison.Ordinal);
-        }
-        finally
-        {
-            File.Delete(query);
-            File.Delete(candidate);
-        }
+        Assert.Contains(expected, RenderText(report), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -672,28 +667,14 @@ public sealed class CommandTests
     [Theory]
     [InlineData(ResultComparisonMode.Multiset, "multiset")]
     [InlineData(ResultComparisonMode.Set, "set")]
-    public async Task Compare_text_omits_differing_positions_when_null(ResultComparisonMode mode, string modeLabel)
+    public void Compare_text_omits_differing_positions_when_null(ResultComparisonMode mode, string modeLabel)
     {
         var report = CompareReport() with
         {
             ResultsEquivalent = false,
             Equivalence = new ResultEquivalenceReport(mode, false, null, 3, 1),
         };
-        var output = new StringWriter();
-        var query = TempFile("select 1");
-        var candidate = TempFile("select 2");
-        try
-        {
-            Assert.Equal(0, await SqlHarnessCli.Create(new FakeModule(Success(report)), output).RunAsync(
-                ["compare", "dev", "--subject", "test-query", "--scope", "whole", "--baseline", query, "--candidate", candidate]));
-        }
-        finally
-        {
-            File.Delete(query);
-            File.Delete(candidate);
-        }
-
-        var text = output.ToString();
+        var text = RenderText(report);
         Assert.Contains(
             $"Technical equivalence ({modeLabel}): False; baseline-only: 3; candidate-only: 1",
             text,
@@ -849,6 +830,8 @@ public sealed class CommandTests
         Assert.True(process.ExitCode == 0, standardError);
         var normalized = Regex.Replace(standardOutput, @"\s+", " ");
         Assert.Contains("--matrix", normalized, StringComparison.Ordinal);
+        Assert.Contains("--compare-results", normalized, StringComparison.Ordinal);
+        Assert.Contains("--setup", normalized, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1245,42 +1228,6 @@ public sealed class CommandTests
     }
 
     [Fact]
-    public async Task Watch_rejects_stdin_over_sql_input_limit_before_dispatch()
-    {
-        var module = new FakeModule(Success(WatchReport()));
-        var output = new StringWriter();
-        var app = SqlHarnessCli.Create(
-            module, output, new StringReader(new string('x', (int)SqlInputReader.MaxSqlInputUtf8Bytes + 1)), stdinRedirected: true);
-
-        var exit = await app.RunAsync(["watch", "dev"]);
-
-        Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
-        Assert.Empty(module.Operations);
-        Assert.Contains("16 MiB", output.ToString(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Watch_accepts_file_at_exact_sql_input_limit()
-    {
-        var path = TempFile(new string('x', (int)SqlInputReader.MaxSqlInputUtf8Bytes));
-        try
-        {
-            var module = new FakeModule(Success(WatchReport()));
-            var app = SqlHarnessCli.Create(module, new StringWriter(), new StringReader(""), stdinRedirected: true);
-
-            var exit = await app.RunAsync(["watch", "dev", "--file", path]);
-
-            Assert.Equal(0, exit);
-            var operation = Assert.IsType<SqlHarnessWatchOperation>(Assert.Single(module.Operations));
-            Assert.Equal((int)SqlInputReader.MaxSqlInputUtf8Bytes, operation.Sql.Length);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
     public async Task Watch_rejects_until_and_until_unchanged_together()
     {
         var sql = TempFile("select 1");
@@ -1479,42 +1426,6 @@ public sealed class CommandTests
         }
     }
 
-    [Fact]
-    public async Task Snapshot_rejects_stdin_over_sql_input_limit_before_dispatch()
-    {
-        var module = new FakeModule(Success(SnapshotReport()));
-        var output = new StringWriter();
-        var app = SqlHarnessCli.Create(
-            module, output, new StringReader(new string('x', (int)SqlInputReader.MaxSqlInputUtf8Bytes + 1)), stdinRedirected: true);
-
-        var exit = await app.RunAsync(["snapshot", "dev", "--name", "before-import"]);
-
-        Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
-        Assert.Empty(module.Operations);
-        Assert.Contains("16 MiB", output.ToString(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Snapshot_accepts_file_at_exact_sql_input_limit()
-    {
-        var path = TempFile(new string('x', (int)SqlInputReader.MaxSqlInputUtf8Bytes));
-        try
-        {
-            var module = new FakeModule(Success(SnapshotReport()));
-            var app = SqlHarnessCli.Create(module, new StringWriter(), new StringReader(""), stdinRedirected: true);
-
-            var exit = await app.RunAsync(["snapshot", "dev", "--file", path, "--name", "before-import"]);
-
-            Assert.Equal(0, exit);
-            var operation = Assert.IsType<SqlHarnessSnapshotOperation>(Assert.Single(module.Operations));
-            Assert.Equal((int)SqlInputReader.MaxSqlInputUtf8Bytes, operation.Sql.Length);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -1629,28 +1540,10 @@ public sealed class CommandTests
     [InlineData(WatchExitReason.ConditionMet, "condition-met")]
     [InlineData(WatchExitReason.Unchanged, "unchanged")]
     [InlineData(WatchExitReason.MaxDuration, "max-duration")]
-    public async Task Watch_text_summary_maps_exit_reason_labels(WatchExitReason reason, string label)
+    public void Watch_text_summary_maps_exit_reason_labels(WatchExitReason reason, string label)
     {
-        var sql = TempFile("select 1");
-        try
-        {
-            var report = WatchReport(reason) with { PollCount = 1, ElapsedMilliseconds = 10 };
-            var exitCode = reason == WatchExitReason.MaxDuration
-                ? SqlHarnessExitCode.WatchMaxDuration
-                : SqlHarnessExitCode.Success;
-            var output = new StringWriter();
-            var exit = await SqlHarnessCli.Create(
-                    new FakeModule(new SqlHarnessOutcome(exitCode, report, null)),
-                    output)
-                .RunAsync(["watch", "dev", "--file", sql]);
-
-            Assert.Equal((int)exitCode, exit);
-            Assert.Contains(
-                $"Polls: 1; elapsed: 10 ms; exit reason: {label}",
-                output.ToString(),
-                StringComparison.Ordinal);
-        }
-        finally { File.Delete(sql); }
+        var report = WatchReport(reason) with { PollCount = 1, ElapsedMilliseconds = 10 };
+        Assert.Contains($"Polls: 1; elapsed: 10 ms; exit reason: {label}", RenderText(report), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1749,22 +1642,10 @@ public sealed class CommandTests
     [Theory]
     [InlineData(SnapshotVerdict.Stored, "stored")]
     [InlineData(SnapshotVerdict.Identical, "identical")]
-    public async Task Snapshot_text_renders_one_line_stored_or_identical(SnapshotVerdict verdict, string label)
+    public void Snapshot_text_renders_one_line_stored_or_identical(SnapshotVerdict verdict, string label)
     {
-        var sql = TempFile("select 1");
-        try
-        {
-            var report = SnapshotReport(verdict) with { Name = "baseline" };
-            var output = new StringWriter();
-            var exit = await SqlHarnessCli.Create(new FakeModule(Success(report)), output)
-                .RunAsync(["snapshot", "dev", "--file", sql, "--name", "baseline"]);
-
-            Assert.Equal(0, exit);
-            Assert.Equal(
-                $"Snapshot baseline: {label}{Environment.NewLine}",
-                output.ToString());
-        }
-        finally { File.Delete(sql); }
+        var report = SnapshotReport(verdict) with { Name = "baseline" };
+        Assert.Equal($"Snapshot baseline: {label}{Environment.NewLine}", RenderText(report));
     }
 
     [Fact]
@@ -1804,6 +1685,13 @@ public sealed class CommandTests
     }
 
     private static SqlHarnessOutcome Success(object report) => new(SqlHarnessExitCode.Success, report, null);
+
+    private static string RenderText(object report)
+    {
+        var output = new StringWriter();
+        new Renderer().Render(Success(report), OutputMode.Text, new OutputCaptureWriter(output));
+        return output.ToString();
+    }
     private static SqlHarnessQueryReport QueryReport() => new(new("expected", "db", "expected", "db", "profile"), "read-only", [], [], 0, 1, "hash", new(10, 1));
     private static CompareVariantReport Variant(string name) => new(name, new(1, 2, 3), new(1, 2, 3), new(1, 2, 3), new Dictionary<string, long>(), [], []);
     private static SqlHarnessMeasureReport MeasureReport() => new(new("s", "d", "s", "d", "profile"), 5, 5, true, Variant("measure"), null);

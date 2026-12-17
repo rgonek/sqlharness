@@ -9,7 +9,7 @@ default:
 
 # Run the local CI gate (UI check, build, tests, format check of the changed C# files)
 verify *args:
-    pwsh ./scripts/verify.ps1 {{args}}
+    ./scripts/verify.ps1 {{args}}
 
 # Run the CI gate on Linux inside WSL
 verify-linux *args:

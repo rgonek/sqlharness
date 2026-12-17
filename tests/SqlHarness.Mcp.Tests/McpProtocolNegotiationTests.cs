@@ -16,6 +16,8 @@ namespace SqlHarness.Mcp.Tests;
 public sealed class McpProtocolNegotiationTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
+    private static readonly string PlanXml = File.ReadAllText(McpStdioProcessHarness.FindRepositoryFile(
+        "tests", "SqlHarness.Tests", "Fixtures", "distiller-sample.sqlplan"));
 
     private static async Task<(string? Client, string? Server)> NegotiateAsync(string requested)
     {
@@ -83,7 +85,7 @@ public sealed class McpProtocolNegotiationTests
     [InlineData("2025-06-18")]
     [InlineData("2025-11-25")]
     [InlineData("2026-07-28")]
-    public async Task Capabilities_tool_leaves_protocol_revisions_to_initialize(string revision)
+    public async Task Negotiated_revisions_serve_tools_without_verbose_server_logs(string revision)
     {
         using var cts = new CancellationTokenSource(Budget);
         var clientToServer = new Pipe();
@@ -96,23 +98,38 @@ public sealed class McpProtocolNegotiationTests
                 ["mcp-t5"] = new("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
             });
         McpToolCatalog.Wire(options, scope, scope.CreateModule());
+        using var log = new StringWriter();
+        using var serverLogger = new McpHost.McpStderrLoggerFactory(TextWriter.Synchronized(log), []);
         await using var server = McpServer.Create(
-            new StreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "caps", NullLoggerFactory.Instance),
-            options, NullLoggerFactory.Instance, serviceProvider: null);
+            new StreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "caps", serverLogger),
+            options, serverLogger, serviceProvider: null);
         var serverTask = server.RunAsync(cts.Token);
         try
         {
             await using var client = await McpClient.CreateAsync(
                 new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream(), NullLoggerFactory.Instance),
-                new McpClientOptions { ClientInfo = new Implementation { Name = "caps", Version = "1" }, ProtocolVersion = revision },
+                new McpClientOptions
+                {
+                    ClientInfo = new Implementation { Name = "caps", Version = "1" },
+                    ProtocolVersion = revision,
+                    DiscoverProbeTimeout = Timeout.InfiniteTimeSpan,
+                },
                 NullLoggerFactory.Instance, cts.Token);
+            Assert.Equal(revision, client.NegotiatedProtocolVersion);
             var result = await client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: cts.Token);
-            var envelope = JsonDocument.Parse(Assert.Single(result.Content.OfType<TextContentBlock>()).Text).RootElement;
+            using var json = JsonDocument.Parse(Assert.Single(result.Content.OfType<TextContentBlock>()).Text);
+            var envelope = json.RootElement;
             var document = envelope.GetProperty("result");
 
             Assert.False(document.TryGetProperty("protocolVersion", out _));
             Assert.False(document.TryGetProperty("supportedProtocolVersions", out _));
             Assert.StartsWith("cfg_", document.GetProperty("configurationRef").GetString(), StringComparison.Ordinal);
+            var plan = await client.CallToolAsync("sqlharness_plan", new Dictionary<string, object?> { ["content"] = PlanXml }, cancellationToken: cts.Token);
+            Assert.NotEqual(true, plan.IsError);
+            await clientToServer.Writer.CompleteAsync();
+            await serverTask.WaitAsync(cts.Token);
+            await serverToClient.Writer.CompleteAsync();
+            McpStderrLeakRegressionTests.AssertNoVerboseLogs(log.ToString());
         }
         finally
         {

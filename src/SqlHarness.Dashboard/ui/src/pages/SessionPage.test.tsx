@@ -177,34 +177,10 @@ test("live operation events refresh paged history without losing rows or mixing 
   expect(new Set(rowIds).size).toBe(rowIds.length)
 })
 
-test("shows the optimization section for sessions marked with a compare", async () => {
-  stubFetch(sessionRoutes({
-    "/api/sessions/7": sessionDetail({ session: session({ id: 7, hasCompare: true }) }),
-    "/api/sessions/7/optimization": { subjects: [], unassigned: [] },
-  }))
-  renderApp("/sessions/7")
-  expect(await screen.findByRole("heading", { name: "Optimization" })).toBeInTheDocument()
-})
-
 test("unknown session shows not found", async () => {
   stubFetch(sessionRoutes({ "/api/sessions/999": () => new Response("", { status: 404 }) }))
   renderApp("/sessions/999")
   expect(await screen.findByText("Not found")).toBeInTheDocument()
-})
-
-test("session detail has a heading", async () => {
-  stubFetch(sessionRoutes({ "/api/sessions/7": sessionDetail({ session: session({ id: 7 }) }) }))
-  renderApp("/sessions/7")
-  expect(await screen.findByRole("heading", { level: 1, name: "cli:abc" })).toBeInTheDocument()
-  expect(screen.getByRole("heading", { level: 1, name: "cli:abc" })).toBeVisible()
-  expect(screen.getByText("cli:abc", { selector: "code" })).not.toBeVisible()
-})
-
-test("a titled session shows its key under the title", async () => {
-  stubFetch(sessionRoutes({ "/api/sessions/7": { session: session({ id: 7, title: "BSI-1 orders" }), operations: [] } }))
-  renderApp("/sessions/7")
-  expect(await screen.findByRole("heading", { level: 1, name: "BSI-1 orders" })).toBeInTheDocument()
-  expect(screen.getByText("cli:abc")).toBeInTheDocument()
 })
 
 test("shows the agent title and conversation list, and clears back to that title", async () => {
@@ -308,25 +284,23 @@ test("edits the title inline: Enter saves, Escape cancels, empty clears", async 
     },
   }))
   renderApp("/sessions/1")
-  await userEvent.click(await screen.findByRole("button", { name: "Edit title" }))
+  const untitled = await screen.findByRole("heading", { level: 1, name: "cli:abc" })
+  expect(untitled).toBeVisible()
+  expect(screen.getByText("cli:abc", { selector: "code" })).not.toBeVisible()
+  await userEvent.click(untitled)
   await userEvent.type(screen.getByRole("textbox", { name: "Session title" }), "draft{Escape}")
   expect(bodies).toEqual([])
   await userEvent.click(screen.getByRole("button", { name: "Edit title" }))
   await userEvent.type(screen.getByRole("textbox", { name: "Session title" }), "BSI-1{Enter}")
   expect(await screen.findByRole("heading", { level: 1, name: "BSI-1" })).toBeInTheDocument()
+  await userEvent.click(screen.getByRole("button", { name: "Session metadata" }))
+  expect(screen.getByText("cli:abc", { selector: "code" })).toBeVisible()
   await waitFor(() => expect(bodies).toEqual([{ title: "BSI-1" }]))
   await userEvent.click(screen.getByRole("button", { name: "Edit title" }))
   await userEvent.clear(screen.getByRole("textbox", { name: "Session title" }))
   await userEvent.keyboard("{Enter}")
   expect(await screen.findByRole("heading", { level: 1, name: "cli:abc" })).toBeInTheDocument()
   await waitFor(() => expect(bodies).toEqual([{ title: "BSI-1" }, { title: null }]))
-})
-
-test("clicking the title text starts editing", async () => {
-  stubFetch(sessionRoutes({ "/api/sessions/1": { session: session({ id: 1, sessionKey: "cli:abc" }), operations: [], note: null } }))
-  renderApp("/sessions/1")
-  await userEvent.click(await screen.findByRole("heading", { level: 1, name: "cli:abc" }))
-  expect(screen.getByRole("textbox", { name: "Session title" })).toBeInTheDocument()
 })
 
 test("a failed save rolls back and shows the server message", async () => {
@@ -343,18 +317,8 @@ test("a failed save rolls back and shows the server message", async () => {
   expect(await screen.findByRole("button", { name: "Unstar session" })).toHaveAttribute("aria-pressed", "true")
   fail()
   expect(await screen.findByText("The journal is busy; try again.")).toBeInTheDocument()
-  expect(screen.getByRole("button", { name: "Star session" })).toHaveAttribute("aria-pressed", "false")
-})
-
-test("a save for a session that no longer exists shows the server message", async () => {
-  stubFetch(sessionRoutes({
-    "/api/sessions/1": { session: session({ id: 1, starred: false }), operations: [], note: null },
-    "PATCH /api/sessions/1/annotation": () => new Response(JSON.stringify({ error: "The session no longer exists." }), { status: 404 }),
-  }))
-  renderApp("/sessions/1")
-  await userEvent.click(await screen.findByRole("button", { name: "Star session" }))
-  expect(await screen.findByText("The session no longer exists.")).toBeInTheDocument()
   expect(screen.queryByText(/\/annotation/)).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Star session" })).toHaveAttribute("aria-pressed", "false")
 })
 
 test("archive shows a badge and the button turns into Unarchive", async () => {

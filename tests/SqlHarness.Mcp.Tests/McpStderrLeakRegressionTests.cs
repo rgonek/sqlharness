@@ -15,9 +15,6 @@ namespace SqlHarness.Mcp.Tests;
 /// </summary>
 public sealed class McpStderrLeakRegressionTests
 {
-    private static readonly string PlanXml = File.ReadAllText(McpStdioProcessHarness.FindRepositoryFile(
-        "tests", "SqlHarness.Tests", "Fixtures", "distiller-sample.sqlplan"));
-
     private static readonly TimeSpan LeakBudget = TimeSpan.FromMinutes(6);
 
     private const string SqlMarker = "steno-sql-4171";
@@ -154,8 +151,6 @@ public sealed class McpStderrLeakRegressionTests
             var garbage = Encoding.UTF8.GetBytes($"THIS IS NOT JSON-RPC {FrameMarker} {{{{\r\n");
             await stdin.WriteAsync(garbage, ct);
             await stdin.FlushAsync(ct);
-            await Task.Delay(TimeSpan.FromSeconds(2), ct);
-            Assert.False(child.Process.HasExited, "The published server died on malformed input.");
             var afterGarbage = await client.CallToolAsync(
                 "sqlharness_query",
                 new Dictionary<string, object?> { ["target"] = RequestScope(), ["dryRun"] = true, ["sql"] = "SELECT 3" },
@@ -171,9 +166,9 @@ public sealed class McpStderrLeakRegressionTests
             var afterDuplicate = await client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: ct);
             Assert.False(afterDuplicate.IsError == true, McpStdioProcessHarness.Envelope(afterDuplicate).ToString());
 
-            await client.DisposeAsync();
             child.Process.StandardInput.Close();
-            Assert.True(child.Process.WaitForExit(30_000), "The published server did not exit after stdin EOF.");
+            await child.Process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await client.DisposeAsync();
             Assert.Equal(0, child.Process.ExitCode);
 
             // Stdout carries only protocol frames (success, failure, and
@@ -189,6 +184,7 @@ public sealed class McpStderrLeakRegressionTests
 
             // Stderr carries none of the request content on any path.
             var stderr = await child.Stderr.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            AssertNoVerboseLogs(stderr);
             Assert.DoesNotContain(SqlMarker, stderr, StringComparison.Ordinal);
             Assert.DoesNotContain(ParamMarker, stderr, StringComparison.Ordinal);
             Assert.DoesNotContain(PathMarker, stderr, StringComparison.Ordinal);
@@ -218,60 +214,10 @@ public sealed class McpStderrLeakRegressionTests
         }
     }
 
-    [Theory]
-    [InlineData("2025-06-18")]
-    [InlineData("2025-11-25")]
-    [InlineData("2026-07-28")]
-    public async Task Process_stderr_has_no_trace_debug_or_information_lines(string revision)
+    internal static void AssertNoVerboseLogs(string stderr)
     {
-        using var cts = new CancellationTokenSource(LeakBudget);
-        var ct = cts.Token;
-        string? home = null;
-        McpStdioProcessHarness.StdioChild? child = null;
-        try
-        {
-            // Same reasoning as above: the subject is the logger's stream discipline,
-            // not the published artifact.
-            home = McpStdioProcessHarness.CreateSyntheticHome(
-                McpStdioProcessHarness.ProfileName,
-                """{"mcp-stdio": {"server": "mcp-unreachable.invalid", "database": "mcp-stdio-db", "vars": {}, "auth": "integrated"}}""");
-            child = McpStdioProcessHarness.StartDotnetDllServer(
-                McpStdioProcessHarness.BuiltCliDll(), home, "mcp serve mcp-stdio");
-            var stdin = child.Process.StandardInput.BaseStream;
-            var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, ct, revision);
-            Assert.Equal(revision, client.NegotiatedProtocolVersion);
-            var plan = await client.CallToolAsync("sqlharness_plan", new Dictionary<string, object?> { ["content"] = PlanXml }, cancellationToken: ct);
-            Assert.NotEqual(true, plan.IsError);
-            await client.DisposeAsync();
-            child.Process.StandardInput.Close();
-            Assert.True(child.Process.WaitForExit(30_000), "The published server did not exit after stdin EOF.");
-            Assert.Equal(0, child.Process.ExitCode);
-            await child.StdoutTee.DrainRemainingAsync(TimeSpan.FromSeconds(10), ct);
-            McpStdioProcessHarness.AssertStdoutIsPureProtocol(child.StdoutTee.Recorded);
-
-            var stderr = await child.Stderr.WaitAsync(TimeSpan.FromSeconds(10), ct);
-            Assert.DoesNotContain(": Trace (event", stderr, StringComparison.Ordinal);
-            Assert.DoesNotContain(": Debug (event", stderr, StringComparison.Ordinal);
-            Assert.DoesNotContain(": Information (event", stderr, StringComparison.Ordinal);
-        }
-        finally
-        {
-            if (child is not null && !child.Process.HasExited)
-            {
-                try
-                {
-                    child.Process.Kill(entireProcessTree: true);
-                }
-                catch (InvalidOperationException)
-                {
-                }
-
-                child.Process.WaitForExit(10_000);
-            }
-
-            child?.Process.Dispose();
-            if (home is not null)
-                McpStdioProcessHarness.DeleteHome(home);
-        }
+        Assert.DoesNotContain(": Trace (event", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(": Debug (event", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(": Information (event", stderr, StringComparison.Ordinal);
     }
 }

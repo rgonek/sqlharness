@@ -39,6 +39,8 @@ public sealed class MeasureParameterSetCommandTests
 
         Assert.True(process.ExitCode == 0, standardError);
         var help = Regex.Replace(standardOutput, @"\s+", " ");
+        foreach (var option in new[] { "--query", "--setup", "--repeat", "--timeout", "--json", "--json-summary", "--param-set", "--param" })
+            Assert.Contains(option, help, StringComparison.Ordinal);
         Assert.Contains("16 MiB per file", help, StringComparison.Ordinal);
         Assert.Contains("32 MiB total raw bytes per call", help, StringComparison.Ordinal);
         Assert.DoesNotContain("64 KiB", help, StringComparison.Ordinal);

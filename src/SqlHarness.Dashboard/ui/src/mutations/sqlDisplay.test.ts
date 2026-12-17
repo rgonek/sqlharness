@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { inlineMutationSql } from "./sqlDisplay"
 const p = (name: string, value: string | null, type: string | null = null) => ({ name, value, type })

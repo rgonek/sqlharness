@@ -195,6 +195,8 @@ internal sealed class JournalSeed
     /// Bulk seeds <paramref name="count"/> sessions with keys <c>cli:000</c> … <c>cli:{count-1:D3}</c>,
     /// each carrying one completed query operation, for reader tests that need volume but assert
     /// nothing about what the writer wrote.
+    /// When <paramref name="conversationId"/> is supplied, seeds Codex sessions with direct links
+    /// to the specified conversations, with timestamps newer than operations seeded by <see cref="Operation"/>.
     /// One pooled connection and one commit, like <see cref="Annotate"/>: <see cref="Operation"/> costs
     /// a fresh non-pooled connection and a commit per journal call, which measured about 35 ms per
     /// seeded operation here and 8.3 s for the 240 sessions of the starred cursor test.
@@ -202,10 +204,13 @@ internal sealed class JournalSeed
     /// connection (<see cref="Annotate"/>, <see cref="Link"/>) cannot write while this transaction
     /// holds the journal's WAL write lock.
     /// </summary>
-    public static void Operations(string databasePath, int count, Action<int, long>? onSession = null)
+    public static void Operations(string databasePath, int count, Action<int, long>? onSession = null,
+        Func<int, string>? conversationId = null)
     {
         EnsureSchema(databasePath);
-        var identity = Session($"cli:{0:D3}");
+        var identity = conversationId is null ? Session("cli:000") : Session("codex:000", "codex");
+        var sessionKeyPrefix = conversationId is null ? "cli" : "codex";
+        var firstSeen = conversationId is null ? HostStarted : HostStarted.AddHours(2);
         var sessionIds = new long[count];
         using var connection = new SqliteConnection($"Data Source={databasePath}");
         connection.Open();
@@ -219,22 +224,24 @@ internal sealed class JournalSeed
             operation.CommandText = """
                 INSERT INTO operations (session_id, operation, host_pid, host_started_at, started_at, updated_at,
                     finished_at, status, exit_code, duration_ms, profile, engine, server, database,
-                    result_sets, rows_returned, sql_hash)
+                    result_sets, rows_returned, sql_hash, agent_session_id)
                 VALUES ($session, 'query', $hostPid, $hostStarted, $seen, $seen,
-                    $seen, 'succeeded', 0, 10, 'local', 'sqlserver', 'srv', 'db', 1, 3, $sqlHash);
+                    $seen, 'succeeded', 0, 10, 'local', 'sqlserver', 'srv', 'db', 1, 3, $sqlHash, $conversation);
                 """;
             operation.Parameters.AddWithValue("$session", 0L);
             operation.Parameters.AddWithValue("$hostPid", identity.HostPid);
             operation.Parameters.AddWithValue("$hostStarted", Timestamp(identity.HostStartedAt));
             operation.Parameters.AddWithValue("$seen", Timestamp(HostStarted));
             operation.Parameters.AddWithValue("$sqlHash", OperationJournalDescriber.SqlHash("SELECT 1"));
+            operation.Parameters.AddWithValue("$conversation", DBNull.Value);
             for (var index = 0; index < count; index++)
             {
-                var seen = Timestamp(HostStarted.AddSeconds(index));
-                var sessionId = (long)Insert(session, $"cli:{index:D3}", seen)!;
+                var seen = Timestamp(firstSeen.AddSeconds(index));
+                var sessionId = (long)Insert(session, $"{sessionKeyPrefix}:{index:D3}", seen)!;
                 sessionIds[index] = sessionId;
                 operation.Parameters["$session"].Value = sessionId;
                 operation.Parameters["$seen"].Value = seen;
+                operation.Parameters["$conversation"].Value = (object?)conversationId?.Invoke(index) ?? DBNull.Value;
                 operation.ExecuteNonQuery();
             }
 

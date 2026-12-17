@@ -50,10 +50,10 @@ public sealed class DashboardLifecycleTests
         try
         {
             _ = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var result = await DashboardLifecycle.StopAsync(home.Path, processes, TimeSpan.FromSeconds(3), CancellationToken.None);
+            var result = await DashboardLifecycle.StopAsync(home.Path, processes, TimeSpan.FromSeconds(15), CancellationToken.None);
             var exit = await host.WaitAsync(TimeSpan.FromSeconds(5));
 
-            Assert.Equal(DashboardStopStatus.Stopped, result.Status);
+            Assert.True(result.Status == DashboardStopStatus.Stopped, result.Error);
             Assert.Equal((int)SqlHarnessExitCode.Success, exit);
             using var reacquired = DashboardLock.TryAcquire(home.Path);
             Assert.NotNull(reacquired);
@@ -293,7 +293,7 @@ public sealed class DashboardLifecycleTests
 
         try
         {
-            var result = await DashboardLifecycle.StopAsync(home.Path, processes, TimeSpan.FromSeconds(3), handler, CancellationToken.None);
+            var result = await DashboardLifecycle.StopAsync(home.Path, processes, TimeSpan.FromSeconds(15), handler, CancellationToken.None);
 
             Assert.Equal(DashboardStopStatus.Failed, result.Status);
             Assert.Contains("replacement", result.Error, StringComparison.OrdinalIgnoreCase);

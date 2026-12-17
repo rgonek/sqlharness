@@ -1294,17 +1294,18 @@ public sealed class McpOutputTests
     [InlineData(16384)]
     public void Query_wide_schema_and_many_sets_fall_back_within_text_budget(int maximumBytes)
     {
-        var wide = QueryShapeFixtures.Report(QueryShapeFixtures.Set(400, 3, width: 5000, nameLength: 60), QueryShapeFixtures.Set(2, 2));
-        var many = QueryShapeFixtures.Report(Enumerable.Range(0, 400).Select(_ => QueryShapeFixtures.Set(3, 50, width: 20)).ToArray());
+        var wide = QueryShapeFixtures.Report(QueryShapeFixtures.Set(400, 3, width: 64, nameLength: 60), QueryShapeFixtures.Set(2, 2));
+        var many = QueryShapeFixtures.Report(Enumerable.Range(0, 400).Select(_ => QueryShapeFixtures.Set(3, 4, width: 20)).ToArray());
 
         foreach (var report in new[] { wide, many })
         {
-            var before = JsonSerializer.Serialize(report);
+            var before = JsonSerializer.SerializeToUtf8Bytes(report);
+            Assert.True(before.Length > maximumBytes);
             var result = McpResultAdapter.Adapt(new SqlHarnessOutcome(SqlHarnessExitCode.Success, report, null), "sqlharness_query",
                 new McpResultBudget(maximumBytes));
 
             Assert.True(McpResultAdapter.MeasureBytes(result) <= maximumBytes);
-            Assert.Equal(before, JsonSerializer.Serialize(report));
+            Assert.Equal(before, JsonSerializer.SerializeToUtf8Bytes(report));
             var envelope = EnvelopeOf(result);
             AssertValidEnvelope(envelope);
             Assert.Equal("success", envelope.GetProperty("status").GetString());
@@ -1321,7 +1322,7 @@ public sealed class McpOutputTests
     public void Query_wide_first_set_then_summary_set_at_level_zero_fits_text_budget_with_explicit_omissions()
     {
         const int budget = 4096;
-        var report = QueryShapeFixtures.Report(QueryShapeFixtures.Set(400, 3, width: 5000, nameLength: 60), QueryShapeFixtures.Set(2, 2));
+        var report = QueryShapeFixtures.Report(QueryShapeFixtures.Set(400, 3, width: 64, nameLength: 60), QueryShapeFixtures.Set(2, 2));
 
         var result = McpResultAdapter.Adapt(new SqlHarnessOutcome(SqlHarnessExitCode.Success, report, null), "sqlharness_query",
             new McpResultBudget(budget));

@@ -1,4 +1,5 @@
-import { renderHook, screen, waitFor, within } from "@testing-library/react"
+import "@/test/page-layout"
+import { fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react"
 import { QueryClientProvider } from "@tanstack/react-query"
 import userEvent from "@testing-library/user-event"
 import { expect, test } from "vitest"
@@ -68,7 +69,7 @@ test("agent operation pages load older rows, retain rows on retry, and filter in
       if (olderPageAttempts === 1) return new Response("temporary failure", { status: 500 })
       return new Response(JSON.stringify({ items: [
         { operation: operation({ id: 2 }), membership: "inferred" },
-        { operation: operation({ id: 1 }), membership: "unassigned" },
+        { operation: operation({ id: 1 }), membership: "exact" },
       ], nextCursor: null }), { status: 200, headers: { "Content-Type": "application/json" } })
     },
   })
@@ -92,47 +93,14 @@ test("agent operation pages load older rows, retain rows on retry, and filter in
   expect(screen.getByRole("link", { name: "503" })).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
   await userEvent.click(screen.getByRole("button", { name: "Retry" }))
-  expect(await screen.findByRole("link", { name: "1" })).toBeInTheDocument()
+  const olderExact = await screen.findByRole("link", { name: "1" })
+  expect(within(olderExact.closest("tr")!).getByText("exact")).toBeInTheDocument()
   expect(screen.getByRole("link", { name: "503" })).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument()
-  expect(screen.getByText("exact")).toBeInTheDocument()
   expect(screen.getByText("inferred")).toBeInTheDocument()
   expect(screen.getAllByRole("row").slice(1).map(row => within(row).getAllByRole("link")[0]?.textContent)).toEqual(["503", "501", "2", "1"])
   expect(screen.getAllByText("unassigned").length).toBeGreaterThan(0)
   expect(calls.filter(url => url.includes("/operations?")).map(url => new URL(url, "http://dashboard").searchParams.get("cursor"))).toEqual([null, "501", "501"])
-})
-
-test("loading the next page reveals an older exact operation and keeps newer rows", async () => {
-  const counts = { exact: 1, inferred: 0, unassigned: 2 }
-  const agentSession = { ...summary, ...counts, children: summary.children.map(child => ({ ...child, ...counts })) }
-  const firstPage = [3, 2].map(id => ({
-    operation: operation({ id }),
-    membership: "unassigned" as const,
-  }))
-  stubFetch({
-    "/api/settings": settings,
-    "/api/agent-sessions/codex/conversation-1": { agentSession, note: null, operations: firstPage },
-    "/api/agent-sessions/codex/conversation-1/sql": { hash: "", text: null, tooLarge: false },
-    "/api/agent-sessions/codex/conversation-1/optimization": { subjects: [], unassigned: [] },
-    "/api/agent-sessions/codex/conversation-1/operations": (url: URL) => {
-      const cursor = url.searchParams.get("cursor")
-      const page = cursor === null
-        ? { items: firstPage, nextCursor: 2 }
-        : { items: [{ operation: operation({ id: 1 }), membership: "exact" }], nextCursor: null }
-      return new Response(JSON.stringify(page), { status: 200, headers: { "Content-Type": "application/json" } })
-    },
-  })
-  renderApp("/agent-sessions/codex/conversation-1")
-
-  expect(await screen.findByRole("link", { name: "3" })).toBeInTheDocument()
-  expect(screen.getByText(/Loaded 2 of 3 operations\./)).toBeInTheDocument()
-  await userEvent.click(screen.getByRole("button", { name: "Load more" }))
-
-  const olderExactLink = await screen.findByRole("link", { name: /^1$/ })
-  expect(within(olderExactLink.closest("tr")!).getByText("exact")).toBeInTheDocument()
-  expect(screen.getByRole("link", { name: "3" })).toBeInTheDocument()
-  expect(screen.getByText(/Loaded 3 of 3 operations\./)).toBeInTheDocument()
-  expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument()
 })
 
 test("agent session note drafts cancel cleanly and save the current value after a retry", async () => {
@@ -160,8 +128,7 @@ test("agent session note drafts cancel cleanly and save the current value after 
   expect(note).toHaveValue("full owner note")
   expect(note).toHaveAttribute("maxlength", "10000")
   expect(note).toHaveAttribute("rows", "5")
-  await userEvent.clear(note)
-  await userEvent.type(note, "discarded draft")
+  fireEvent.change(note, { target: { value: "discarded draft" } })
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
 
   expect(screen.queryByRole("textbox", { name: "Agent session note" })).not.toBeInTheDocument()
@@ -169,8 +136,7 @@ test("agent session note drafts cancel cleanly and save the current value after 
   await userEvent.click(screen.getByRole("button", { name: "Edit note" }))
   const reopenedNote = screen.getByRole("textbox", { name: "Agent session note" })
   expect(reopenedNote).toHaveValue("full owner note")
-  await userEvent.clear(reopenedNote)
-  await userEvent.type(reopenedNote, "saved owner note")
+  fireEvent.change(reopenedNote, { target: { value: "saved owner note" } })
   await userEvent.click(screen.getByRole("button", { name: "Save note" }))
 
   expect(await screen.findByRole("alert")).toBeInTheDocument()

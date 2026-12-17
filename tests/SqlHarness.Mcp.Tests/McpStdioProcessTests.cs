@@ -99,13 +99,20 @@ internal static class McpStdioProcessHarness
             {
                 Directory.CreateDirectory(output);
                 var root = FindRepositoryRoot();
-                var psi = new ProcessStartInfo(
-                    "dotnet",
-                    $"publish src/SqlHarness.Cli -c Release -r {rid} --self-contained true"
-                    + " -p:PublishSingleFile=true -p:PublishTrimmed=false"
-                    + " -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false"
-                    + $" -o \"{output}\"")
+                // Keep the release restore and intermediates separate from the gate's debug build.
+                var artifacts = Path.Combine(root, "artifacts", "mcp-stdio", rid);
+                var publishDirectory = Path.Combine(artifacts, "publish");
+                Directory.CreateDirectory(artifacts);
+                using var publishLock = await AcquirePublishLockAsync(Path.Combine(artifacts, "publish.lock"), ct);
+                var psi = new ProcessStartInfo("dotnet")
                 {
+                    ArgumentList =
+                    {
+                        "publish", "src/SqlHarness.Cli", "-c", "Release", "-r", rid, "--self-contained", "true",
+                        "--artifacts-path", artifacts, "-o", publishDirectory,
+                        "-p:PublishSingleFile=true", "-p:PublishTrimmed=false",
+                        "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:DebugType=None", "-p:DebugSymbols=false",
+                    },
                     WorkingDirectory = root,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
@@ -140,9 +147,17 @@ internal static class McpStdioProcessHarness
                 if (process.ExitCode != 0)
                     throw new InvalidOperationException($"dotnet publish -r {rid} failed with exit {process.ExitCode}.\nSTDOUT:\n{Tail(outText)}\nSTDERR:\n{Tail(errText)}");
 
-                var exe = Path.Combine(output, OperatingSystem.IsWindows() || rid.StartsWith("win-", StringComparison.Ordinal) ? "sqlharness.exe" : "sqlharness");
-                if (!File.Exists(exe))
-                    throw new InvalidOperationException($"Publish succeeded but the single-file binary is missing: {exe}.");
+                var fileName = rid.StartsWith("win-", StringComparison.Ordinal) ? "sqlharness.exe" : "sqlharness";
+                var publishedExe = Path.Combine(publishDirectory, fileName);
+                if (!File.Exists(publishedExe))
+                    throw new InvalidOperationException($"Publish succeeded but the single-file binary is missing: {publishedExe}.");
+
+                // A stable PublishDir lets MSBuild reuse the bundle when its inputs match.
+                // Only the standalone executable goes into this run's private smoke-test directory.
+                var exe = Path.Combine(output, fileName);
+                File.Copy(publishedExe, exe);
+                if (!OperatingSystem.IsWindows())
+                    File.SetUnixFileMode(exe, File.GetUnixFileMode(publishedExe));
 
                 lock (Published)
                     Published[rid] = exe;
@@ -157,6 +172,22 @@ internal static class McpStdioProcessHarness
         finally
         {
             PublishGate.Release();
+        }
+    }
+
+    private static async Task<FileStream> AcquirePublishLockAsync(string path, CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException error) when ((error.HResult & 0xFFFF) is 11 or 32 or 33 or 35)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+            }
         }
     }
 
@@ -407,6 +438,15 @@ internal sealed class RecordingStream(Stream inner) : Stream
 {
     private readonly MemoryStream _record = new();
 
+    public long RecordedLength
+    {
+        get
+        {
+            lock (_record)
+                return _record.Length;
+        }
+    }
+
     public byte[] Recorded
     {
         get
@@ -623,6 +663,26 @@ public sealed class McpStdioProcessTests
             Assert.StartsWith("Unknown argument 'server'. Supported arguments:", unsafeArgumentsEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain("raw-target.invalid", unsafeArgumentsEnvelope.GetRawText(), StringComparison.Ordinal);
 
+            var compareTool = Assert.Single(tools, tool => tool.Name == "sqlharness_compare");
+            var requiredCompareArguments = JsonSerializer.SerializeToElement(compareTool.ProtocolTool)
+                .GetProperty("inputSchema").GetProperty("required").EnumerateArray().Select(value => value.GetString());
+            Assert.Contains("target", requiredCompareArguments);
+            Assert.Contains("subject", requiredCompareArguments);
+            Assert.Contains("scope", requiredCompareArguments);
+            var compare = await client.CallToolAsync(
+                "sqlharness_compare",
+                new Dictionary<string, object?>
+                {
+                    ["target"] = Scope("sample-country"),
+                    ["subject"] = "process-smoke",
+                    ["scope"] = "whole",
+                    ["baseline"] = new { sql = "SELECT 1" },
+                    ["candidate"] = new { sql = "SELECT 1" },
+                    ["dryRun"] = true,
+                },
+                cancellationToken: ct);
+            AssertValidateSuccess(compare, "sqlharness_compare");
+
             var blockedStorage = Path.Combine(home, "compare");
             File.WriteAllText(blockedStorage, "existing file");
             foreach (var toolName in new[] { "sqlharness_measure", "sqlharness_compare" })
@@ -667,9 +727,9 @@ public sealed class McpStdioProcessTests
                 cancellationToken: ct);
             AssertValidateSuccess(plan, "sqlharness_plan");
 
-            await client.DisposeAsync();
             child.Process.StandardInput.Close();
-            Assert.True(child.Process.WaitForExit(30_000), "The published request-scoped server did not exit after stdin EOF.");
+            await child.Process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await client.DisposeAsync();
             Assert.Equal(0, child.Process.ExitCode);
             await child.StdoutTee.DrainRemainingAsync(TimeSpan.FromSeconds(10), ct);
             McpStdioProcessHarness.AssertStdoutIsPureProtocol(child.StdoutTee.Recorded);
@@ -705,117 +765,93 @@ public sealed class McpStdioProcessTests
             ["vars"] = new Dictionary<string, string> { ["tenant"] = "example" },
         };
 
-        async Task RunPolicyHostAsync(bool requireContext)
+        string? home = null;
+        McpStdioProcessHarness.StdioChild? child = null;
+        try
         {
-            string? home = null;
-            McpStdioProcessHarness.StdioChild? child = null;
-            try
+            home = McpStdioProcessHarness.CreateSyntheticHome(
+                "stdio-policy",
+                "{\"stdio-policy\":{\"server\":\"unreachable.invalid\",\"database\":\"stdio-db\",\"vars\":{\"tenant\":\"^example$\"},\"auth\":\"integrated\"}}");
+            SqlHarnessConfigWriter.Write(Path.Combine(home, "config.json"), new SqlHarnessConfig
             {
-                home = McpStdioProcessHarness.CreateSyntheticHome(
-                    "stdio-policy",
-                    "{\"stdio-policy\":{\"server\":\"unreachable.invalid\",\"database\":\"stdio-db\",\"vars\":{\"tenant\":\"^example$\"},\"auth\":\"integrated\"}}");
-                SqlHarnessConfigWriter.Write(Path.Combine(home, "config.json"), new SqlHarnessConfig
-                {
-                    Compare = new CompareConfig { RequireContext = requireContext },
-                });
-                child = McpStdioProcessHarness.StartDotnetDllServer(
-                    cliDll,
-                    home,
-                    "mcp serve --request-scope --allow-profile stdio-policy");
-                var stdin = child.Process.StandardInput.BaseStream;
-                await using var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, cts.Token);
+                Compare = new CompareConfig { RequireContext = false },
+            });
+            child = McpStdioProcessHarness.StartDotnetDllServer(
+                cliDll,
+                home,
+                "mcp serve --request-scope --allow-profile stdio-policy");
+            var stdin = child.Process.StandardInput.BaseStream;
+            await using var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, cts.Token);
 
-                var tools = await client.ListToolsAsync(cancellationToken: cts.Token);
-                Assert.Equal(9, tools.Count);
-                var compareSchema = JsonSerializer.SerializeToElement(
-                    Assert.Single(tools, tool => tool.Name == "sqlharness_compare").ProtocolTool).GetProperty("inputSchema");
-                var compareProperties = compareSchema.GetProperty("properties");
-                var querySchema = JsonSerializer.SerializeToElement(
-                    Assert.Single(tools, tool => tool.Name == "sqlharness_query").ProtocolTool).GetProperty("inputSchema");
-                Assert.Contains("target", querySchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
-                Assert.Contains("target", compareSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+            var tools = await client.ListToolsAsync(cancellationToken: cts.Token);
+            Assert.Equal(9, tools.Count);
+            var compareSchema = JsonSerializer.SerializeToElement(
+                Assert.Single(tools, tool => tool.Name == "sqlharness_compare").ProtocolTool).GetProperty("inputSchema");
+            var compareProperties = compareSchema.GetProperty("properties");
+            var querySchema = JsonSerializer.SerializeToElement(
+                Assert.Single(tools, tool => tool.Name == "sqlharness_query").ProtocolTool).GetProperty("inputSchema");
+            Assert.Contains("target", querySchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+            Assert.Contains("target", compareSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
 
-                if (requireContext)
-                {
-                    Assert.True(compareProperties.TryGetProperty("subject", out _));
-                    Assert.True(compareProperties.TryGetProperty("scope", out _));
-                    Assert.Contains("subject", compareSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
-                    Assert.Contains("scope", compareSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
-                }
-                else
-                {
-                    Assert.False(compareProperties.TryGetProperty("subject", out _));
-                    Assert.False(compareProperties.TryGetProperty("scope", out _));
-                }
+            Assert.False(compareProperties.TryGetProperty("subject", out _));
+            Assert.False(compareProperties.TryGetProperty("scope", out _));
 
-                var compareArguments = new Dictionary<string, object?>
-                {
-                    ["target"] = Target(),
-                    ["baseline"] = new { sql = "SELECT 1" },
-                    ["candidate"] = new { sql = "SELECT 1" },
-                    ["dryRun"] = true,
-                };
-                if (requireContext)
-                {
-                    compareArguments["subject"] = "stdio-policy";
-                    compareArguments["scope"] = "whole";
-                }
-
-                var validCompare = await client.CallToolAsync("sqlharness_compare", compareArguments, cancellationToken: cts.Token);
-                AssertValidateSuccess(validCompare, "sqlharness_compare");
-
-                var legacyQueryTarget = await client.CallToolAsync(
-                    "sqlharness_query",
-                    new Dictionary<string, object?> { ["target"] = Target(), ["scope"] = Target(), ["sql"] = "SELECT 1", ["dryRun"] = true },
-                    cancellationToken: cts.Token);
-                Assert.True(legacyQueryTarget.IsError == true);
-                var legacyEnvelope = McpStdioProcessHarness.Envelope(legacyQueryTarget);
-                Assert.Equal("error", legacyEnvelope.GetProperty("status").GetString());
-                Assert.False(legacyEnvelope.TryGetProperty("exitCode", out _));
-                Assert.StartsWith("Unknown argument 'scope'. Supported arguments:", legacyEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
-
-                if (!requireContext)
-                {
-                    var hiddenContext = new Dictionary<string, object?>(compareArguments)
-                    {
-                        ["subject"] = "hidden",
-                        ["scope"] = "whole",
-                    };
-                    var rejectedHidden = await client.CallToolAsync("sqlharness_compare", hiddenContext, cancellationToken: cts.Token);
-                    Assert.True(rejectedHidden.IsError == true);
-                    var hiddenEnvelope = McpStdioProcessHarness.Envelope(rejectedHidden);
-                    Assert.Equal("error", hiddenEnvelope.GetProperty("status").GetString());
-                    Assert.False(hiddenEnvelope.TryGetProperty("exitCode", out _));
-                    Assert.StartsWith("Unknown argument 'subject'. Supported arguments:", hiddenEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
-                    Assert.DoesNotContain("hidden", hiddenEnvelope.GetRawText(), StringComparison.Ordinal);
-                }
-
-                await client.DisposeAsync();
-                child.Process.StandardInput.Close();
-                Assert.True(child.Process.WaitForExit(15_000), "The built CLI MCP child did not exit after stdin EOF.");
-                Assert.Equal(0, child.Process.ExitCode);
-                await child.StdoutTee.DrainRemainingAsync(TimeSpan.FromSeconds(5), cts.Token);
-                McpStdioProcessHarness.AssertStdoutIsPureProtocol(child.StdoutTee.Recorded);
-                var stderr = await child.Stderr.WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
-                Assert.DoesNotContain("unreachable.invalid", stderr, StringComparison.Ordinal);
-                Assert.DoesNotContain("stdio-db", stderr, StringComparison.Ordinal);
-            }
-            finally
+            var compareArguments = new Dictionary<string, object?>
             {
-                if (child is not null && !child.Process.HasExited)
-                {
-                    try { child.Process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-                    child.Process.WaitForExit(10_000);
-                }
+                ["target"] = Target(),
+                ["baseline"] = new { sql = "SELECT 1" },
+                ["candidate"] = new { sql = "SELECT 1" },
+                ["dryRun"] = true,
+            };
 
-                child?.Process.Dispose();
-                if (home is not null)
-                    McpStdioProcessHarness.DeleteHome(home);
-            }
+            var validCompare = await client.CallToolAsync("sqlharness_compare", compareArguments, cancellationToken: cts.Token);
+            AssertValidateSuccess(validCompare, "sqlharness_compare");
+
+            var legacyQueryTarget = await client.CallToolAsync(
+                "sqlharness_query",
+                new Dictionary<string, object?> { ["target"] = Target(), ["scope"] = Target(), ["sql"] = "SELECT 1", ["dryRun"] = true },
+                cancellationToken: cts.Token);
+            Assert.True(legacyQueryTarget.IsError == true);
+            var legacyEnvelope = McpStdioProcessHarness.Envelope(legacyQueryTarget);
+            Assert.Equal("error", legacyEnvelope.GetProperty("status").GetString());
+            Assert.False(legacyEnvelope.TryGetProperty("exitCode", out _));
+            Assert.StartsWith("Unknown argument 'scope'. Supported arguments:", legacyEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+
+            var hiddenContext = new Dictionary<string, object?>(compareArguments)
+            {
+                ["subject"] = "hidden",
+                ["scope"] = "whole",
+            };
+            var rejectedHidden = await client.CallToolAsync("sqlharness_compare", hiddenContext, cancellationToken: cts.Token);
+            Assert.True(rejectedHidden.IsError == true);
+            var hiddenEnvelope = McpStdioProcessHarness.Envelope(rejectedHidden);
+            Assert.Equal("error", hiddenEnvelope.GetProperty("status").GetString());
+            Assert.False(hiddenEnvelope.TryGetProperty("exitCode", out _));
+            Assert.StartsWith("Unknown argument 'subject'. Supported arguments:", hiddenEnvelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("hidden", hiddenEnvelope.GetRawText(), StringComparison.Ordinal);
+
+            child.Process.StandardInput.Close();
+            await child.Process.WaitForExitAsync(cts.Token).WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
+            await client.DisposeAsync();
+            Assert.Equal(0, child.Process.ExitCode);
+            await child.StdoutTee.DrainRemainingAsync(TimeSpan.FromSeconds(5), cts.Token);
+            McpStdioProcessHarness.AssertStdoutIsPureProtocol(child.StdoutTee.Recorded);
+            var stderr = await child.Stderr.WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+            Assert.DoesNotContain("unreachable.invalid", stderr, StringComparison.Ordinal);
+            Assert.DoesNotContain("stdio-db", stderr, StringComparison.Ordinal);
         }
+        finally
+        {
+            if (child is not null && !child.Process.HasExited)
+            {
+                try { child.Process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                child.Process.WaitForExit(10_000);
+            }
 
-        await RunPolicyHostAsync(requireContext: true);
-        await RunPolicyHostAsync(requireContext: false);
+            child?.Process.Dispose();
+            if (home is not null)
+                McpStdioProcessHarness.DeleteHome(home);
+        }
     }
 
     [NativeRidFact("linux-x64")]
@@ -870,8 +906,6 @@ public sealed class McpStdioProcessTests
             var garbage = Encoding.UTF8.GetBytes("THIS IS NOT JSON-RPC\r\n");
             await stdin.WriteAsync(garbage, ct);
             await stdin.FlushAsync(ct);
-            await Task.Delay(TimeSpan.FromSeconds(2), ct);
-            Assert.False(child.Process.HasExited, "The published server died on malformed input.");
             var afterGarbage = await client.CallToolAsync(
                 "sqlharness_query",
                 new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 2" },
@@ -890,9 +924,9 @@ public sealed class McpStdioProcessTests
                 cancellationToken: ct);
             AssertValidateSuccess(afterUnknown, "sqlharness_query");
 
-            await client.DisposeAsync();
             child.Process.StandardInput.Close();
-            Assert.True(child.Process.WaitForExit(30_000), "The published server did not exit after stdin EOF.");
+            await child.Process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await client.DisposeAsync();
             Assert.Equal(0, child.Process.ExitCode);
 
             // Drain what the SDK client never read (shutdown-phase bytes)

@@ -131,7 +131,7 @@ public sealed class AgentSessionsTests
     }
 
     [Fact]
-    public async Task Unmatched_sessions_exclude_children_from_agent_rows_beyond_the_first_agent_page()
+    public async Task An_agent_session_beyond_the_first_page_remains_matched_and_addressable()
     {
         using var home = new TempHome();
         var seed = new JournalSeed(home.DatabasePath);
@@ -139,8 +139,7 @@ public sealed class AgentSessionsTests
         var targetOperation = seed.Operation(targetSession);
         JournalSeed.Link(home.DatabasePath, targetOperation.OperationId, "claude", "older-conversation", null);
         seed.Operation(JournalSeed.Session("claude:truly-unmatched", "claude"));
-        for (var i = 0; i < 50; i++)
-            seed.Operation(JournalSeed.Session($"codex:later-{i:D2}", "codex"), agent: new AgentCallMetadata(null, null, null, $"later-conversation-{i:D2}", null, null, null));
+        JournalSeed.Operations(home.DatabasePath, 50, conversationId: index => $"later-conversation-{index:D2}");
 
         await using var dashboard = await StartEnabled(home);
         var (_, client) = dashboard;
@@ -154,32 +153,14 @@ public sealed class AgentSessionsTests
         var unmatched = json.RootElement.GetProperty("items").EnumerateArray().ToArray();
         Assert.Contains(unmatched, item => item.GetProperty("sessionKey").GetString() == "claude:truly-unmatched");
         Assert.DoesNotContain(unmatched, item => item.GetProperty("sessionKey").GetString() == "claude:older-child");
-    }
 
-    [Fact]
-    public async Task Agent_session_detail_and_annotation_resolve_keys_after_the_first_list_page()
-    {
-        using var home = new TempHome();
-        var seed = new JournalSeed(home.DatabasePath);
-        for (var i = 0; i < 51; i++)
-            seed.Operation(JournalSeed.Session($"codex:child-{i:D2}", "codex"),
-                agent: new AgentCallMetadata(null, null, null, $"thread-{i:D2}", null, null, null));
-        await using var dashboard = await StartEnabled(home);
-        var (_, client) = dashboard;
-
-        using var pageResponse = await client.GetAsync("/api/agent-sessions?archived=any&limit=50");
-        Assert.Equal(HttpStatusCode.OK, pageResponse.StatusCode);
-        using var page = JsonDocument.Parse(await pageResponse.Content.ReadAsStringAsync());
-        var visibleIds = page.RootElement.GetProperty("items").EnumerateArray()
-            .Select(item => item.GetProperty("key").GetProperty("conversationId").GetString()).ToHashSet();
-        var target = Enumerable.Range(0, 51).Select(i => $"thread-{i:D2}").Single(id => !visibleIds.Contains(id));
-
-        using var detail = await client.GetAsync($"/api/agent-sessions/codex/{target}");
+        const string target = "older-conversation";
+        using var detail = await client.GetAsync($"/api/agent-sessions/claude/{target}");
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
         using var detailJson = JsonDocument.Parse(await detail.Content.ReadAsStringAsync());
         Assert.Equal(target, detailJson.RootElement.GetProperty("agentSession").GetProperty("key").GetProperty("conversationId").GetString());
 
-        using var patch = await client.SendAsync(Patch($"/api/agent-sessions/codex/{target}/annotation", "{\"title\":\"Beyond page\"}"));
+        using var patch = await client.SendAsync(Patch($"/api/agent-sessions/claude/{target}/annotation", "{\"title\":\"Beyond page\"}"));
         Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
         using var patchJson = JsonDocument.Parse(await patch.Content.ReadAsStringAsync());
         Assert.Equal("Beyond page", patchJson.RootElement.GetProperty("title").GetString());
@@ -254,7 +235,7 @@ public sealed class AgentSessionsTests
         await using var dashboard = await StartEnabled(home);
         var (_, client) = dashboard;
 
-        using var firstResponse = await client.GetAsync("/api/agent-sessions/codex/target-conversation/operations");
+        using var firstResponse = await client.GetAsync("/api/agent-sessions/codex/target-conversation/operations?limit=9999");
         Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
         using var firstJson = JsonDocument.Parse(await firstResponse.Content.ReadAsStringAsync());
         Assert.Equal(500, firstJson.RootElement.GetProperty("items").GetArrayLength());
@@ -274,10 +255,6 @@ public sealed class AgentSessionsTests
         Assert.Equal(500, detailJson.RootElement.GetProperty("operations").GetArrayLength());
         Assert.Equal(1, detailJson.RootElement.GetProperty("agentSession").GetProperty("exact").GetInt32());
         Assert.Equal(500, detailJson.RootElement.GetProperty("agentSession").GetProperty("unassigned").GetInt32());
-
-        using var clampedResponse = await client.GetAsync("/api/agent-sessions/codex/target-conversation/operations?limit=9999");
-        using var clampedJson = JsonDocument.Parse(await clampedResponse.Content.ReadAsStringAsync());
-        Assert.Equal(500, clampedJson.RootElement.GetProperty("items").GetArrayLength());
     }
 
     [Fact]
@@ -288,7 +265,7 @@ public sealed class AgentSessionsTests
         var child = JournalSeed.Session("codex:shared-page", "codex");
         var target = seed.Operation(child, agent: new AgentCallMetadata("target", null, null, "target-conversation", null, null, null));
         var foreign = seed.Operation(child, agent: new AgentCallMetadata("foreign", null, null, "foreign-conversation", null, null, null));
-        seed.RepeatAgentOperation(foreign, 500);
+        seed.RepeatAgentOperation(foreign, 2);
         await using var dashboard = await StartEnabled(home);
         var (_, client) = dashboard;
 
@@ -418,6 +395,11 @@ public sealed class AgentSessionsTests
         Assert.Equal(olderConversationOperation.OperationId, operation.GetProperty("operation").GetProperty("id").GetInt64());
         Assert.Equal("exact", operation.GetProperty("membership").GetString());
         Assert.Equal("2026-10-07T09:00:01.000Z", session.GetProperty("lastSeen").GetString());
+
+        using var page = JsonDocument.Parse(await client.GetStringAsync("/api/agent-sessions/claude/conversation-a/operations?limit=1"));
+        var member = Assert.Single(page.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal(olderConversationOperation.OperationId, member.GetProperty("operation").GetProperty("id").GetInt64());
+        Assert.Equal(JsonValueKind.Null, page.RootElement.GetProperty("nextCursor").ValueKind);
     }
 
     [Fact]

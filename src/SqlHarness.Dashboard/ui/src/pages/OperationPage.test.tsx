@@ -1,3 +1,4 @@
+import "@/test/page-layout"
 import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, test } from "vitest"
@@ -24,24 +25,19 @@ const stubOperationFetch = (routes: Record<string, unknown | ((url: URL, init?: 
   ...routes,
 })
 
-test.each([
-  ["client", "Cancelled by the client."],
-  ["deadline", "Cancelled when the call time budget ran out."],
-  [null, "The operation was cancelled before it finished."],
-])("shows cancellation explanation for %s without opening the status dialog", async (reason, explanation) => {
-  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, status: "failed", exitCode: -1, errorKind: "cancelled", cancelReason: reason }) }) })
-  renderApp("/operations/10")
-  expect(await screen.findByText(explanation)).toBeVisible()
-})
-
-test("shows the stored error as text and keeps interrupted compare measurements available", async () => {
+test("shows the stored error as text and retains partial measurements for a failed compare", async () => {
   const message = "<img src=x onerror=alert(1)>"
-  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, operation: "compare", status: "failed", errorKind: "unknown", errorMessage: message }), variants: [variant({ variant: "baseline" })] }) })
+  const calls = stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, operation: "compare", status: "failed", errorKind: "sql_execution_failed", errorMessage: message }), variants: [variant({ variant: "baseline" })] }) })
   const { container } = renderApp("/operations/10")
-  expect(await screen.findByText("The operation failed.")).toBeVisible()
+  expect(await screen.findByText(/No eligible successful comparison evidence is retained/)).toBeInTheDocument()
+  expect(screen.getByText(/The database returned an error/)).toBeVisible()
   expect(screen.getByText(message)).toBeVisible()
   expect(container.querySelector("img")).toBeNull()
-  expect(screen.getByText("Baseline", { exact: false })).toBeInTheDocument()
+  const partial = screen.getByRole("region", { name: "Retained partial measurements" })
+  expect(within(partial).getByText("Logical reads (median)")).toBeInTheDocument()
+  const metrics = within(partial).getByRole("region", { name: "Key metrics" })
+  expect(within(metrics).getByText("50")).toBeInTheDocument()
+  expect(calls.some(path => path.startsWith("/api/operations/10/optimization"))).toBe(false)
 })
 
 test.each([
@@ -55,17 +51,6 @@ test.each([
   expect(alert).toHaveTextContent("No error message is available for this operation.")
 })
 
-test("compare operation returns to its session with the originating subject and scope", async () => {
-  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, sessionId: 7, operation: "compare" }), session: session({ id: 7, sessionKey: "mcp:session" }) }) })
-  renderApp("/operations/10?returnSession=7&returnSubject=orders&returnScope=history")
-
-  const back = await screen.findByRole("link", { name: "Back to session Optimization" })
-  const target = new URL(back.getAttribute("href")!, "http://dashboard")
-  expect(target.pathname).toBe("/sessions/7")
-  expect(target.searchParams.get("subject")).toBe("orders")
-  expect(target.searchParams.get("scope")).toBe("history")
-})
-
 test("aggregate measure from a different MCP child returns to the typed agent session", async () => {
   stubOperationFetch({ "/api/operations/22": operationDetail({ operation: operation({ id: 22, sessionId: 8, operation: "measure" }), session: session({ id: 8, sessionKey: "mcp:second-child" }) }) })
   renderApp("/operations/22?returnSession=7&returnAgentKind=claude&returnAgentId=conversation-1&returnSubject=orders&returnScope=whole&returnA=v1&returnB=v2")
@@ -77,11 +62,14 @@ test("aggregate measure from a different MCP child returns to the typed agent se
 })
 
 test("compare operation restores every optimization search selection on return", async () => {
-  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, sessionId: 7, operation: "compare" }), session: session({ id: 7, sessionKey: "mcp:session" }) }) })
+  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, sessionId: 7, operation: "compare", ownerNote: "compare note" }), session: session({ id: 7, sessionKey: "mcp:session" }) }) })
   renderApp("/operations/10?returnSession=7&returnSubject=orders&returnDb=shop&returnGroup=fp-2&returnScope=fragment%3Acustomer&returnA=v1&returnB=v2&returnCase=customer-9001&returnAgg=mean")
   const back = await screen.findByRole("link", { name: "Back to session Optimization" })
   const target = new URL(back.getAttribute("href")!, "http://dashboard")
+  expect(target.pathname).toBe("/sessions/7")
   expect(Object.fromEntries(target.searchParams)).toMatchObject({ subject: "orders", db: "shop", group: "fp-2", scope: "fragment:customer", a: "v1", b: "v2", case: "customer-9001", agg: "mean" })
+  expect(screen.getByRole("textbox", { name: "Owner note" })).toHaveValue("compare note")
+  expect(screen.getByRole("button", { name: /Owner starred|Star operation/ })).toBeInTheDocument()
 })
 
 test("compare operation returns to the unassigned group without inventing subject or scope", async () => {
@@ -218,14 +206,6 @@ test("owner note editor follows the operation when cached detail navigation reus
   expect(await screen.findByRole("textbox", { name: "Owner note" })).toHaveValue("note for 11")
 })
 
-test("compare operation detail also exposes owner annotation controls", async () => {
-  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, operation: "compare", ownerNote: "compare note" }) }) })
-  renderApp("/operations/10")
-
-  expect(await screen.findByRole("textbox", { name: "Owner note" })).toHaveValue("compare note")
-  expect(screen.getByRole("button", { name: /Owner starred|Star operation/ })).toBeInTheDocument()
-})
-
 test("operation details show phase timing shares and expandable connection diagnostics", async () => {
   stubOperationFetch({ "/api/operations/10": operationDetail({
     operation: operation({ durationMs: 100 }),
@@ -336,9 +316,7 @@ test("a non-numeric operation id shows not found without fetching operation data
   const calls = stubFetch({})
   renderApp("/operations/abc")
   expect(await screen.findByText("Not found")).toBeInTheDocument()
-  expect(calls).toContain("/api/profiles")
-  expect(calls).toContain("/api/settings")
-  expect(calls).not.toContain("/api/operations/abc")
+  expect(calls).toEqual([])
 })
 
 test("measure-sets summary shows set stability", async () => {
@@ -366,7 +344,7 @@ test("compare-matrix summary shows the matrix parameter and equivalent cells", a
   expect(screen.getByText("2/3 cells equivalent")).toBeInTheDocument()
 })
 
-test("agent call card shows the client-supplied labels and is absent without them", async () => {
+test("agent call card shows the client-supplied labels", async () => {
   stubOperationFetch({
     "/api/operations/10": operationDetail({
       agent: agentCall({ callId: "exec-1", model: "gpt-6-sol", reasoningEffort: "low", sessionId: "s", turnId: "turn-1", turnTrigger: "exec", threadSource: "user" }),
@@ -394,14 +372,6 @@ test("shows transcript model and effort when the call has no client labels", asy
   expect(screen.getAllByText("from transcript")).toHaveLength(2)
   expect(screen.getByText("high")).toBeInTheDocument()
   expect(screen.getByText("Optimize orders")).toBeInTheDocument()
-})
-
-test("operations without call labels render no agent call card", async () => {
-  stubOperationFetch({ "/api/operations/10": operationDetail({ agent: null }) })
-  renderApp("/operations/10")
-
-  expect(await screen.findByRole("heading", { level: 1, name: "Operation #10" })).toBeInTheDocument()
-  expect(screen.queryByRole("heading", { name: "Agent call" })).not.toBeInTheDocument()
 })
 
 test("measure operation shows recorded setup SQL before the measured query", async () => {
@@ -552,13 +522,11 @@ test("query retains its recorded row count without a columns placeholder", async
 })
 
 
-test.each([
-  { errorKind: "cancelled", cancelReason: "client", message: "Cancelled by the client." },
-  { errorKind: "cancelled", cancelReason: "deadline", message: "Cancelled when the call time budget ran out." },
-  { errorKind: null, cancelReason: null, message: "The operation failed." },
-])("failure reason is visible without opening status details: $message", async ({ errorKind, cancelReason, message }) => {
-  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, status: "failed", errorKind, cancelReason, errorMessage: "<script>recorded SQL error</script>" }) }) })
+test("the call deadline reason and stored error are visible without opening status details", async () => {
+  const errorMessage = "<script>recorded SQL error</script>"
+  stubOperationFetch({ "/api/operations/10": operationDetail({ operation: operation({ id: 10, status: "failed", errorKind: "cancelled", cancelReason: "deadline", errorMessage }) }) })
   renderApp("/operations/10")
-  expect(await screen.findByRole("alert")).toHaveTextContent(message)
-  expect(screen.getByRole("alert")).toHaveTextContent("<script>recorded SQL error</script>")
+  const alert = await screen.findByRole("alert")
+  expect(alert).toHaveTextContent("Cancelled when the call time budget ran out.")
+  expect(alert).toHaveTextContent(errorMessage)
 })

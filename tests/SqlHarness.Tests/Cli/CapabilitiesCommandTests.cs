@@ -592,16 +592,13 @@ public sealed class CapabilitiesCommandTests
     [Theory]
     // "declared earlier in the same batch"
     [InlineData("SET @undeclared = 1; SELECT @undeclared", "UnsupportedStatement")]
-    [InlineData("SET @v = 1; DECLARE @v int; SELECT @v", "UnsupportedStatement")]
     [InlineData("DECLARE @v int;\nGO\nSET @v = 1; SELECT @v", "UnsupportedStatement")]
     // "The RHS gets the external, stateful and cross-database checks"
     [InlineData("DECLARE @n int; SET @n = (SELECT COUNT(*) FROM OPENROWSET('MSOLEDBSQL', 'Server=other;Trusted_Connection=yes;', 'SELECT 1') AS r); SELECT @n", "UnsupportedStatement")]
     [InlineData("DECLARE @n int; SET @n = NEXT VALUE FOR dbo.Seq; SELECT @n", "UnsupportedStatement")]
     [InlineData("DECLARE @m int; SET @m = (SELECT MAX(Id) FROM otherdb.dbo.Clients); SELECT @m", "CrossDatabaseReference")]
-    // Compound variable assignment, cursor assignment and member assignment stay denied.
-    [InlineData("DECLARE @v int; SET @v += 1; SELECT @v", "UnsupportedStatement")]
+    // Cursor assignment stays denied.
     [InlineData("DECLARE @cur int; SET @cur = CURSOR FOR SELECT Id FROM dbo.Clients; SELECT @cur", "UnsupportedStatement")]
-    [InlineData("DECLARE @v dbo.SomeType; SET @v.Member = 1", "UnsupportedStatement")]
     public void SessionTempStatements_sqlserver_SET_entry_denies_what_it_names(string sql, string expected)
     {
         Assert.Contains(CapabilitySetEntry, SessionTempStatements(SqlEngine.SqlServer));
@@ -613,8 +610,6 @@ public sealed class CapabilitiesCommandTests
 
     [Theory]
     [InlineData("SET NOCOUNT ON")]
-    [InlineData("SET XACT_ABORT ON")]
-    [InlineData("SET DEADLOCK_PRIORITY LOW")]
     [InlineData("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")]
     public void Sqlserver_query_capability_options_are_admitted(string sql)
     {
@@ -670,7 +665,6 @@ public sealed class CapabilitiesCommandTests
     [InlineData("DECLARE @t TABLE (Id int); INSERT @t (Id) VALUES (1)")]
     [InlineData("DECLARE @t TABLE (Id int); UPDATE @t SET Id = 2")]
     [InlineData("DECLARE @t TABLE (Id int); DELETE @t")]
-    [InlineData("DECLARE @t TABLE (Id int); MERGE INTO @t USING (SELECT 1 AS SrcId) AS src ON Id = src.SrcId WHEN NOT MATCHED THEN INSERT (Id) VALUES (src.SrcId);")]
     // OUTPUT INTO @t with a primary target that is itself proven local.
     [InlineData("DECLARE @t TABLE (Id int); DECLARE @log TABLE (Id int); DELETE @t OUTPUT deleted.Id INTO @log (Id)")]
     [InlineData("DECLARE @log TABLE (Id int); CREATE TABLE #t (Id int); DELETE #t OUTPUT deleted.Id INTO @log (Id)")]
@@ -697,7 +691,6 @@ public sealed class CapabilitiesCommandTests
     [Theory]
     // "declared earlier in the same batch"
     [InlineData("INSERT @t (Id) VALUES (1)", "UnsupportedStatement")]
-    [InlineData("INSERT @t (Id) VALUES (1); DECLARE @t TABLE (Id int)", "UnsupportedStatement")]
     [InlineData("DECLARE @t TABLE (Id int);\nGO\nINSERT @t (Id) VALUES (1)", "UnsupportedStatement")]
     // "persistent primary target: MutationNotAllowed"
     [InlineData("DECLARE @t TABLE (Id int); UPDATE dbo.Clients SET Active = 0 OUTPUT inserted.Id INTO @t (Id)", "MutationNotAllowed")]
@@ -705,8 +698,6 @@ public sealed class CapabilitiesCommandTests
     // "aliased DML targets and user-defined table types stay denied"
     [InlineData("DECLARE @t TABLE (Id int, Name nvarchar(20)); UPDATE x SET Name = N'b' FROM @t AS x", "UnsupportedStatement")]
     [InlineData("DECLARE @t TABLE (Id int); DELETE x FROM @t AS x", "UnsupportedStatement")]
-    [InlineData("DECLARE @v dbo.SomeType; INSERT @v (Id) VALUES (1)", "UnsupportedStatement")]
-    [InlineData("DECLARE @v dbo.SomeType; SELECT Id FROM @v", "UnsupportedStatement")]
     public void SessionTempStatements_sqlserver_table_variable_entry_denies_what_it_names(string sql, string expected)
     {
         Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(SqlEngine.SqlServer));

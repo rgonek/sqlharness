@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import type { OptimizationComparison } from "@/api/types"
 import { optimizationMarkdown } from "./optimizationMarkdown"

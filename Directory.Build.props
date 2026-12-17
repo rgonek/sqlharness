@@ -7,5 +7,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <LangVersion>latest</LangVersion>
+    <EnforceCodeStyleInBuild Condition="'$(OS)' == 'Windows_NT'">true</EnforceCodeStyleInBuild>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Changing analyzer options invalidates compiler outputs built with different checks. -->
+    <CompilerVisibleProperty Include="EnforceCodeStyleInBuild" />
+    <CompilerVisibleProperty Include="RunAnalyzers" />
+    <CompilerVisibleProperty Include="RunAnalyzersDuringBuild" />
+  </ItemGroup>
 </Project>

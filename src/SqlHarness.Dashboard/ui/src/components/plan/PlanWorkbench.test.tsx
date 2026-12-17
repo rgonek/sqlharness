@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { expect, test, vi } from "vitest"
 import type { PlanGraph, PlanGraphNode } from "@/api/types"
 import { variant } from "@/test/fixtures"
-import { stubFetch } from "@/test/render"
+import { stubFetch } from "@/test/network"
 import { PlanWorkbench } from "./PlanWorkbench"
 
 const documentHash = "a".repeat(64)

@@ -436,10 +436,10 @@ public sealed class McpStdioSeamTests : IDisposable
                 new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" },
                 cancellationToken: ct);
             McpStdioProcessTests.AssertValidateSuccess(validate, "sqlharness_query");
+            await clientToServer.Writer.CompleteAsync();
+            Assert.Equal((int)SqlHarnessExitCode.Success, await hostTask.WaitAsync(budget, ct));
+            await serverToClient.Writer.CompleteAsync();
         }
-
-        await clientToServer.Writer.CompleteAsync();
-        Assert.Equal((int)SqlHarnessExitCode.Success, await hostTask.WaitAsync(budget, ct));
 
         // Drain shutdown-phase bytes the client never read before judging
         // purity; every emitted byte must still be a protocol frame.

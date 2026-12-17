@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, expect, test, vi } from "vitest"
 import type { VariantDetail } from "@/api/types"
 import { variant as fixtureVariant } from "@/test/fixtures"
-import { stubFetch } from "@/test/render"
+import { stubFetch } from "@/test/network"
 import { VariantPanel } from "./VariantPanel"
 
 const mockReactFlow = vi.hoisted(() => ({ fitView: vi.fn(async () => undefined) }))

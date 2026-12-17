@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -1503,15 +1502,30 @@ public class ArtifactReaderTests
         Assert.Null(Assert.Single(legacyProjected.Statements).HiddenWorkOmitted);
     }
 
-    [Theory]
-    [InlineData(null, 128)]
-    [InlineData(1, 1)]
-    [InlineData(512, 512)]
-    public void Plan_source_windows_reconstruct_513_nodes_under_small_and_large_budgets(int? pageSize, int expectedSourceWindow)
+    [Fact]
+    public void Plan_source_page_sizes_stop_at_the_configured_boundaries()
     {
         using var temp = new TempDirectory();
-        const string id = "plan-window-513";
+        const string id = "plan-window";
         WritePlanArtifact(temp.Path, id, 513);
+        var selector = new ArtifactPlanSelector("baseline");
+
+        var defaultPage = Assert.IsType<ArtifactPlanSection>(ArtifactReader.ReadSection(temp.Path, id, "plan", planSelector: selector));
+        Assert.Equal(128, defaultPage.Nodes.Count);
+        Assert.Equal(128, defaultPage.Continuation);
+        var maximumPage = Assert.IsType<ArtifactPlanSection>(ArtifactReader.ReadSection(temp.Path, id, "plan", planSelector: selector, pageSize: 512));
+        Assert.Equal(512, maximumPage.Nodes.Count);
+        Assert.Equal(512, maximumPage.Continuation);
+    }
+
+    [Fact]
+    public void Plan_source_windows_reconstruct_inventory_under_small_and_large_budgets()
+    {
+        using var temp = new TempDirectory();
+        const string id = "plan-window";
+        const int itemCount = 7;
+        const int pageSize = 2;
+        WritePlanArtifact(temp.Path, id, itemCount);
 
         foreach (var budget in new[] { 4096, 65536 })
         {
@@ -1520,15 +1534,15 @@ public class ArtifactReaderTests
             var pageCount = 0;
             while (cursor is { } current)
             {
-                Assert.InRange(++pageCount, 1, 513);
-                var source = Assert.IsType<ArtifactPlanSection>(ReadSectionWithPageSize(temp.Path, id, "plan",
+                Assert.InRange(++pageCount, 1, itemCount);
+                var source = Assert.IsType<ArtifactPlanSection>(ArtifactReader.ReadSection(temp.Path, id, "plan",
                     cursor: current, planSelector: new ArtifactPlanSelector("baseline"), pageSize: pageSize));
-                Assert.InRange(source.Nodes.Count, 1, expectedSourceWindow);
+                Assert.InRange(source.Nodes.Count, 1, pageSize);
                 if (current == 0)
-                    Assert.Equal(Math.Min(expectedSourceWindow, 513), source.Nodes.Count);
+                    Assert.Equal(Math.Min(pageSize, itemCount), source.Nodes.Count);
                 var projected = Assert.IsType<ArtifactPlanSection>(
                     AgentOutputProjection.Project(source, 128, int.MaxValue, out _, budget, AgentProjectionProfile.Mcp));
-                Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(projected, new JsonSerializerOptions(JsonSerializerDefaults.Web)).Length, 1, budget);
+                Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(projected, JsonSerializerOptions.Web).Length, 1, budget);
                 Assert.NotEmpty(projected.Nodes);
                 paths.AddRange(projected.Nodes.Select(node => node.NodePath));
                 if (projected.Continuation is int next)
@@ -1536,21 +1550,20 @@ public class ArtifactReaderTests
                 cursor = projected.Continuation;
             }
 
-            Assert.Equal(513, paths.Count);
-            Assert.Equal(513, paths.Distinct(StringComparer.Ordinal).Count());
-            Assert.Equal(Enumerable.Range(0, 513).Select(index => index == 0 ? "0" : $"0/{index - 1}"), paths);
+            Assert.Equal(itemCount, paths.Count);
+            Assert.Equal(itemCount, paths.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal(Enumerable.Range(0, itemCount).Select(index => index == 0 ? "0" : $"0/{index - 1}"), paths);
         }
     }
 
-    [Theory]
-    [InlineData(null, 32)]
-    [InlineData(1, 1)]
-    [InlineData(512, 65)]
-    public void Matrix_source_windows_reconstruct_inventory_under_small_and_large_budgets(int? pageSize, int expectedSourceWindow)
+    [Fact]
+    public void Matrix_source_windows_reconstruct_inventory_under_small_and_large_budgets()
     {
         using var temp = new TempDirectory();
-        const string id = "matrix-window-65";
-        WriteMatrixArtifact(temp.Path, id, 65);
+        const string id = "matrix-window";
+        const int itemCount = 7;
+        const int pageSize = 2;
+        WriteMatrixArtifact(temp.Path, id, itemCount);
 
         foreach (var budget in new[] { 4096, 65536 })
         {
@@ -1559,15 +1572,15 @@ public class ArtifactReaderTests
             var pageCount = 0;
             while (cursor is { } current)
             {
-                Assert.InRange(++pageCount, 1, 65);
+                Assert.InRange(++pageCount, 1, itemCount);
                 var source = Assert.IsType<ArtifactMatrixCellsSection>(
-                    ReadSectionWithPageSize(temp.Path, id, "matrix-cells", cursor: current, pageSize: pageSize));
-                Assert.InRange(source.Cases.Count, 1, expectedSourceWindow);
+                    ArtifactReader.ReadSection(temp.Path, id, "matrix-cells", cursor: current, pageSize: pageSize));
+                Assert.InRange(source.Cases.Count, 1, pageSize);
                 if (current == 0)
-                    Assert.Equal(Math.Min(expectedSourceWindow, 65), source.Cases.Count);
+                    Assert.Equal(Math.Min(pageSize, itemCount), source.Cases.Count);
                 var projected = Assert.IsType<ArtifactMatrixCellsSection>(
                     AgentOutputProjection.Project(source, 128, int.MaxValue, out _, budget, AgentProjectionProfile.Mcp));
-                Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(projected, new JsonSerializerOptions(JsonSerializerDefaults.Web)).Length, 1, budget);
+                Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(projected, JsonSerializerOptions.Web).Length, 1, budget);
                 Assert.NotEmpty(projected.Cases);
                 indexes.AddRange(projected.Cases.Select(item => item.Index));
                 if (projected.Continuation is int next)
@@ -1575,38 +1588,9 @@ public class ArtifactReaderTests
                 cursor = projected.Continuation;
             }
 
-            Assert.Equal(65, indexes.Count);
-            Assert.Equal(65, indexes.Distinct().Count());
-            Assert.Equal(Enumerable.Range(0, 65), indexes);
-        }
-    }
-
-    private static object ReadSectionWithPageSize(string root, string id, string section,
-        int? cursor = null, ArtifactPlanSelector? planSelector = null, bool includeText = false, int? pageSize = null)
-    {
-        var method = typeof(ArtifactReader).GetMethod(nameof(ArtifactReader.ReadSection), BindingFlags.Public | BindingFlags.Static);
-        Assert.NotNull(method);
-        var parameters = method!.GetParameters();
-        Assert.NotNull(parameters.SingleOrDefault(parameter => parameter.Name == "pageSize"));
-        var arguments = parameters.Select(parameter => parameter.Name switch
-        {
-            "root" => (object)root,
-            "artifactId" => id,
-            "section" => section,
-            "cursor" => cursor,
-            "planSelector" => planSelector,
-            "includeText" => includeText,
-            "pageSize" => pageSize,
-            _ => parameter.DefaultValue,
-        }).ToArray();
-        try
-        {
-            return method.Invoke(null, arguments)!;
-        }
-        catch (TargetInvocationException exception) when (exception.InnerException is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
-            throw;
+            Assert.Equal(itemCount, indexes.Count);
+            Assert.Equal(itemCount, indexes.Distinct().Count());
+            Assert.Equal(Enumerable.Range(0, itemCount), indexes);
         }
     }
 
@@ -1660,7 +1644,7 @@ public class ArtifactReaderTests
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, "manifest.json"),
             "{\"manifestVersion\":1,\"artifactKind\":\"compare\",\"reportFile\":\"report.json\",\"sections\":[\"matrix-cells\"]}");
-        var cases = Enumerable.Range(0, 40).Select(index => new AgentMatrixCase(index, $"cell-{index:D3}", true, "compared",
+        var cases = Enumerable.Range(0, 33).Select(index => new AgentMatrixCase(index, $"cell-{index:D3}", true, "compared",
             new AgentMedianMetrics(1, 2, 3), new AgentMedianMetrics(4, 5, 6), new AgentMedianMetrics(3, 3, 3), ["warning"])
         {
             SetName = $"set-{index:D2}",
@@ -1678,10 +1662,10 @@ public class ArtifactReaderTests
         Assert.Equal(4m, json.RootElement.GetProperty("cases")[0].GetProperty("candidate").GetProperty("cpuMilliseconds").GetDecimal());
         Assert.Equal(32, json.RootElement.GetProperty("continuation").GetInt32());
         var second = Assert.IsType<ArtifactMatrixCellsSection>(ArtifactReader.ReadSection(temp.Path, id, "matrix-cells", cursor: 32));
-        Assert.Equal(8, second.Cases.Count);
+        Assert.Single(second.Cases);
         Assert.Null(second.Continuation);
-        Assert.Equal(Enumerable.Range(32, 8), second.Cases.Select(cell => cell.Index));
-        Assert.Equal(Enumerable.Range(32, 8).Select(index => $"set-{index:D2}"), second.Cases.Select(cell => cell.SetName));
+        Assert.Equal(Enumerable.Range(32, 1), second.Cases.Select(cell => cell.Index));
+        Assert.Equal(Enumerable.Range(32, 1).Select(index => $"set-{index:D2}"), second.Cases.Select(cell => cell.SetName));
 
         var smallPage = Assert.IsType<ArtifactMatrixCellsSection>(AgentOutputProjection.Project(first, 128, 0, out _, 4096));
         Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(smallPage, jsonOptions).Length, 1, 4096);
@@ -1690,7 +1674,7 @@ public class ArtifactReaderTests
 
         File.WriteAllText(Path.Combine(directory, "matrix-cells.json"), JsonSerializer.Serialize(new
         {
-            cells = Enumerable.Range(0, 40).Select(index => new { index, artifactId = $"cell-{index:D3}" }).ToArray(),
+            cells = new[] { new { index = 0, artifactId = "cell-000" } },
         }, jsonOptions));
         var legacy = Assert.IsType<ArtifactMatrixCellsSection>(ArtifactReader.ReadSection(temp.Path, id, "matrix-cells"));
         Assert.Equal("unavailable", legacy.Cases[0].EquivalenceAvailability);
@@ -1713,16 +1697,17 @@ public class ArtifactReaderTests
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, "manifest.json"),
             "{\"manifestVersion\":1,\"artifactKind\":\"compare\",\"reportFile\":\"report.json\",\"sections\":[\"matrix-cells\"]}");
-        var coverage = MatrixExecutionCoverage.AllCompleted(40);
-        var cases = Enumerable.Range(0, 40).Select(index => new AgentMatrixCase(
+        const int caseCount = 5;
+        var coverage = MatrixExecutionCoverage.AllCompleted(caseCount);
+        var cases = Enumerable.Range(0, caseCount).Select(index => new AgentMatrixCase(
             index, $"cell-{index:D3}", true, "compared",
             new AgentMedianMetrics(1, 2, 3) { ElapsedMinimum = 1, ElapsedMaximum = 4 },
             new AgentMedianMetrics(4, 5, 6) { ElapsedMinimum = 4, ElapsedMaximum = 8 },
             new AgentMedianMetrics(3, 3, 3), ["warning"])
         {
             SetName = $"set-{index:D2}",
-            Regression = new AgentMatrixRegression(index == 7 ? "fail" : index == 15 ? "inconclusive" : "pass",
-                index == 7 ? ["elapsed-regressed"] : index == 15 ? ["unstable-elapsed"] : []),
+            Regression = new AgentMatrixRegression(index == 1 ? "fail" : index == 3 ? "inconclusive" : "pass",
+                index == 1 ? ["elapsed-regressed"] : index == 3 ? ["unstable-elapsed"] : []),
             BaselineStable = true,
             CandidateStable = true,
             SchemaEquivalent = true,
@@ -1739,9 +1724,9 @@ public class ArtifactReaderTests
         while (cursor is { } pageCursor)
         {
             var page = Assert.IsType<ArtifactMatrixCellsSection>(
-                ArtifactReader.ReadSection(temp.Path, id, "matrix-cells", cursor: pageCursor));
-            Assert.Equal(40, page.Coverage!.RequestedCases);
-            Assert.Equal(40, page.Coverage.CompletedCases);
+                ArtifactReader.ReadSection(temp.Path, id, "matrix-cells", cursor: pageCursor, pageSize: 2));
+            Assert.Equal(caseCount, page.Coverage!.RequestedCases);
+            Assert.Equal(caseCount, page.Coverage.CompletedCases);
             Assert.Equal(0, page.Coverage.NotExecutedCases);
             Assert.Null(page.Coverage.FailedCase);
             recovered.AddRange(page.Cases);
@@ -1750,11 +1735,11 @@ public class ArtifactReaderTests
                 Assert.True(next > pageCursor);
         }
 
-        Assert.Equal(40, recovered.Count);
-        Assert.Equal(Enumerable.Range(0, 40), recovered.Select(item => item.Index));
-        Assert.Equal(40, recovered.Select(item => item.Index).Distinct().Count());
-        Assert.Equal("fail", recovered[7].Regression!.Verdict);
-        Assert.Equal("inconclusive", recovered[15].Regression!.Verdict);
+        Assert.Equal(caseCount, recovered.Count);
+        Assert.Equal(Enumerable.Range(0, caseCount), recovered.Select(item => item.Index));
+        Assert.Equal(caseCount, recovered.Select(item => item.Index).Distinct().Count());
+        Assert.Equal("fail", recovered[1].Regression!.Verdict);
+        Assert.Equal("inconclusive", recovered[3].Regression!.Verdict);
         Assert.Equal(1m, recovered[0].Baseline.ElapsedMinimum);
         Assert.Equal($"cell-000", recovered[0].ArtifactId);
     }

@@ -175,10 +175,9 @@ public sealed class ParameterSetFileReaderTests
     [InlineData("""{"name":"ok" /* secret-note-value */,"parameters":["customerId:int=424242"]}""")]
     [InlineData("""{"name":"ok","parameters":["customerId:int=424242"]} // secret-note-value""")]
     [InlineData("""{/* secret-note-value */"name":"ok","parameters":["customerId:int=424242"]}""")]
-    public async Task ReadAsync_accepts_comments(string json)
+    public void Parse_accepts_comments(string json)
     {
-        using var file = TempJson(json);
-        var set = await ParameterSetFileReader.ReadAsync(file.Path, CancellationToken.None);
+        var set = ParameterSetFileReader.Parse(Encoding.UTF8.GetBytes(json));
         Assert.Equal("ok", set.Name);
         Assert.Equal([ParameterSecret], set.Parameters);
     }
@@ -187,10 +186,9 @@ public sealed class ParameterSetFileReaderTests
     [InlineData("""{"name":"ok","parameters":["customerId:int=424242",]}""")]
     [InlineData("""{"name":"ok","parameters":["customerId:int=424242"],}""")]
     [InlineData("""{"name":"ok","parameters":["customerId:int=424242",],}""")]
-    public async Task ReadAsync_accepts_trailing_commas(string json)
+    public void Parse_accepts_trailing_commas(string json)
     {
-        using var file = TempJson(json);
-        var set = await ParameterSetFileReader.ReadAsync(file.Path, CancellationToken.None);
+        var set = ParameterSetFileReader.Parse(Encoding.UTF8.GetBytes(json));
         Assert.Equal("ok", set.Name);
         Assert.Equal([ParameterSecret], set.Parameters);
     }
@@ -199,21 +197,17 @@ public sealed class ParameterSetFileReaderTests
     [InlineData("""{"name":"ok","parameters":["customerId:int=424242"]}{"name":"other","parameters":["id:int=1"]}""")]
     [InlineData("""{"name":"ok","parameters":["customerId:int=424242"]} true""")]
     [InlineData("{\"name\":\"ok\",\"parameters\":[\"customerId:int=424242\"]}\n[]")]
-    public async Task ReadAsync_rejects_trailing_content(string json)
+    public void Parse_rejects_trailing_content(string json)
     {
-        using var file = TempJson(json);
-        var exception = await Reject(file, InvalidFileMessage);
-        AssertSafe(exception, file.Path, ParameterSecret, "other");
+        RejectJson(json, InvalidFileMessage, ParameterSecret, "other");
     }
 
     [Theory]
     [InlineData("""{"name":"first-secret","name":"second-secret","parameters":["customerId:int=424242"]}""")]
     [InlineData("""{"name":"ok","parameters":["customerId:int=1"],"parameters":["customerId:int=424242"]}""")]
-    public async Task ReadAsync_rejects_duplicate_properties(string json)
+    public void Parse_rejects_duplicate_properties(string json)
     {
-        using var file = TempJson(json);
-        var exception = await Reject(file, InvalidFileMessage);
-        AssertSafe(exception, file.Path, ParameterSecret, "first-secret", "second-secret");
+        RejectJson(json, InvalidFileMessage, ParameterSecret, "first-secret", "second-secret");
     }
 
     [Fact]
@@ -230,11 +224,9 @@ public sealed class ParameterSetFileReaderTests
     [InlineData("""{"label":"secret-label","parameters":["customerId:int=424242"]}""")]
     [InlineData("""{"Name":"secret-label","parameters":["customerId:int=424242"]}""")]
     [InlineData("""{"name":"ok","Parameters":["customerId:int=424242"]}""")]
-    public async Task ReadAsync_rejects_unknown_properties(string json)
+    public void Parse_rejects_unknown_properties(string json)
     {
-        using var file = TempJson(json);
-        var exception = await Reject(file, "unknown property");
-        AssertSafe(exception, file.Path, ParameterSecret, "secret-label");
+        RejectJson(json, "unknown property", ParameterSecret, "secret-label");
     }
 
     [Fact]
@@ -255,33 +247,27 @@ public sealed class ParameterSetFileReaderTests
     [InlineData("""{}""")]
     [InlineData("""{"name":"secret-label","parameters":null}""")]
     [InlineData("""{"name":null,"parameters":["customerId:int=424242"]}""")]
-    public async Task ReadAsync_rejects_missing_fields(string json)
+    public void Parse_rejects_missing_fields(string json)
     {
-        using var file = TempJson(json);
-        var exception = await Reject(file, InvalidFileMessage);
-        AssertSafe(exception, file.Path, ParameterSecret, "secret-label");
+        RejectJson(json, InvalidFileMessage, ParameterSecret, "secret-label");
     }
 
     [Theory]
     [MemberData(nameof(InvalidLabels))]
-    public async Task ReadAsync_rejects_invalid_labels(string label)
+    public void Parse_rejects_invalid_labels(string label)
     {
         var json = JsonSerializer.Serialize(new { name = label, parameters = new[] { ParameterSecret } });
-        using var file = TempJson(json);
 
-        var exception = await Reject(file, InvalidFileMessage);
-
-        AssertSafe(exception, file.Path, ParameterSecret, label);
+        RejectJson(json, InvalidFileMessage, ParameterSecret, label);
     }
 
     [Theory]
     [MemberData(nameof(ValidLabels))]
-    public async Task ReadAsync_accepts_valid_labels(string label)
+    public void Parse_accepts_valid_labels(string label)
     {
         var json = JsonSerializer.Serialize(new { name = label, parameters = new[] { "id:int=1" } });
-        using var file = TempJson(json);
 
-        var set = await ParameterSetFileReader.ReadAsync(file.Path, CancellationToken.None);
+        var set = ParameterSetFileReader.Parse(Encoding.UTF8.GetBytes(json));
 
         Assert.Equal(label, set.Name);
         Assert.Equal(["id:int=1"], set.Parameters);
@@ -291,11 +277,9 @@ public sealed class ParameterSetFileReaderTests
     [InlineData("""{"name":"ok","parameters":[]}""")]
     [InlineData("""{"name":"ok","parameters":[""]}""")]
     [InlineData("""{"name":"ok","parameters":["customerId:int=424242",""]}""")]
-    public async Task ReadAsync_rejects_empty_parameters(string json)
+    public void Parse_rejects_empty_parameters(string json)
     {
-        using var file = TempJson(json);
-        var exception = await Reject(file, InvalidFileMessage);
-        AssertSafe(exception, file.Path, ParameterSecret);
+        RejectJson(json, InvalidFileMessage, ParameterSecret);
     }
 
     [Theory]
@@ -306,11 +290,9 @@ public sealed class ParameterSetFileReaderTests
     [InlineData("""["secret-label"]""")]
     [InlineData("""null""")]
     [InlineData("customerId:int=424242")]
-    public async Task ReadAsync_rejects_wrong_json_shape(string json)
+    public void Parse_rejects_wrong_json_shape(string json)
     {
-        using var file = TempJson(json);
-        var exception = await Reject(file, InvalidFileMessage);
-        AssertSafe(exception, file.Path, ParameterSecret, "424242", "secret-label");
+        RejectJson(json, InvalidFileMessage, ParameterSecret, "424242", "secret-label");
     }
 
     [Fact]
@@ -460,6 +442,15 @@ public sealed class ParameterSetFileReaderTests
             new string('b', 64),
         };
         return labels;
+    }
+
+    private static void RejectJson(string json, string message, params string[] forbidden)
+    {
+        const string path = "parameters.sqlharness.json";
+        var exception = Assert.Throws<ParameterSetFileException>(() =>
+            ParameterSetFileReader.Parse(Encoding.UTF8.GetBytes(json), path));
+        Assert.Contains(message, exception.Message, StringComparison.Ordinal);
+        AssertSafe(exception, [path, .. forbidden]);
     }
 
     private static async Task<ParameterSetFileException> Reject(TempFile file, string message)

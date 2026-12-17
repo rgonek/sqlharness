@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { CompareDetail } from "./CompareDetail"
 import { conditions, operation, operationDetail, variant } from "@/test/fixtures"
-import { stubFetch } from "@/test/render"
+import { stubFetch } from "@/test/network"
 
 vi.mock("@/components/SqlEditors", async importOriginal => {
   const actual = await importOriginal<typeof import("@/components/SqlEditors")>()

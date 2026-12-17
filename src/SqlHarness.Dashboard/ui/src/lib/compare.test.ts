@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { variant } from "@/test/fixtures"
 import { comparePairs, compareRows, equivalenceLabel, formatChange, regressionLabel, variantLabel } from "./compare"

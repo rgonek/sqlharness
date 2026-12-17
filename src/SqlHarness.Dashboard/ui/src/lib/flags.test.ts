@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { operation } from "@/test/fixtures"
 import { badgeTier, operationFlags, statusVariant } from "./flags"

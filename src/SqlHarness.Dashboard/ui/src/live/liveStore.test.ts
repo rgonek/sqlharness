@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, test } from "vitest"
 import { operation, session } from "@/test/fixtures"
 import { isActiveSession, mergeOperation, mergeOperations, mergeSession, mergeSessions } from "./liveStore"

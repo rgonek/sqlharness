@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { expect, test, vi } from "vitest"
 import { getJson, NotFoundError, UnauthorizedError } from "@/api/client"
 import { createQueryClient } from "@/api/queries"
-import { stubFetch } from "@/test/render"
+import { stubFetch } from "@/test/network"
 import { ErrorState } from "./ErrorState"
 
 test("unauthorized explains how to reopen the dashboard", () => {

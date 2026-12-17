@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 using SqlHarness.Core;
 
 namespace SqlHarness.Tests.Dashboard;
@@ -62,7 +64,8 @@ internal sealed class TempHome : IDisposable
 
     public void Dispose()
     {
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        using var connection = new SqliteConnection($"Data Source={DatabasePath}");
+        SqliteConnection.ClearPool(connection);
         try
         {
             Directory.Delete(Path, true);

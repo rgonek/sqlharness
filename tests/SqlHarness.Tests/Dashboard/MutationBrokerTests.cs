@@ -273,15 +273,27 @@ public sealed class MutationBrokerTests
             var submit = broker.SubmitAsync(request, MutationDecisionKind.AskOperator, Ttl, View("1", request), default);
             clock.Advance(Ttl, dispatchTimers: false);
 
-            using var start = new Barrier(3);
-            var approve = Task.Run(() => { start.SignalAndWait(); return broker.TryApprove("1", "click"); });
-            var expire = Task.Run(() => { start.SignalAndWait(); clock.DispatchTimers(); });
-            start.SignalAndWait();
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var approve = ApproveAsync();
+            var expire = ExpireAsync();
+            start.SetResult();
             await Task.WhenAll(approve, expire);
             var result = await submit;
 
             Assert.Contains(result.Status, new[] { MutationStatus.Success, MutationStatus.Timeout });
             Assert.Equal(result.Status == MutationStatus.Success ? 1 : 0, calls);
+
+            async Task ApproveAsync()
+            {
+                await start.Task.ConfigureAwait(false);
+                broker.TryApprove("1", "click");
+            }
+
+            async Task ExpireAsync()
+            {
+                await start.Task.ConfigureAwait(false);
+                clock.DispatchTimers();
+            }
         }
     }
 

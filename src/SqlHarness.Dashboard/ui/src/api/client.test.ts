@@ -1,5 +1,7 @@
+// @vitest-environment node
+
 import { describe, expect, test } from "vitest"
-import { stubFetch } from "@/test/render"
+import { stubFetch } from "@/test/network"
 import { ConflictError, FieldErrorsError, getJson, HttpStatusError, NotFoundError, postMutationDecision, putJson, updateProfile, UnauthorizedError, withQuery } from "./client"
 
 describe("client", () => {

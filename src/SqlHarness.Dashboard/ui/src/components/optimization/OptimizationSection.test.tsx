@@ -1,18 +1,21 @@
+import "@/test/page-layout"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, test } from "vitest"
 import { operation, session, sessionDetail } from "@/test/fixtures"
 import { renderApp, stubFetch } from "@/test/render"
 
-const versions = Array.from({ length: 40 }, (_, index) => ({
+const makeVersions = (length: number) => Array.from({ length }, (_, index) => ({
   version: `v${index}`, hash: `hash-${index}`, logicalReadsSum: index * 10, logicalReadsMean: index * 10,
   scansSum: index, elapsedMedianMs: index, caseOutcome: "1/1 ok", measuredIn: [index + 10], latestOperationId: index + 10,
   verdictBasis: "whole batch",
 }))
 
+const versions = makeVersions(5)
+
 const section = {
   subjects: [{ subject: "Orders", database: "shop", engine: "SqlServer", groups: [{ fingerprint: "fp-1", label: "1 cases: @CustomerId = 9001",
-    subject: "Orders", database: "shop", defaultA: "v0", defaultB: "v39", scopes: [{ scope: "whole query", defaultA: "v0", defaultB: "v39", versions }] }] }],
+    subject: "Orders", database: "shop", defaultA: "v0", defaultB: "v4", scopes: [{ scope: "whole query", defaultA: "v0", defaultB: "v4", versions }] }] }],
   unassigned: [{ operationId: 999, startedAt: "2026-01-01T00:00:00Z", status: "succeeded" }],
 }
 const sectionWithChoices = {
@@ -20,14 +23,14 @@ const sectionWithChoices = {
   subjects: [{ ...section.subjects[0]!, groups: [
     ...section.subjects[0]!.groups,
     { ...section.subjects[0]!.groups[0]!, fingerprint: "fp-2", label: "2 cases", scopes: [
-      { scope: "fragment A", defaultA: "v4", defaultB: "v9", versions: versions.slice(4, 10) },
-      { scope: "whole query", defaultA: "v0", defaultB: "v39", versions },
+      { scope: "fragment A", defaultA: "v2", defaultB: "v3", versions: versions.slice(2, 4) },
+      { scope: "whole query", defaultA: "v0", defaultB: "v4", versions },
     ] },
   ] }],
 }
 
 const comparison = {
-  a: "v0", b: "v39", basis: "MeasuredTogether", operationId: 214, equivalenceLabel: "results equivalent (direct)",
+  a: "v0", b: "v4", basis: "MeasuredTogether", operationId: 214, equivalenceLabel: "results equivalent (direct)",
   cases: [{ id: "case-1", label: "@CustomerId = 9001", outcome: "worse" }], selectedCase: "all", aggregate: "sum", coverageLabel: "",
   mixed: null, tables: [{ table: "dbo.Orders", scansBefore: 1, scansAfter: 2, readsBefore: 100, readsAfter: 120, change: "+20%" }],
   collapsed: null, elapsed: { beforeMs: 10, afterMs: 12, policyVerdict: null, differentRun: false },
@@ -65,7 +68,7 @@ test("puts the optimization section first, preserves scope defaults and lists un
   const allOperations = screen.getByText(/^Operations \(\d+\)$/)
   expect(screen.getByRole("heading", { name: "Optimization" }).compareDocumentPosition(allOperations) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(await screen.findByRole("radio", { name: "A v0" })).toBeChecked()
-  expect(await screen.findByRole("radio", { name: "B v39" })).toBeChecked()
+  expect(await screen.findByRole("radio", { name: "B v4" })).toBeChecked()
   await userEvent.click(screen.getByRole("tab", { name: "IO" }))
   expect(screen.getAllByText("basis: whole batch").length).toBeGreaterThan(0)
   expect(screen.queryByText("Comparison evidence and scripts")).not.toBeInTheDocument()
@@ -87,20 +90,26 @@ test.each(["", "Orders"])("omits blank metadata and adjacent separators for subj
   await waitFor(() => expect(document.querySelector(".optimization-card > div p")?.textContent).toBe(subject ? "Orders · whole query" : "whole query"))
 })
 
-test("renders forty versions and updates the URL when a version picker changes", async () => {
+test("version pickers update the URL and keep A and B independent", async () => {
+  const subject = section.subjects[0]!
+  const group = subject.groups[0]!
+  const pickerGroup = {
+    ...group, defaultB: "v3",
+    scopes: [{ ...group.scopes[0]!, defaultB: "v3", versions: makeVersions(4) }],
+  }
   stubSession({
     "/api/sessions/7": sessionWithCompare(true),
     "/api/sessions/7/sql": { hash: "", text: null, tooLarge: false },
-    "/api/sessions/7/optimization": section,
-    "/api/sessions/7/optimization/compare": comparison,
+    "/api/sessions/7/optimization": { ...section, subjects: [{ ...subject, groups: [pickerGroup] }] },
+    "/api/sessions/7/optimization/compare": { ...comparison, b: "v3" },
   })
   const { router } = renderApp("/sessions/7")
   const table = await screen.findByRole("table", { name: "Orders-shop versions" })
-  expect(within(table).getAllByRole("row")).toHaveLength(41)
+  expect(within(table).getAllByRole("row")).toHaveLength(5)
   expect(screen.getByText("whole query")).toBeInTheDocument()
   await userEvent.click(within(table).getByRole("radio", { name: "A v1" }))
   await screen.findByRole("radio", { name: "A v1", checked: true })
-  expect(router.state.location.search).toMatchObject({ a: "v1", b: "v39", subject: "Orders", db: "shop", group: "fp-1" })
+  expect(router.state.location.search).toMatchObject({ a: "v1", b: "v3", subject: "Orders", db: "shop", group: "fp-1" })
   await userEvent.click(within(table).getByRole("radio", { name: "B v2" }))
   expect(within(table).getByRole("radio", { name: "A v1" })).toBeChecked()
   expect(within(table).getByRole("radio", { name: "B v2" })).toBeChecked()
@@ -163,13 +172,13 @@ test("hides one-option controls and gives each subject its own accessible select
 test("keeps B unset when the selected scope has no qualified default", async () => {
   const scoped = { ...sectionWithChoices, subjects: [{ ...sectionWithChoices.subjects[0]!, groups: [{
     ...sectionWithChoices.subjects[0]!.groups[1]!,
-    scopes: [{ scope: "fragment A", defaultA: "v4", defaultB: null, versions: versions.slice(4, 10) }, sectionWithChoices.subjects[0]!.groups[1]!.scopes[1]!],
+    scopes: [{ scope: "fragment A", defaultA: "v2", defaultB: null, versions: versions.slice(2, 4) }, sectionWithChoices.subjects[0]!.groups[1]!.scopes[1]!],
   }] }] }
   const calls = stubSession({ "/api/sessions/7": sessionWithCompare(true), "/api/sessions/7/sql": { hash: "", text: null, tooLarge: false }, "/api/sessions/7/optimization": scoped })
   renderApp("/sessions/7?subject=Orders&db=shop&group=fp-2&scope=fragment%20A")
-  expect(await screen.findByRole("radio", { name: "A v4" })).toBeChecked()
-  expect(screen.getByText("Select a version for B to compare it with v4.")).toBeInTheDocument()
-  expect(screen.getByRole("radio", { name: "B v9" })).not.toBeChecked()
+  expect(await screen.findByRole("radio", { name: "A v2" })).toBeChecked()
+  expect(screen.getByText("Select a version for B to compare it with v2.")).toBeInTheDocument()
+  expect(screen.getByRole("radio", { name: "B v3" })).not.toBeChecked()
   expect(calls.some(call => call.includes("/optimization/compare"))).toBe(false)
 })
 
@@ -247,13 +256,6 @@ test("same version labels in different groups remain distinct selections", async
   expect(candidates[0]).not.toBeChecked()
 })
 
-test("stale group B resets to the selected group defaults", async () => {
-  const calls = stubSession({ "/api/sessions/7": sessionWithCompare(true), "/api/sessions/7/optimization": section, "/api/sessions/7/optimization/compare": comparison })
-  renderApp("/sessions/7?subject=Orders&db=shop&group=fp-1&groupB=missing&scope=whole%20query&a=v1&b=v3")
-  expect(await screen.findByRole("radio", { name: "B v39", checked: true })).toBeInTheDocument()
-  expect(calls.some(call => call.includes("groupB=missing"))).toBe(false)
-})
-
 test("scope picker includes scopes from every conditions group", async () => {
   stubSession({ "/api/sessions/7": sessionWithCompare(true), "/api/sessions/7/optimization": sectionWithChoices, "/api/sessions/7/optimization/compare": comparison })
   renderApp("/sessions/7?subject=Orders&db=shop&group=fp-1")
@@ -266,7 +268,7 @@ test("404 for a stale cross-group selection resets B to group defaults", async (
     "/api/sessions/7/optimization/compare": (url: URL) => url.searchParams.has("groupB") ? new Response("", { status: 404 }) : new Response(JSON.stringify(comparison), { status: 200 }) })
   const { router } = renderApp("/sessions/7?subject=Orders&db=shop&group=fp-1&groupB=fp-2&scope=whole%20query&a=v1&b=v3")
   await waitFor(() => expect(router.state.location.search.groupB).toBeUndefined(), { timeout: 12000 })
-  expect(await screen.findAllByRole("radio", { name: /^B v39/, checked: true })).toHaveLength(1)
+  expect(await screen.findAllByRole("radio", { name: /^B v4/, checked: true })).toHaveLength(1)
   expect(router.state.location.search.a).toBe("v1")
   expect(calls.some(call => call.includes("groupB=fp-2"))).toBe(true)
 })
@@ -287,9 +289,11 @@ test("selecting a nondefault A in another group keeps it when B is unset", async
 })
 
 test("invalid B recovery preserves a valid explicit A", async () => {
-  stubSession({ "/api/sessions/7": sessionWithCompare(true), "/api/sessions/7/optimization": section, "/api/sessions/7/optimization/compare": comparison })
+  const calls = stubSession({ "/api/sessions/7": sessionWithCompare(true), "/api/sessions/7/optimization": section, "/api/sessions/7/optimization/compare": comparison })
   const { router } = renderApp("/sessions/7?subject=Orders&db=shop&group=fp-1&groupB=missing&scope=whole%20query&a=v1&b=v3")
   await waitFor(() => expect(router.state.location.search.groupB).toBeUndefined())
   expect(router.state.location.search.a).toBe("v1")
   expect(await screen.findByRole("radio", { name: "A v1", checked: true })).toBeInTheDocument()
+  expect(screen.getByRole("radio", { name: "B v4", checked: true })).toBeInTheDocument()
+  expect(calls.some(call => call.includes("groupB=missing"))).toBe(false)
 })

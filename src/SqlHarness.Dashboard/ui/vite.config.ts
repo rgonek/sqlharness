@@ -38,7 +38,7 @@ export default defineConfig({
     css: false,
     restoreMocks: true,
     pool: isWindows ? "vmForks" : "forks",
-    maxWorkers: isWindows ? 4 : 1,
+    maxWorkers: 1,
     // StatsPage interactions exceed Vitest's 5s default on the Linux gate.
     testTimeout: 20_000,
   },

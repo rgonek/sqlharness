@@ -160,15 +160,17 @@ function Start-BackgroundGateStage {
         [Parameter(Mandatory)][string]$LogDirectory,
         [Parameter(Mandatory)][string]$FilePath,
         [string[]]$Arguments = @(),
-        [string]$WorkingDirectory
+        [string]$WorkingDirectory,
+        [hashtable]$EnvironmentVariables
     )
 
-    # The command is a native executable rather than a scriptblock because the only
-    # overlapped stage is `npm run check`: a scriptblock would make the caller capture
-    # and redirect its own output, which is the part that has to be shared.
+    # Native processes let the shared stage helper own both output pipes.
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = Resolve-GateStageExecutable -FilePath $FilePath
     foreach ($argument in $Arguments) { $null = $startInfo.ArgumentList.Add($argument) }
+    if ($EnvironmentVariables) {
+        foreach ($entry in $EnvironmentVariables.GetEnumerator()) { $startInfo.Environment[$entry.Key] = $entry.Value }
+    }
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
@@ -185,7 +187,6 @@ function Start-BackgroundGateStage {
     # already gathered.
     try {
         $script:BackgroundGateStages[$process.Id] = [pscustomobject]@{
-            Stopwatch      = [System.Diagnostics.Stopwatch]::StartNew()
             StandardOutput = $process.StandardOutput.ReadToEndAsync()
             StandardError  = $process.StandardError.ReadToEndAsync()
         }
@@ -227,7 +228,6 @@ function Complete-BackgroundGateStage {
         $Process.WaitForExit()
         $stdout = $state.StandardOutput.GetAwaiter().GetResult()
         $stderr = $state.StandardError.GetAwaiter().GetResult()
-        $state.Stopwatch.Stop()
 
         if (-not (Test-Path -LiteralPath $LogDirectory)) {
             New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
@@ -242,7 +242,7 @@ function Complete-BackgroundGateStage {
         $result = [pscustomobject]@{
             Name       = $Name
             ExitCode   = [int]$Process.ExitCode
-            Seconds    = [Math]::Round($state.Stopwatch.Elapsed.TotalSeconds, 1)
+            Seconds    = [Math]::Round(($Process.ExitTime.ToUniversalTime() - $Process.StartTime.ToUniversalTime()).TotalSeconds, 1)
             LogPath    = $logPath
             Skipped    = $false
             SkipReason = $null
@@ -428,7 +428,8 @@ function Format-Duration {
     param([Parameter(Mandatory)][double]$Seconds)
 
     if ($Seconds -lt 60) { return ('{0:0.0}s' -f $Seconds) }
-    return ('{0}m{1:00}s' -f [Math]::Floor($Seconds / 60), [int]($Seconds % 60))
+    $roundedSeconds = [Math]::Round($Seconds)
+    return ('{0}m{1:00}s' -f [Math]::Floor($roundedSeconds / 60), ($roundedSeconds % 60))
 }
 
 function Get-StageLine {

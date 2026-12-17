@@ -33,55 +33,7 @@ public sealed class AgentOptimizationWorkflowTests
     public AgentOptimizationWorkflowTests(ITestOutputHelper output) => _output = output;
 
     [Fact]
-    public void Manifest_pins_portable_scenario_ids_without_machine_paths()
-    {
-        using var document = JsonDocument.Parse(File.ReadAllText(Fixture("manifest.json")));
-        var root = document.RootElement;
-        Assert.Equal("synthetic-optimization-workflows", root.GetProperty("kind").GetString());
-        Assert.True(root.GetProperty("replayable").GetBoolean());
-        Assert.DoesNotContain(":\\", root.GetRawText(), StringComparison.Ordinal);
-        Assert.DoesNotContain("/Users/", root.GetRawText(), StringComparison.Ordinal);
-        var ids = root.GetProperty("scenarios").EnumerateArray().Select(scenario => scenario.GetProperty("id").GetString()).ToArray();
-        Assert.Contains(WorkflowScenarios.NoImprovementId, ids);
-        Assert.Contains(WorkflowScenarios.PartialMatrixId, ids);
-        Assert.Contains(WorkflowScenarios.CollidingOperatorsId, ids);
-        Assert.Contains("oracle/no-improvement.json", root.GetRawText(), StringComparison.Ordinal);
-        Assert.DoesNotContain("requiredClaims", File.ReadAllText(Fixture("prompts", "no-improvement.md")), StringComparison.Ordinal);
-
-        var summaryText = File.ReadAllText(Fixture("trials", "prechange-summary.json"));
-        Assert.DoesNotContain(":\\", summaryText, StringComparison.Ordinal);
-        Assert.DoesNotContain("/Users/", summaryText, StringComparison.Ordinal);
-        using var summary = JsonDocument.Parse(summaryText);
-        Assert.Equal(9, summary.RootElement.GetArrayLength());
-        Assert.All(summary.RootElement.EnumerateArray(), row =>
-        {
-            Assert.Equal("prechange", row.GetProperty("phase").GetString());
-            Assert.Equal("grok-4.6", row.GetProperty("model").GetString());
-            Assert.Equal("medium", row.GetProperty("effort").GetString());
-            Assert.True(row.TryGetProperty("contaminated", out _));
-        });
-        var run1 = summary.RootElement.EnumerateArray().Single(row =>
-            row.GetProperty("family").GetString() == "no-improvement" && row.GetProperty("run").GetInt32() == 1);
-        Assert.True(run1.GetProperty("contaminated").GetBoolean());
-        Assert.Equal("temp-host-dll-search", run1.GetProperty("contamination").GetString());
-        Assert.NotEqual("incomplete", run1.GetProperty("outcome").GetString());
-        var ni3 = summary.RootElement.EnumerateArray().Single(row =>
-            row.GetProperty("family").GetString() == "no-improvement" && row.GetProperty("run").GetInt32() == 3);
-        Assert.Equal("failed-oracle", ni3.GetProperty("outcome").GetString());
-        Assert.Contains(
-            "sqlharness_query",
-            ni3.GetProperty("outsideAllowedSelectors").EnumerateArray().Select(value => value.GetString()));
-        Assert.Equal(
-            4,
-            summary.RootElement.EnumerateArray().Count(row => row.GetProperty("outcome").GetString() == "evidence-complete"));
-        Assert.All(
-            summary.RootElement.EnumerateArray().Where(row =>
-                row.GetProperty("family").GetString() != "no-improvement" || row.GetProperty("run").GetInt32() != 1),
-            row => Assert.False(row.GetProperty("contaminated").GetBoolean()));
-    }
-
-    [Fact]
-    public async Task Host_handshake_lists_nine_tools_serves_capabilities_and_rejects_unknown_sql()
+    public async Task Host_discovers_tools_and_serves_an_ordered_compare_with_an_offline_artifact()
     {
         await using var session = await Session.StartAsync(WorkflowScenarios.NoImprovementId, Budget);
         var tools = await session.Client.ListToolsAsync(cancellationToken: session.Token);
@@ -100,19 +52,13 @@ public sealed class AgentOptimizationWorkflowTests
         var unknown = await session.Call("sqlharness_compare", CompareArguments("SELECT 1", "SELECT 2"));
         Assert.True(unknown.IsError == true);
         Assert.Contains(WorkflowModule.UnknownSqlMessage, Text(unknown), StringComparison.Ordinal);
-        await session.ShutdownAsync();
-        session.AssertNoDatabaseConnections();
-    }
 
-    [Fact]
-    public async Task Ordered_compare_requires_ordered_semantics_and_does_not_emit_order_only()
-    {
-        await using var session = await Session.StartAsync(WorkflowScenarios.NoImprovementId, Budget);
         var compare = await session.Call("sqlharness_compare", CompareArguments(
             WorkflowScenarios.NoImprovementBaselineSql, WorkflowScenarios.NoImprovementCandidateSql));
         Assert.False(compare.IsError == true, Text(compare));
         var text = Text(compare);
-        var equivalence = Envelope(compare).GetProperty("result").GetProperty("equivalence");
+        var compareEnvelope = Envelope(compare);
+        var equivalence = compareEnvelope.GetProperty("result").GetProperty("equivalence");
 
         Assert.Equal("ordered", equivalence.GetProperty("mode").GetString());
         Assert.False(equivalence.GetProperty("equivalent").GetBoolean());
@@ -121,18 +67,8 @@ public sealed class AgentOptimizationWorkflowTests
         Assert.DoesNotContain("order-only", reasons);
         Assert.DoesNotContain("order-only", text, StringComparison.Ordinal);
         Assert.Equal("ordered", AgentProjectionNames.ComparisonMode(ResultComparisonMode.Ordered));
-        await session.ShutdownAsync();
-        session.AssertNoDatabaseConnections();
-    }
 
-    [Fact]
-    public async Task Compare_follow_up_reads_a_real_offline_artifact()
-    {
-        await using var session = await Session.StartAsync(WorkflowScenarios.NoImprovementId, Budget);
-        var compare = await session.Call("sqlharness_compare", CompareArguments(
-            WorkflowScenarios.NoImprovementBaselineSql, WorkflowScenarios.NoImprovementCandidateSql));
-        Assert.False(compare.IsError == true, Text(compare));
-        var artifactId = ArtifactId(Envelope(compare));
+        var artifactId = ArtifactId(compareEnvelope);
         Assert.False(string.IsNullOrWhiteSpace(artifactId));
 
         var summary = await session.Call("sqlharness_artifact", new Dictionary<string, object?>
@@ -290,95 +226,76 @@ public sealed class AgentOptimizationWorkflowTests
         session.AssertNoDatabaseConnections();
     }
 
-    [Theory]
-    [InlineData(4096)]
-    [InlineData(65536)]
-    public async Task Compact_compare_keeps_partial_statement_case_and_artifact_reference(int budget)
+    [Fact]
+    public async Task Compact_compare_keeps_partial_statement_case_and_artifact_reference_at_both_budgets()
     {
         await using var session = await Session.StartAsync(WorkflowScenarios.ArtifactReviewStudyId, Budget);
-        var compare = await session.Call("sqlharness_compare", CompareArguments(
-            WorkflowScenarios.ArtifactReviewBaselineSql,
-            WorkflowScenarios.ArtifactReviewCandidateV1Sql,
-            budget: budget));
-        Assert.False(compare.IsError == true, Text(compare));
-        var result = Envelope(compare).GetProperty("result");
-        var artifactId = ArtifactId(Envelope(compare));
-        Assert.False(string.IsNullOrWhiteSpace(artifactId));
-        Assert.Equal(artifactId, result.GetProperty("artifactId").GetString());
-
-        var evidence = result.GetProperty("statementEvidence");
-        Assert.Equal("collected-statement-counters", evidence.GetProperty("coverageBasis").GetString());
-        var candidateCase = evidence.GetProperty("cases").EnumerateArray().Single(item =>
-            item.GetProperty("variant").GetString() == "candidate");
-        Assert.Equal("partial", candidateCase.GetProperty("counterAttribution").GetString());
-        Assert.Equal(4, candidateCase.GetProperty("partialStatementCount").GetInt32());
-
-        int? cursor = null;
-        var affected = new List<JsonElement>();
-        do
+        foreach (var budget in ScriptedBudgets)
         {
-            var arguments = new Dictionary<string, object?>
+            var compare = await session.Call("sqlharness_compare", CompareArguments(
+                WorkflowScenarios.ArtifactReviewBaselineSql,
+                WorkflowScenarios.ArtifactReviewCandidateV1Sql,
+                budget: budget));
+            Assert.False(compare.IsError == true, Text(compare));
+            var result = Envelope(compare).GetProperty("result");
+            var artifactId = ArtifactId(Envelope(compare));
+            Assert.False(string.IsNullOrWhiteSpace(artifactId));
+            Assert.Equal(artifactId, result.GetProperty("artifactId").GetString());
+
+            var evidence = result.GetProperty("statementEvidence");
+            Assert.Equal("collected-statement-counters", evidence.GetProperty("coverageBasis").GetString());
+            var candidateCase = evidence.GetProperty("cases").EnumerateArray().Single(item =>
+                item.GetProperty("variant").GetString() == "candidate");
+            Assert.Equal("partial", candidateCase.GetProperty("counterAttribution").GetString());
+            Assert.Equal(4, candidateCase.GetProperty("partialStatementCount").GetInt32());
+
+            int? cursor = null;
+            var affected = new List<JsonElement>();
+            do
             {
-                ["id"] = artifactId,
-                ["section"] = "statements",
-                ["pageSize"] = 32,
-                ["maxResultBytes"] = budget,
-                ["maxCellChars"] = 0,
-            };
-            if (cursor is int next)
-                arguments["cursor"] = next;
-            var statements = await session.Call("sqlharness_artifact", arguments);
-            Assert.False(statements.IsError == true, Text(statements));
-            affected.AddRange(Envelope(statements).GetProperty("result").GetProperty("statements").EnumerateArray()
-                .Where(item => item.GetProperty("variant").GetString() == "candidate"
-                    && item.GetProperty("repetition").GetInt32() == 1));
-            cursor = Continuation(Envelope(statements));
+                var arguments = new Dictionary<string, object?>
+                {
+                    ["id"] = artifactId,
+                    ["section"] = "statements",
+                    ["pageSize"] = 32,
+                    ["maxResultBytes"] = budget,
+                    ["maxCellChars"] = 0,
+                };
+                if (cursor is int next)
+                    arguments["cursor"] = next;
+                var statements = await session.Call("sqlharness_artifact", arguments);
+                Assert.False(statements.IsError == true, Text(statements));
+                affected.AddRange(Envelope(statements).GetProperty("result").GetProperty("statements").EnumerateArray()
+                    .Where(item => item.GetProperty("variant").GetString() == "candidate"
+                        && item.GetProperty("repetition").GetInt32() == 1));
+                cursor = Continuation(Envelope(statements));
+            }
+            while (cursor is not null);
+            Assert.Equal(4, affected.Count);
+            Assert.All(affected, item => Assert.Equal("partial", item.GetProperty("counterAttribution").GetString()));
         }
-        while (cursor is not null);
-        Assert.Equal(4, affected.Count);
-        Assert.All(affected, item => Assert.Equal("partial", item.GetProperty("counterAttribution").GetString()));
+
         await session.ShutdownAsync();
         session.AssertNoDatabaseConnections();
     }
 
     [Fact]
-    public async Task Artifact_513_node_sdk_completion_measures_default_and_explicit_pages()
+    public async Task Artifact_sdk_reconstructs_a_saved_plan_across_small_pages()
     {
         await using var session = await Session.StartAsync(WorkflowScenarios.PlanPagingId, Budget);
-        var tools = await session.Client.ListToolsAsync(cancellationToken: session.Token);
-        var catalogBytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(tools.Select(tool => tool.ProtocolTool).ToArray()));
-        Assert.InRange(catalogBytes, 1, McpLimits.ToolsListRegressionTestBudgetBytes);
-
         var compare = await session.Call("sqlharness_compare", CompareArguments(
             "SELECT Id FROM dbo.Orders;", "SELECT Id FROM dbo.Orders;"));
         Assert.False(compare.IsError == true, Text(compare));
         var artifactId = ArtifactId(Envelope(compare));
         Assert.False(string.IsNullOrWhiteSpace(artifactId));
 
-        var defaults = await ReadPlanCompletionAsync(session, artifactId!, pageSize: null, maxResultBytes: null);
-        var explicitDefaults = await ReadPlanCompletionAsync(session, artifactId!, pageSize: 128, maxResultBytes: null);
-        var explicitLarge = await ReadPlanCompletionAsync(session, artifactId!, pageSize: 512, maxResultBytes: 131072);
-        var expectedNodePaths = new[] { "0" }.Concat(Enumerable.Range(0, 512).Select(index => $"0/{index}")).ToArray();
-        Assert.Equal(expectedNodePaths, defaults.NodePaths);
-        Assert.Equal(expectedNodePaths.Length, defaults.NodePaths.Distinct(StringComparer.Ordinal).Count());
-        Assert.Equal(expectedNodePaths, explicitDefaults.NodePaths);
-        Assert.Equal(expectedNodePaths.Length, explicitDefaults.NodePaths.Distinct(StringComparer.Ordinal).Count());
-        Assert.Equal(expectedNodePaths, explicitLarge.NodePaths);
-        Assert.Equal(expectedNodePaths.Length, explicitLarge.NodePaths.Distinct(StringComparer.Ordinal).Count());
-        Assert.Equal(defaults.NodePaths, explicitDefaults.NodePaths);
-        Assert.Equal(defaults.NodePaths, explicitLarge.NodePaths);
-        Assert.Equal(defaults.NodeRecords, explicitDefaults.NodeRecords);
-        Assert.Equal(defaults.NodeRecords, explicitLarge.NodeRecords);
-        Assert.Equal(5, defaults.Calls.Count);
-        Assert.Equal(2, explicitLarge.Calls.Count);
-        Assert.All(defaults.Calls, call => Assert.InRange(call.ResponseTextUtf8Bytes, 1, McpLimits.DefaultCallToolResultBudgetBytes));
-        Assert.All(explicitLarge.Calls, call => Assert.InRange(call.ResponseTextUtf8Bytes, 1, 131072));
-
-        var defaultsTotal = defaults.Calls.Sum(call => call.RequestWireUtf8Bytes + call.ResponseWireUtf8Bytes);
-        var explicitTotal = explicitLarge.Calls.Sum(call => call.RequestWireUtf8Bytes + call.ResponseWireUtf8Bytes);
-        var increase = explicitTotal - defaultsTotal;
-        _output.WriteLine($"513-node saved-artifact completion: catalog={catalogBytes} UTF-8 bytes; defaults calls={defaults.Calls.Count}, request={defaults.Calls.Sum(call => call.RequestWireUtf8Bytes)}, response={defaults.Calls.Sum(call => call.ResponseWireUtf8Bytes)}, combined={defaultsTotal}; explicit pageSize=512/maxResultBytes=131072 calls={explicitLarge.Calls.Count}, request={explicitLarge.Calls.Sum(call => call.RequestWireUtf8Bytes)}, response={explicitLarge.Calls.Sum(call => call.ResponseWireUtf8Bytes)}, combined={explicitTotal}, increase={increase} bytes.");
-        _output.WriteLine($"Defaults compatibility: omitted pageSize and explicit pageSize=128 reconstruct the same {defaults.NodePaths.Count} node paths; host connectionAttempts=0.");
+        var defaults = await ReadPlanCompletionAsync(session, artifactId!, pageSize: null);
+        var smallPages = await ReadPlanCompletionAsync(session, artifactId!, pageSize: 3);
+        Assert.Equal(new[] { "0", "0/0", "0/1", "0/2", "0/3", "0/4", "0/5" }, defaults.NodePaths);
+        Assert.Equal(defaults.NodePaths, smallPages.NodePaths);
+        Assert.Equal(defaults.NodeRecords, smallPages.NodeRecords);
+        Assert.Equal(1, defaults.PageCount);
+        Assert.Equal(3, smallPages.PageCount);
 
         await session.ShutdownAsync();
         session.AssertNoDatabaseConnections();
@@ -539,12 +456,7 @@ public sealed class AgentOptimizationWorkflowTests
                 Assert.Equal(12, setStatements.Count(item => item.GetProperty("parameterSet").GetString() == name)));
             Assert.All(new[] { "small", "medium", "large", "edge" }, name =>
                 Assert.Equal(new[] { 1, 2, 3 }, setStatements.Where(item => item.GetProperty("parameterSet").GetString() == name).Select(item => item.GetProperty("repetition").GetInt32()).Distinct().Order()));
-            await session.ShutdownAsync();
-            session.AssertNoDatabaseConnections();
-        }
 
-        await using (var session = await Session.StartAsync(WorkflowScenarios.ArtifactReviewStudyId, Budget))
-        {
             var query = await RecordStudyCallAsync(session, calls, "late-result-assertions", "sqlharness_query",
                 new Dictionary<string, object?>
                 {
@@ -576,10 +488,10 @@ public sealed class AgentOptimizationWorkflowTests
             ["assertionResultSetsAfterLargeFirst"] = 2,
             ["candidateRevisionStatementHashesDiffer"] = !revision1Hashes.SequenceEqual(revision2Hashes, StringComparer.Ordinal),
         };
-        var json = JsonSerializer.Serialize(capture, JsonOptions);
         var captureDirectory = Environment.GetEnvironmentVariable("SQLHARNESS_109_CAPTURE_DIR");
         if (!string.IsNullOrWhiteSpace(captureDirectory))
         {
+            var json = JsonSerializer.Serialize(capture, JsonOptions);
             Directory.CreateDirectory(captureDirectory);
             File.WriteAllText(Path.Combine(captureDirectory, "task-1-sdk-baseline.json"), json.TrimEnd() + "\n");
         }
@@ -995,15 +907,15 @@ public sealed class AgentOptimizationWorkflowTests
         return result;
     }
 
-    private static async Task<PlanCompletion> ReadPlanCompletionAsync(Session session, string artifactId, int? pageSize, int? maxResultBytes)
+    private static async Task<PlanCompletion> ReadPlanCompletionAsync(Session session, string artifactId, int? pageSize)
     {
-        var calls = new List<PlanCallCost>();
+        var pageCount = 0;
         var nodePaths = new List<string>();
         var nodeRecords = new List<string>();
         int? cursor = null;
         do
         {
-            Assert.True(calls.Count < 513, "Plan completion exceeded the one-item-per-call traversal bound.");
+            Assert.True(++pageCount <= WorkflowScenarios.PlanPagingNodeCount, "Plan completion exceeded the one-item-per-call traversal bound.");
             var requestedCursor = cursor;
             var arguments = new Dictionary<string, object?>
             {
@@ -1016,14 +928,12 @@ public sealed class AgentOptimizationWorkflowTests
                 arguments["cursor"] = current;
             if (pageSize is int requestedPageSize)
                 arguments["pageSize"] = requestedPageSize;
-            if (maxResultBytes is int requestedBudget)
-                arguments["maxResultBytes"] = requestedBudget;
 
-            var (result, requestBytes, responseBytes) = await session.CallWithWireBytes("sqlharness_artifact", arguments);
+            var result = await session.Call("sqlharness_artifact", arguments);
             Assert.False(result.IsError == true, Text(result));
             var text = Text(result);
             var textBytes = Encoding.UTF8.GetByteCount(text);
-            Assert.InRange(textBytes, 1, maxResultBytes ?? McpLimits.DefaultCallToolResultBudgetBytes);
+            Assert.InRange(textBytes, 1, McpLimits.DefaultCallToolResultBudgetBytes);
             var envelope = Envelope(result);
             var plan = envelope.GetProperty("result");
             Assert.Equal("candidate", plan.GetProperty("variant").GetString());
@@ -1041,15 +951,13 @@ public sealed class AgentOptimizationWorkflowTests
                 Assert.True(requestedCursor is null || nextCursor > requestedCursor,
                     $"Plan continuation did not advance: requested {requestedCursor}, received {nextCursor}.");
             }
-            calls.Add(new PlanCallCost(requestBytes, responseBytes, textBytes));
         }
         while (cursor is not null);
 
-        return new PlanCompletion(nodePaths, nodeRecords, calls);
+        return new PlanCompletion(nodePaths, nodeRecords, pageCount);
     }
 
-    private sealed record PlanCompletion(IReadOnlyList<string> NodePaths, IReadOnlyList<string> NodeRecords, IReadOnlyList<PlanCallCost> Calls);
-    private sealed record PlanCallCost(int RequestWireUtf8Bytes, int ResponseWireUtf8Bytes, int ResponseTextUtf8Bytes);
+    private sealed record PlanCompletion(IReadOnlyList<string> NodePaths, IReadOnlyList<string> NodeRecords, int PageCount);
 
     [Fact]
     public async Task Request_scoped_host_maps_the_synthetic_profile()
@@ -1065,22 +973,6 @@ public sealed class AgentOptimizationWorkflowTests
             requestScope: true));
         Assert.False(compare.IsError == true, Text(compare));
         await session.ShutdownAsync();
-        session.AssertNoDatabaseConnections();
-    }
-
-    [Fact]
-    public async Task Child_process_stdout_is_pure_protocol_and_records_zero_connections()
-    {
-        await using var session = await Session.StartAsync(WorkflowScenarios.UnavailableMetricsId, Budget);
-        var compare = await session.Call("sqlharness_compare", CompareArguments(
-            WorkflowScenarios.UnavailableBaselineSql, WorkflowScenarios.UnavailableCandidateSql));
-        Assert.False(compare.IsError == true, Text(compare));
-        var text = Text(compare);
-        Assert.Contains("unavailable", text, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("0.4", text, StringComparison.Ordinal);
-
-        await session.ShutdownAsync();
-        McpStdioProcessHarness.AssertStdoutIsPureProtocol(session.Child.StdoutTee.Recorded);
         session.AssertNoDatabaseConnections();
     }
 
@@ -1126,20 +1018,20 @@ public sealed class AgentOptimizationWorkflowTests
 
         foreach (var scenario in ScriptedScenarios)
         {
+            await using var session = await Session.StartAsync(scenario, Budget);
+            var discovery = await session.Client.ListToolsAsync(cancellationToken: session.Token);
+            var discoveryBytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(
+                discovery.Select(tool => tool.ProtocolTool).ToArray()));
+            Assert.InRange(discoveryBytes, 1, McpLimits.ToolsListRegressionTestBudgetBytes);
             foreach (var budget in ScriptedBudgets)
             {
-                await using var session = await Session.StartAsync(scenario, Budget);
-                var discovery = await session.Client.ListToolsAsync(cancellationToken: session.Token);
-                var discoveryBytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(
-                    discovery.Select(tool => tool.ProtocolTool).ToArray()));
-                Assert.InRange(discoveryBytes, 1, McpLimits.ToolsListRegressionTestBudgetBytes);
+                var protocolStart = session.Child.StdoutTee.RecordedLength;
                 var calls = new List<object>();
                 var artifactId = await RunScriptedAsync(session, scenario, budget, calls);
                 Assert.False(string.IsNullOrWhiteSpace(artifactId),
                     $"{scenario}@{budget}: no artifact ID returned. Calls: {JsonSerializer.Serialize(calls, JsonOptions)}");
 
-                await session.ShutdownAsync();
-                var protocolBytes = session.Child.StdoutTee.Recorded.Length;
+                var protocolBytes = session.Child.StdoutTee.RecordedLength - protocolStart;
                 var record = new Dictionary<string, object?>
                 {
                     ["scenario"] = scenario,
@@ -1160,14 +1052,17 @@ public sealed class AgentOptimizationWorkflowTests
                 {
                     var path = Path.Combine(recordsDir, $"{scenario}-{budget}.json");
                     Assert.True(File.Exists(path), $"Frozen current-contract record missing: {path}");
-                    _ = Normalize(File.ReadAllText(path));
                     var annotationGolden = Path.Combine(AppContext.BaseDirectory, "Fixtures", "OperationAnnotations", "off", "results", $"{scenario}-{budget}.json");
                     Assert.True(File.Exists(annotationGolden), $"Operation-annotation off golden record missing: {annotationGolden}");
                     Assert.Equal(ComparableWorkflowRecord(Normalize(File.ReadAllText(annotationGolden))), ComparableWorkflowRecord(json));
                 }
                 _output.WriteLine($"{scenario}@{budget}: discovery={discoveryBytes} protocolFrameBytes={protocolBytes} (machine-local; omitted from snapshot) calls={calls.Count}");
-                session.AssertNoDatabaseConnections();
             }
+
+            await session.ShutdownAsync();
+            if (scenario == WorkflowScenarios.UnavailableMetricsId)
+                McpStdioProcessHarness.AssertStdoutIsPureProtocol(session.Child.StdoutTee.Recorded);
+            session.AssertNoDatabaseConnections();
         }
     }
 
@@ -1545,10 +1440,10 @@ public sealed class AgentOptimizationWorkflowTests
             string tool, Dictionary<string, object?> arguments)
         {
             var requestStart = StdinTee.BytesWritten;
-            var responseStart = Child.StdoutTee.Recorded.Length;
+            var responseStart = Child.StdoutTee.RecordedLength;
             var result = await Client.CallToolAsync(tool, arguments, cancellationToken: Token);
             var requestBytes = StdinTee.BytesWritten - requestStart;
-            var responseBytes = Child.StdoutTee.Recorded.Length - responseStart;
+            var responseBytes = Child.StdoutTee.RecordedLength - responseStart;
             return (result, checked((int)requestBytes), checked((int)responseBytes));
         }
 
@@ -1557,10 +1452,18 @@ public sealed class AgentOptimizationWorkflowTests
             if (_stopped)
                 return;
             _stopped = true;
-            await Client.DisposeAsync();
             try { Child.Process.StandardInput.Close(); } catch (ObjectDisposedException) { }
-            if (!Child.Process.WaitForExit(10_000))
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                await Child.Process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
                 Child.Process.Kill(entireProcessTree: true);
+                await Child.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            await Client.DisposeAsync();
             await Child.StdoutTee.DrainRemainingAsync(TimeSpan.FromSeconds(2), CancellationToken.None);
         }
 

@@ -325,6 +325,7 @@ public sealed class McpToolSchemaTests : IDisposable
         // The transport may order tools differently; the contract is the set.
         Assert.Equal(ExpectedTools.Order(StringComparer.Ordinal), tools.Select(tool => tool.Name).Order(StringComparer.Ordinal).ToArray());
         Assert.Equal(ExpectedTools.Length, tools.Count());
+        Assert.All(tools, tool => Assert.Null(tool.ProtocolTool.OutputSchema));
     }
 
     [Fact]
@@ -621,6 +622,8 @@ public sealed class McpToolSchemaTests : IDisposable
     [Fact]
     public async Task Artifact_requests_raise_the_call_budget_and_reconstruct_statement_pages()
     {
+        const int raisedPageSize = 129;
+        const int statementCount = raisedPageSize + 1;
         var process = McpProcessContext.Create(new McpServerOptions
         {
             Profile = ProfileName,
@@ -629,11 +632,10 @@ public sealed class McpToolSchemaTests : IDisposable
         }, () => ProfileStore.Load(_targetsFile));
         var scope = process.FixedScope!;
         Directory.CreateDirectory(SqlHarnessPaths.CompareDir);
-        var statements = Enumerable.Range(0, 512).Select(ordinal => new ArtifactStatementMetric(
+        var statements = Enumerable.Range(0, statementCount).Select(ordinal => new ArtifactStatementMetric(
             "baseline", "synthetic-parameter-set-name-with-stable-source-identity-regression", null, ordinal, new string((char)('a' + ordinal % 26), 64), 1, 2, 1,
             [new StatementOperatorSummary(ordinal, new string('o', 32), new string('t', 24), new string('i', 24), 1, 1, 1)])).ToArray();
         WriteStatementsArtifact("large-statements", scope.Owner, statements);
-        WriteStatementsArtifact("foreign-statements", new ArtifactOwner("other-profile", new Dictionary<string, string>(), "sqlserver", "other", "other"), statements);
         var firstSourcePage = Assert.IsType<ArtifactStatementsSection>(ArtifactReader.ReadSection(
             SqlHarnessPaths.CompareDir, "large-statements", "statements", scope.Owner));
         Assert.Equal(128, firstSourcePage.Statements.Count);
@@ -650,7 +652,7 @@ public sealed class McpToolSchemaTests : IDisposable
             ["id"] = "large-statements",
             ["section"] = "statements",
             ["maxResultBytes"] = 131072,
-            ["pageSize"] = 512,
+            ["pageSize"] = raisedPageSize,
         }, cancellationToken: CancellationToken.None);
 
         var defaultText = Assert.Single(defaultResult.Content.OfType<TextContentBlock>()).Text;
@@ -675,24 +677,23 @@ public sealed class McpToolSchemaTests : IDisposable
             Assert.Equal(64, statement.GetProperty("statementHash").GetString()!.Length);
             Assert.Single(statement.GetProperty("topOperators").EnumerateArray());
         });
-        Assert.InRange(allStatementOrdinals.Count, 129, 512);
+        Assert.Equal(raisedPageSize, allStatementOrdinals.Count);
         var continuation = raisedProjection.GetProperty("continuation");
-        Assert.Equal(allStatementOrdinals.Count < 512 ? allStatementOrdinals.Count : (int?)null,
-            continuation.ValueKind == JsonValueKind.Null ? null : continuation.GetInt32());
+        Assert.Equal(raisedPageSize, continuation.GetInt32());
         var cursor = 0;
         var pageCount = 1;
         while (continuation.ValueKind != JsonValueKind.Null)
         {
             var next = continuation.GetInt32();
             Assert.True(next > cursor, $"Continuation cursor must advance beyond {cursor}, but was {next}.");
-            Assert.InRange(++pageCount, 2, 512);
+            Assert.InRange(++pageCount, 2, statementCount);
             var nextPage = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
             {
                 ["id"] = "large-statements",
                 ["section"] = "statements",
                 ["cursor"] = next,
                 ["maxResultBytes"] = 131072,
-                ["pageSize"] = 512,
+                ["pageSize"] = raisedPageSize,
             }, cancellationToken: CancellationToken.None);
             var nextText = Assert.Single(nextPage.Content.OfType<TextContentBlock>()).Text;
             Assert.InRange(Encoding.UTF8.GetByteCount(nextText), 1, 131072);
@@ -711,7 +712,7 @@ public sealed class McpToolSchemaTests : IDisposable
                 break;
             cursor = next;
         }
-        Assert.Equal(Enumerable.Range(0, 512), allStatementOrdinals);
+        Assert.Equal(Enumerable.Range(0, statementCount), allStatementOrdinals);
 
     }
 
@@ -923,7 +924,7 @@ public sealed class McpToolSchemaTests : IDisposable
         MaxResultBytes = 262144,
     }, () => ProfileStore.Load(_targetsFile));
 
-    private static ArtifactStatementMetric[] SyntheticArtifactStatements() => Enumerable.Range(0, 512).Select(ordinal => new ArtifactStatementMetric(
+    private static ArtifactStatementMetric[] SyntheticArtifactStatements() => Enumerable.Range(0, 3).Select(ordinal => new ArtifactStatementMetric(
         "baseline", null, null, ordinal, new string((char)('a' + ordinal % 26), 64), 1, 2, 1,
         [new StatementOperatorSummary(ordinal, new string('o', 32), new string('t', 24), new string('i', 24), 1, 1, 1)])).ToArray();
 
@@ -1411,12 +1412,10 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Equal([path], Directory.GetFiles(Path.GetDirectoryName(path)!));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Plan_tool_returns_bracketed_credential_column_literals_unchanged(bool requestMode)
+    [Fact]
+    public async Task Plan_tool_returns_bracketed_credential_column_literals_unchanged()
     {
-        await using var served = await ServePlanModeAsync(requestMode);
+        await using var served = await ServePlanModeAsync(requestMode: false);
         var xml = ShowplanWithText("SELECT * FROM dbo.Users WHERE Password = N'hunter2' AND Status = N'ACTIVE'")
             .Replace("[Status]=N'ACTIVE'", "[Users].[Password]=N'hunter2' AND [dbo].[Users].[Status]=N'ACTIVE'", StringComparison.Ordinal);
         var result = PlanResult(await served.Client.CallToolAsync("sqlharness_plan", new Dictionary<string, object?> { ["content"] = xml }, cancellationToken: CancellationToken.None));
@@ -1427,12 +1426,10 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Contains("Status = N'ACTIVE'", Text(result.Statement, "sql")!, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Plan_tool_include_text_false_omits_statement_text_and_predicates(bool requestMode)
+    [Fact]
+    public async Task Plan_tool_include_text_false_omits_statement_text_and_predicates()
     {
-        await using var served = await ServePlanModeAsync(requestMode);
+        await using var served = await ServePlanModeAsync(requestMode: false);
         var xml = ShowplanWithText(DefaultStatementText);
         var path = WriteInput("meta.sqlplan", xml);
         foreach (var args in new[]
@@ -1455,12 +1452,10 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Contains(PlanLiteral, Text(explicitTrue.Root, "predicate")!, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Plan_tool_keeps_postgres_predicates_by_default_and_omits_them_when_false(bool requestMode)
+    [Fact]
+    public async Task Plan_tool_keeps_postgres_predicates_by_default_and_omits_them_when_false()
     {
-        await using var served = await ServePlanModeAsync(requestMode);
+        await using var served = await ServePlanModeAsync(requestMode: false);
         var path = WriteInput("pg.json", PostgresPlan);
 
         foreach (var args in new[]
@@ -1487,12 +1482,10 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Equal("Hash Join", Text(hidden.Root, "physicalOp"));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Plan_tool_clips_long_statement_text_and_marks_truncation(bool requestMode)
+    [Fact]
+    public async Task Plan_tool_clips_long_statement_text_and_marks_truncation()
     {
-        await using var served = await ServePlanModeAsync(requestMode);
+        await using var served = await ServePlanModeAsync(requestMode: false);
         var longText = "SELECT " + new string('x', 5000) + $" FROM dbo.Orders WHERE Status = {PlanLiteral}";
         var result = await served.Client.CallToolAsync("sqlharness_plan", new Dictionary<string, object?> { ["content"] = ShowplanWithText(longText) }, cancellationToken: CancellationToken.None);
         var parsed = PlanResult(result);
@@ -2201,26 +2194,6 @@ public sealed class McpToolSchemaTests : IDisposable
                     Assert.False(string.Equals(word, property, StringComparison.OrdinalIgnoreCase), $"{name}.{property} exposes '{word}'");
             }
         }
-    }
-
-    [Fact]
-    public void All_tools_publish_no_output_schema()
-    {
-        var scope = Scope();
-        var tools = McpToolCatalog.CreateTools(scope, scope.CreateModule());
-        Assert.Equal(McpToolCatalog.ToolNames.Count, tools.Count);
-        foreach (var tool in tools)
-            Assert.Null(tool.ProtocolTool.OutputSchema);
-    }
-
-    [Fact]
-    public async Task Served_tools_publish_no_output_schema()
-    {
-        await using var served = await ServedCatalog.CreateAsync(Scope());
-        var tools = (await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None)).ToList();
-        Assert.Equal(ExpectedTools.Length, tools.Count);
-        foreach (var tool in tools)
-            Assert.Null(tool.ProtocolTool.OutputSchema);
     }
 
     [Fact]

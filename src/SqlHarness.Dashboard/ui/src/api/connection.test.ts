@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, test } from "vitest"
 import { NetworkError, UnauthorizedError } from "@/api/client"
 import { retryDelay, shouldRetry } from "@/api/queries"

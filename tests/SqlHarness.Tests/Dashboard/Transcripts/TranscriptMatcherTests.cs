@@ -423,19 +423,20 @@ public sealed class TranscriptMatcherTests
     [Fact]
     public void Repeated_retention_cycles_bound_backfill_state_to_current_operations()
     {
+        const int OperationsPerCycle = 3;
         using var f = new Fixture();
         f.CodexIndex();
         var matcher = f.Matcher();
 
         for (var cycle = 0; cycle < 3; cycle++)
         {
-            var operations = Enumerable.Range(0, 20)
+            var operations = Enumerable.Range(0, OperationsPerCycle)
                 .Select(i => f.Seed.Operation(JournalSeed.Session($"mcp:cycle-{cycle}-{i}", "codex"),
-                    agent: Call($"exec-{cycle}-{i}", sessionId: $"thread-{cycle}-{i}")))
+                    tokens: SeedTokens.None, agent: Call($"exec-{cycle}-{i}", sessionId: $"thread-{cycle}-{i}")))
                 .ToArray();
 
             matcher.RunCycle(enabled: true);
-            Assert.Equal(20, matcher.CodexTitleBackfillIdentityCount);
+            Assert.Equal(OperationsPerCycle, matcher.CodexTitleBackfillIdentityCount);
 
             using (var connection = new SqliteConnection($"Data Source={f.Home.DatabasePath};Pooling=False"))
             {

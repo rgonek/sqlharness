@@ -37,11 +37,8 @@ public sealed class CliCommandSurfaceTests
         Assert.Contains(secondMarker, output, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("query")]
-    [InlineData("measure")]
-    [InlineData("compare")]
-    public async Task Read_only_commands_apply_the_cli_timeout_ceiling_in_dry_run(string command)
+    [Fact]
+    public async Task Built_cli_wires_the_cli_timeout_ceiling_into_core()
     {
         var home = Directory.CreateTempSubdirectory("sqlharness-cli-timeout-");
         var sql = Path.Combine(home.FullName, "query.sql");
@@ -54,36 +51,20 @@ public sealed class CliCommandSurfaceTests
                 {"probe":{"server":"sqlharness-test.invalid","database":"probe","auth":"integrated","vars":{}}}
                 """);
             await File.WriteAllTextAsync(config, """{"journal":{"enabled":false}}""");
-            string[] input = command switch
+            var start = new ProcessStartInfo("dotnet")
             {
-                "query" => ["--file", sql],
-                "measure" => ["--query", sql],
-                _ => ["--baseline", sql, "--candidate", sql, "--subject", "timeout-probe", "--scope", "whole"],
+                ArgumentList = { Path.Combine(AppContext.BaseDirectory, "sqlharness.dll"), "query", "probe",
+                    "--file", sql, "--timeout", "900", "--dry-run" },
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                Environment = { ["SQLHARNESS_HOME"] = home.FullName },
             };
-
-            foreach (var (timeout, expectedExit) in new[] { ("600", 0), ("900", 0), ("901", 2) })
-            {
-                var start = new ProcessStartInfo("dotnet")
-                {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    Environment = { ["SQLHARNESS_HOME"] = home.FullName },
-                };
-                string[] args = [Path.Combine(AppContext.BaseDirectory, "sqlharness.dll"), command, "probe", .. input, "--timeout", timeout, "--dry-run"];
-                foreach (var arg in args)
-                    start.ArgumentList.Add(arg);
-
-                using var process = Process.Start(start)!;
-                var stdout = process.StandardOutput.ReadToEndAsync();
-                var stderr = process.StandardError.ReadToEndAsync();
-                await process.WaitForExitAsync();
-                var output = (await stdout) + (await stderr);
-
-                Assert.True(process.ExitCode == expectedExit, output);
-                if (expectedExit != 0)
-                    Assert.Contains("--timeout must be 1..900", output, StringComparison.Ordinal);
-            }
+            using var process = Process.Start(start)!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Assert.True(process.ExitCode == 0, (await stdout) + (await stderr));
         }
         finally
         {

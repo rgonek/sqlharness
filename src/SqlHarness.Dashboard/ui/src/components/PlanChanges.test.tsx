@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { expect, test } from "vitest"
 import type { ComparePair } from "@/lib/compare"
 import { variant } from "@/test/fixtures"
-import { stubFetch } from "@/test/render"
+import { stubFetch } from "@/test/network"
 import { PlanChanges } from "./PlanChanges"
 
 const baselineA = "a".repeat(64)

@@ -197,18 +197,29 @@ public sealed class DashboardHousekeepingTests
         var seed = new JournalSeed(home.DatabasePath);
         var clock = Clock();
         var passes = new Passes();
-        var run = DashboardHost.RunAsync(Options(home, Idle, clock, passes), CancellationToken.None);
-        await passes.MoreAsync();
+        using var cts = new CancellationTokenSource();
+        var run = DashboardHost.RunAsync(Options(home, Idle, clock, passes), cts.Token);
+        try
+        {
+            await passes.MoreAsync();
 
-        clock.Advance(TimeSpan.FromMinutes(50));
-        seed.Operation(JournalSeed.Session("cli:busy"));
-        await passes.MoreAsync();
-        clock.Advance(TimeSpan.FromMinutes(50));
-        await passes.MoreAsync();
-        Assert.False(run.IsCompleted, "journal writes count as activity");
+            clock.Advance(TimeSpan.FromMinutes(50));
+            // Finish any pass that read the clock before the advance.
+            await passes.MoreAsync();
+            seed.Operation(JournalSeed.Session("cli:busy"));
+            await passes.MoreAsync();
+            clock.Advance(TimeSpan.FromMinutes(50));
+            await passes.MoreAsync();
+            Assert.False(run.IsCompleted, "journal writes count as activity");
 
-        clock.Advance(TimeSpan.FromMinutes(10));
-        Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(20)));
+            clock.Advance(TimeSpan.FromMinutes(10));
+            Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(20)));
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(20));
+        }
     }
 
     [Fact]

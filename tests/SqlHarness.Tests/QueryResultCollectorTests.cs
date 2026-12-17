@@ -60,9 +60,6 @@ public class QueryResultCollectorTests
             new CanonicalColumn(2, "Score", "System.Double", false),
         };
 
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
         var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
         var reader = FakeCollectorReader.FromSets([new ResultSet(["Id", "Payload", "Score"], rows)]);
         var session = new FakeCollectorSession(reader);

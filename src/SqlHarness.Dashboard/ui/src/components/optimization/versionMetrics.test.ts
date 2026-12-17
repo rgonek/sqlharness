@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { test, expect } from "vitest"
 import { versionMetrics } from "./versionMetrics"
 import type { OptimizationVersion } from "@/api/types"

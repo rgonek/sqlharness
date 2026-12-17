@@ -38,6 +38,9 @@ param(
     # Rewrite the files instead of only checking them.
     [switch]$Fix,
 
+    # The successful gate build already ran code-style and project analyzers.
+    [switch]$AfterBuild,
+
     # Print the resolved file list and exit without running dotnet.
     [switch]$ListOnly
 )
@@ -64,13 +67,17 @@ function Invoke-Git {
 function Get-WorkingTreeCandidates {
     param([Parameter(Mandatory)][string]$Directory)
 
-    $sources = @(
-        (Invoke-Git -Directory $Directory -Arguments @('diff', '--name-only', '--diff-filter=d', 'HEAD')),
-        (Invoke-Git -Directory $Directory -Arguments @('diff', '--name-only', '--diff-filter=d', '--cached')),
-        (Invoke-Git -Directory $Directory -Arguments @('ls-files', '--others', '--exclude-standard'))
-    )
+    # Read staged, unstaged, and untracked paths in one index scan. With rename
+    # detection off, the destination is an addition and only it can be formatted.
+    $status = Invoke-Git -Directory $Directory -Arguments @(
+        '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames')
+    if ($status.ExitCode -ne 0) {
+        throw "Could not read the Git working tree: $($status.Output -join [Environment]::NewLine)"
+    }
 
-    return ($sources | ForEach-Object { $_.Output }) | Where-Object { $_ -is [string] -and $_.Trim() }
+    return ($status.Output -join "`n").Split([char]0, [System.StringSplitOptions]::RemoveEmptyEntries) |
+        Where-Object { $_.Length -gt 3 -and $_[0] -ne 'D' -and $_[1] -ne 'D' } |
+        ForEach-Object { $_.Substring(3) }
 }
 
 function Get-BranchCandidates {
@@ -127,6 +134,11 @@ if ($ListOnly) {
     exit 0
 }
 
+$whitespaceOnly = $AfterBuild -and -not $Fix
+$formatTestsAsFolder = $whitespaceOnly -and
+    @($files | Where-Object { $_ -notlike 'tests/*' }).Count -eq 0 -and
+    -not (Select-String -LiteralPath @($files | ForEach-Object { Join-Path $RepoRoot $_ }) -Pattern '^\s*#\s*(if|elif)\b' -Quiet)
+
 $exitCode = 0
 foreach ($batch in 0..([Math]::Ceiling($files.Count / $BatchSize) - 1)) {
     $start = $batch * $BatchSize
@@ -134,15 +146,28 @@ foreach ($batch in 0..([Math]::Ceiling($files.Count / $BatchSize) - 1)) {
 
     $arguments = [System.Collections.Generic.List[string]]::new()
     $arguments.Add('format')
-    $arguments.Add('SqlHarness.sln')
-    $arguments.Add('--no-restore')
+    if ($whitespaceOnly) { $arguments.Add('whitespace') }
+    $directory = $RepoRoot
+    $includes = $slice
+    # A folder workspace avoids loading MSBuild just to check whitespace.
+    # Conditional compilation needs the project workspace's build symbols.
+    if ($formatTestsAsFolder) {
+        $directory = Join-Path $RepoRoot 'tests'
+        $arguments.Add('.')
+        $arguments.Add('--folder')
+        $includes = @($slice | ForEach-Object { $_.Substring('tests/'.Length) })
+    }
+    else {
+        $arguments.Add('SqlHarness.sln')
+        $arguments.Add('--no-restore')
+    }
     $arguments.Add('--verbosity')
     $arguments.Add('quiet')
     $arguments.Add('--include')
-    $arguments.AddRange([string[]]$slice)
+    $arguments.AddRange([string[]]$includes)
     if (-not $Fix) { $arguments.Add('--verify-no-changes') }
 
-    Push-Location $RepoRoot
+    Push-Location $directory
     try {
         & dotnet @arguments
         $code = $LASTEXITCODE

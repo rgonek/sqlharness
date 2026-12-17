@@ -512,10 +512,6 @@ public class ResultEquivalenceTests
         var candidate = RandomRuns(new Random(11), ["a", "b", "c", "d", "e"], 10, 1000);
 
         ResultComparer.Compare(ResultComparisonMode.Multiset, baseline, candidate);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
         var before = GC.GetAllocatedBytesForCurrentThread();
         var report = ResultComparer.Compare(ResultComparisonMode.Multiset, baseline, candidate);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;

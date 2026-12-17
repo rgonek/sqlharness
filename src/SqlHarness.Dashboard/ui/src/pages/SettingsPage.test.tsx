@@ -1,3 +1,4 @@
+import "@/test/page-layout"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, test } from "vitest"
@@ -43,65 +44,63 @@ function stubSettingsPageFetch(routes: Record<string, unknown | ((url: URL, init
 
 type Put = { journal: { storeSensitive: boolean; retention: { enabled: boolean; maxAgeDays: number } }; dashboard: { autoStart: boolean } }
 
-test("compare context is on by default and disabling it preserves other settings", async () => {
-  const puts = stubSettings(response())
+test("compare context, connection diagnostics and dashboard startup save immediately and independently", async () => {
+  const initial = response().settings
+  const puts = stubSettings(response({ settings: initial }))
+  const user = userEvent.setup()
   renderApp("/settings")
 
-  const toggle = await screen.findByRole("switch", { name: "Require compare subject and scope" })
-  expect(toggle).toBeChecked()
+  const compareToggle = await screen.findByRole("switch", { name: "Require compare subject and scope" })
+  expect(compareToggle).toBeChecked()
   const explanation = screen.getByText((_, node) => node?.tagName === "SPAN" && Boolean(node.textContent?.startsWith("When enabled, CLI compare needs both")))
   expect(explanation).toHaveTextContent(/CLI compare needs both.*subject.*scope.*MCP compare needs both/i)
   expect(screen.getByText(/CLI applies changes on the next invocation.*Restart running MCP servers and reconnect/i)).toBeInTheDocument()
-  await userEvent.click(toggle)
+  await user.click(compareToggle)
   await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as Put & { compare: { requireContext: boolean } }).compare.requireContext).toBe(false)
-  expect((puts[0].body as Put).journal).toEqual(response().settings.journal)
-  expect((puts[0].body as Put).dashboard).toEqual(response().settings.dashboard)
-})
+  const compare = { ...initial.compare, requireContext: false }
+  expect(puts[0].body).toEqual({ ...initial, compare })
 
-test("connection diagnostics saves without confirmation and preserves other settings", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  const toggle = await screen.findByRole("switch", { name: "Connection diagnostics" })
-  expect(toggle).not.toBeChecked()
-  await userEvent.click(toggle)
-  await waitFor(() => expect(puts).toHaveLength(1))
+  const diagnosticsToggle = screen.getByRole("switch", { name: "Connection diagnostics" })
+  expect(diagnosticsToggle).not.toBeChecked()
+  expect(diagnosticsToggle).toHaveAccessibleDescription(/connection/)
+  await user.click(screen.getByText("Connection diagnostics", { selector: "label" }))
+  await waitFor(() => expect(puts).toHaveLength(2))
+  expect(diagnosticsToggle).toBeChecked()
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
-  expect((puts[0].body as { diagnostics: { enabled: boolean } }).diagnostics.enabled).toBe(true)
-  expect((puts[0].body as { journal: unknown }).journal).toEqual(response().settings.journal)
-  expect((puts[0].body as { compare: unknown }).compare).toEqual(response().settings.compare)
+  const diagnostics = { ...initial.diagnostics, enabled: true }
+  expect(puts[1].body).toEqual({ ...initial, compare, diagnostics })
+
+  await user.click(screen.getByRole("switch", { name: "Start with mcp serve" }))
+  await waitFor(() => expect(puts).toHaveLength(3))
+  expect(puts[2].body).toEqual({ ...initial, compare, diagnostics, dashboard: { ...initial.dashboard, autoStart: true } })
+  expect(await within(screen.getByRole("region", { name: "Dashboard" })).findByText("Saved")).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument()
 })
 
-test("connection timeout saves within range and preserves unrelated settings", async () => {
+test("numeric settings save on commit and preserve the other settings", async () => {
+  const initial = response().settings
   const puts = stubSettings(response())
+  const user = userEvent.setup()
   renderApp("/settings")
 
-  const field = await screen.findByRole("spinbutton", { name: "Connection timeout (seconds)" })
-  expect(field).toHaveValue(30)
-  await userEvent.clear(field)
-  await userEvent.type(field, "75")
-  await userEvent.tab()
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as { connection: { timeoutSeconds: number } }).connection.timeoutSeconds).toBe(75)
-  expect((puts[0].body as { dashboard: unknown }).dashboard).toEqual(response().settings.dashboard)
-  expect((puts[0].body as { compare: unknown }).compare).toEqual(response().settings.compare)
-})
-
-test("SQL execution settings render, save on commit, and preserve other settings", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  expect(await screen.findByRole("spinbutton", { name: "Default execution timeout (seconds)" })).toBeInTheDocument()
-  const field = await screen.findByRole("spinbutton", { name: "Default execution timeout (seconds)" })
-  expect(field).toHaveValue(30)
-  await userEvent.clear(field)
-  await userEvent.type(field, "75")
-  expect(puts).toHaveLength(0)
-  await userEvent.tab()
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as { execution: { defaultTimeoutSeconds: number } }).execution.defaultTimeoutSeconds).toBe(75)
-  expect((puts[0].body as { journal: unknown }).journal).toEqual(response().settings.journal)
+  const connection = { ...initial, connection: { timeoutSeconds: 75 } }
+  const execution = { ...connection, execution: { defaultTimeoutSeconds: 80 } }
+  const retention = { ...execution, journal: { ...initial.journal, retention: { ...initial.journal.retention, maxAgeDays: 300 } } }
+  const changes = [
+    { name: "Connection timeout (seconds)", value: "75", settings: connection },
+    { name: "Default execution timeout (seconds)", value: "80", settings: execution },
+    { name: "Maximum age (days)", value: "300", settings: retention },
+  ]
+  for (const [index, { name, value, settings }] of changes.entries()) {
+    const field = await screen.findByRole("spinbutton", { name })
+    expect(field).toHaveValue(30)
+    await user.clear(field)
+    await user.type(field, value)
+    expect(puts).toHaveLength(index)
+    await user.tab()
+    await waitFor(() => expect(puts).toHaveLength(index + 1))
+    expect(puts[index].body).toEqual(settings)
+  }
 })
 
 test("SQL execution settings show API field errors", async () => {
@@ -120,18 +119,7 @@ test("SQL execution settings show API field errors", async () => {
   expect(field).toHaveValue(30)
 })
 
-test("safety notifications are opt-in and save with dashboard settings", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  const toggle = await screen.findByRole("switch", { name: "Safety notifications" })
-  expect(toggle).not.toBeChecked()
-  await userEvent.click(toggle)
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as Put & { dashboard: { safetyNotifications: boolean } }).dashboard.safetyNotifications).toBe(true)
-})
-
-test("enabling storeSensitive asks for confirmation, then saves", async () => {
+test("storing sensitive data requires confirmation only when enabling it", async () => {
   const puts = stubSettings(response())
   renderApp("/settings")
 
@@ -144,25 +132,11 @@ test("enabling storeSensitive asks for confirmation, then saves", async () => {
   await waitFor(() => expect(puts).toHaveLength(1))
   expect((puts[0].body as Put).journal.storeSensitive).toBe(true)
   expect(await screen.findByText(/restart running/)).toBeInTheDocument()
-})
 
-test("disabling storeSensitive needs no confirmation", async () => {
-  stubSettings(response({ settings: { ...response().settings, journal: { ...response().settings.journal, storeSensitive: true } } }))
-  renderApp("/settings")
-
-  await userEvent.click(await screen.findByRole("switch", { name: "Store sensitive data" }))
+  await userEvent.click(screen.getByRole("switch", { name: "Store sensitive data" }))
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
-})
-
-test("operation annotations default off and show process restart guidance", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  const toggle = await screen.findByRole("switch", { name: "Agent annotations" })
-  expect(toggle).not.toBeChecked()
-  expect(screen.getByText(/Allows agents to label operations and mark them for keeping\./)).toBeInTheDocument()
-  expect(screen.getByText(/Enabling agent annotations also enables the activity journal automatically\./)).toBeInTheDocument()
-  expect(puts).toHaveLength(0)
+  await waitFor(() => expect(puts).toHaveLength(2))
+  expect((puts[1].body as Put).journal.storeSensitive).toBe(false)
 })
 
 test("operation annotations load on and can be turned off without changing journal data", async () => {
@@ -177,38 +151,6 @@ test("operation annotations load on and can be turned off without changing journ
   expect((puts[0].body as SettingsResponse["settings"]).journal).toEqual({ ...initial.settings.journal, operationAnnotations: false })
 })
 
-test("enabling operation annotations with the journal on saves the setting", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  await userEvent.click(await screen.findByRole("switch", { name: "Agent annotations" }))
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as SettingsResponse["settings"]).journal).toMatchObject({ enabled: true, operationAnnotations: true })
-})
-
-test("enabling operation annotations with the journal off enables both in one save", async () => {
-  const initial = response({ settings: { ...response().settings, journal: { ...response().settings.journal, enabled: false } } })
-  const puts = stubSettings(initial)
-  renderApp("/settings")
-
-  await userEvent.click(await screen.findByRole("switch", { name: "Agent annotations" }))
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as SettingsResponse["settings"]).journal.enabled).toBe(true)
-  expect((puts[0].body as SettingsResponse["settings"]).journal.operationAnnotations).toBe(true)
-})
-
-test("disabling the journal also disables operation annotations in one save", async () => {
-  const initial = response({ settings: { ...response().settings, journal: { ...response().settings.journal, operationAnnotations: true } } })
-  const puts = stubSettings(initial)
-  renderApp("/settings")
-
-  await userEvent.click(await screen.findByRole("switch", { name: "Activity journal" }))
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as SettingsResponse["settings"]).journal.enabled).toBe(false)
-  expect((puts[0].body as SettingsResponse["settings"]).journal.operationAnnotations).toBe(false)
-  expect(screen.getByText(/Disabling the journal also disables agent annotations\./)).toBeInTheDocument()
-})
-
 test("re-enabling the journal alone leaves operation annotations off", async () => {
   const initial = response({ settings: { ...response().settings, journal: { ...response().settings.journal, enabled: false, operationAnnotations: false } } })
   const puts = stubSettings(initial)
@@ -219,12 +161,14 @@ test("re-enabling the journal alone leaves operation annotations off", async () 
   expect((puts[0].body as SettingsResponse["settings"]).journal).toMatchObject({ enabled: true, operationAnnotations: false })
 })
 
-test("another settings card preserves enabled operation annotations", async () => {
+test("opting into safety notifications preserves enabled operation annotations", async () => {
   const initial = response({ settings: { ...response().settings, journal: { ...response().settings.journal, operationAnnotations: true } } })
   const puts = stubSettings(initial)
   renderApp("/settings")
 
-  await userEvent.click(await screen.findByRole("switch", { name: "Safety notifications" }))
+  const toggle = await screen.findByRole("switch", { name: "Safety notifications" })
+  expect(toggle).not.toBeChecked()
+  await userEvent.click(toggle)
   await waitFor(() => expect(puts).toHaveLength(1))
   expect((puts[0].body as SettingsResponse["settings"]).journal.operationAnnotations).toBe(true)
   expect((puts[0].body as SettingsResponse["settings"]).dashboard.safetyNotifications).toBe(true)
@@ -246,7 +190,13 @@ test("rapid operation annotation and journal changes save valid queued snapshots
   const user = userEvent.setup()
   renderApp("/settings")
 
-  await user.click(await screen.findByRole("switch", { name: "Agent annotations" }))
+  const annotations = await screen.findByRole("switch", { name: "Agent annotations" })
+  expect(annotations).not.toBeChecked()
+  expect(screen.getByText(/Allows agents to label operations and mark them for keeping\./)).toBeInTheDocument()
+  expect(screen.getByText(/Enabling agent annotations also enables the activity journal automatically\./)).toBeInTheDocument()
+  expect(screen.getByText(/Disabling the journal also disables agent annotations\./)).toBeInTheDocument()
+  expect(puts).toHaveLength(0)
+  await user.click(annotations)
   await user.click(screen.getByRole("switch", { name: "Activity journal" }))
   await waitFor(() => expect(puts).toHaveLength(1))
   releaseFirst?.()
@@ -269,42 +219,6 @@ test("rejected operation annotation saves keep the server value and explain rest
   expect(await screen.findByRole("alert")).toHaveTextContent(/Not saved:/)
   expect(toggle).not.toBeChecked()
   expect(screen.getByText(/Restart the MCP server and reconnect the client/)).toBeInTheDocument()
-})
-
-test("Toggle_saves_immediately", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  await userEvent.click(await screen.findByRole("switch", { name: "Start with mcp serve" }))
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as Put).dashboard.autoStart).toBe(true)
-  expect((puts[0].body as { mutations: unknown }).mutations).toEqual(response().settings.mutations)
-  expect(await screen.findByText("Saved")).toBeInTheDocument()
-  expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument()
-})
-
-test("Number_field_saves_only_on_commit", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  const field = await screen.findByRole("spinbutton", { name: "Maximum age (days)" })
-  await userEvent.clear(field)
-  await userEvent.type(field, "300")
-  expect(puts).toHaveLength(0)
-  await userEvent.tab()
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect((puts[0].body as Put).journal.retention.maxAgeDays).toBe(300)
-})
-
-test("Invalid_number_is_not_sent", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-
-  const field = await screen.findByRole("spinbutton", { name: "Maximum age (days)" })
-  await userEvent.clear(field)
-  await userEvent.type(field, "0{Enter}")
-  expect(puts).toHaveLength(0)
-  expect(await screen.findByText(/Enter a whole number from 1 to 3650/)).toBeInTheDocument()
 })
 
 test("Enabling_retention_asks_for_confirmation", async () => {
@@ -463,16 +377,6 @@ test("disabling transcript matching clears cached agent operation pages after se
   expect((puts[0].body as { dashboard: { agentTranscripts: { enabled: boolean } } }).dashboard.agentTranscripts.enabled).toBe(false)
 })
 
-
-test("visible switch labels activate their controls and expose help", async () => {
-  const puts = stubSettings(response())
-  renderApp("/settings")
-  const toggle = await screen.findByRole("switch", { name: "Connection diagnostics" })
-  expect(toggle).toHaveAccessibleDescription(/connection/)
-  await userEvent.click(screen.getByText("Connection diagnostics", { selector: "label" }))
-  await waitFor(() => expect(puts).toHaveLength(1))
-  expect(toggle).toBeChecked()
-})
 
 test("invalid numbers expose description and linked validation without saving", async () => {
   const puts = stubSettings(response())
