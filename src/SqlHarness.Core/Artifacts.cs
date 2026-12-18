@@ -388,7 +388,10 @@ internal sealed record CompareRunArtifact(
     [JsonIgnore]
     public int? MatrixCell { get; init; }
 
-    /// <summary>Exact SQL text passed to the dialect for this run; journal-only sensitive source for plan pairing.</summary>
+    [JsonIgnore]
+    public bool RollbackDml { get; init; }
+
+    /// <summary>Measured SQL text before provider wrapping; journal-only sensitive source for plan pairing.</summary>
     [JsonIgnore]
     public string? ExecutedSql { get; init; }
 }

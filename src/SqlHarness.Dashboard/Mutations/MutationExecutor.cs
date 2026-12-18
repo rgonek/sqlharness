@@ -73,6 +73,11 @@ internal sealed class MutationExecutor(
         if (profile.Mutations?.Writer is not { } writer)
             return Result(MutationStatus.Failed, "The mutation writer is not configured.");
 
+        if (request.RollbackBenchmark is not null)
+            return context.Origin == MutationExecutionOrigin.Operator
+                ? Result(RollbackBenchmarkPolicy.Approved, null)
+                : Result(MutationStatus.Disabled, null);
+
         var auth = writer.SameAsReader
             ? reader
             : reader with { SqlUser = writer.SqlUser, PasswordEnvVar = writer.PasswordEnvVar };

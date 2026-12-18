@@ -53,6 +53,7 @@ export function ApprovalDialog({ requestId }: { requestId: string | null }) {
       setMessageState({ requestId, message: "The decision could not be submitted. Try again." })
     } finally { setSubmitting(false) }
   }
+  const benchmark = item?.request.rollbackBenchmark
   const remaining = item ? Math.max(0, Math.ceil((Date.parse(item.expiresAt) - now) / 1_000)) : 0
   const environment = item?.environment || "unknown"
   const riskyEnvironment = /^(prod|production|staging)$/i.test(environment)
@@ -70,6 +71,11 @@ export function ApprovalDialog({ requestId }: { requestId: string | null }) {
             <p className="text-sm text-muted-foreground">Requested by {item.requester ? <>{agentLabel(item.requester.agentLabel || "unknown")} in <Link to="/sessions/$id" params={{ id: String(item.requester.sessionId) }} className="underline">session {item.requester.sessionId}</Link></> : "unknown requester"}</p>
           </DialogHeader>
           <Separator />
+          {benchmark && <Alert><AlertDescription>
+            Rollback benchmark. Every execution is rolled back. {benchmark.repeat} measured repetitions and one warmup
+            {benchmark.candidateSql ? " per variant (baseline and candidate)." : "."}
+            {" "}Locks can block other sessions through rollback. External trigger effects and consumed identity or sequence values can persist.
+          </AlertDescription></Alert>}
           {item.writerSameAsReader && <Alert variant="destructive"><AlertDescription>The writer uses the same account as the reader.</AlertDescription></Alert>}
           {hasMultipleStatements(item.request.sql) && <Alert variant="destructive"><AlertDescription>This request contains multiple statements.</AlertDescription></Alert>}
           <SegmentedRadioGroup label="SQL display" value={mode} onValueChange={value => setModeState({ id: requestId, mode: value })} options={[
@@ -77,7 +83,8 @@ export function ApprovalDialog({ requestId }: { requestId: string | null }) {
             { value: "sent", label: "As sent" },
           ]} />
           {preview?.reason && <p className="text-sm text-muted-foreground">{preview.reason}</p>}
-          <div className="rounded-md border p-3"><SqlBlock sql={mode === "inline" && preview && !preview.reason ? preview.sql : item.request.sql} engine={item.request.engine} label="SQL" initiallyFormatted={false} /></div>
+          <div className="rounded-md border p-3"><SqlBlock sql={mode === "inline" && preview && !preview.reason ? preview.sql : item.request.sql} engine={item.request.engine} label={benchmark?.candidateSql ? "Baseline SQL" : "SQL"} initiallyFormatted={false} /></div>
+          {benchmark?.candidateSql && <SqlBlock sql={benchmark.candidateSql} engine={item.request.engine} label="Candidate SQL" initiallyFormatted={false} />}
           <div className="flex flex-col gap-2">
             <h3 className="font-medium">Parameters</h3>
             <Table>

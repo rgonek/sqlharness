@@ -6,6 +6,7 @@ using Spectre.Console.Cli;
 
 using SqlHarness.Cli.Infrastructure;
 using SqlHarness.Core;
+using SqlHarness.Core.Mutations;
 
 namespace SqlHarness.Cli.Commands;
 
@@ -302,7 +303,7 @@ public sealed class QueryCommand(ISqlHarnessModule module, OutputContext output,
     }
 }
 
-public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext output, Renderer renderer, SqlHarnessConfig config) : SqlHarnessCommand<MeasureCommand.Settings>(module, output, renderer, config)
+public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext output, Renderer renderer, SqlHarnessConfig config, IMutationBrokerClient broker, string sessionKey) : SqlHarnessCommand<MeasureCommand.Settings>(module, output, renderer, config)
 {
     public sealed class Settings : TargetSettings
     {
@@ -325,6 +326,13 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--repeat <COUNT>")][DefaultValue(5)] public int Repeat { get; set; } = 5;
         [Description("SQL execution timeout in seconds (1..900); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [CommandOption("--json-summary")] public bool JsonSummary { get; set; }
+        [Description(RollbackBenchmarkPolicy.Guidance)]
+        [CommandOption("--rollback-dml")]
+        public bool RollbackDml { get; set; }
+        [Description("Exact name of the database to confirm for --rollback-dml.")]
+        [CommandOption("--expect-database <DATABASE>")]
+        public string? ExpectDatabase { get; set; }
+
         [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; missing SQL parameters are named. Exit 0 when allowed, 2 when rejected.")]
         [CommandOption("--dry-run")] public bool DryRun { get; set; }
     }
@@ -337,6 +345,10 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
         if (!OperationLimits.IsQueryTimeoutSeconds(timeout, OperationLimits.CliQueryTimeoutSecondsMax) || !OperationLimits.IsRepeat(s.Repeat))
             return Invalid($"--timeout must be 1..{OperationLimits.CliQueryTimeoutSecondsMax} and --repeat must be 1..100.");
         var setPaths = s.ParameterSets ?? [];
+        if (!s.RollbackDml && s.ExpectDatabase is not null)
+            return Invalid("--expect-database requires --rollback-dml on benchmarks.");
+        if (s.RollbackDml && (setPaths.Length > 0 || s.Setup is not null))
+            return Invalid(RollbackBenchmarkPolicy.Restrictions);
         CompareContext? measureContext;
         try
         {
@@ -352,7 +364,7 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
             var typedParameters = await ParameterInputCliReader.ReadAsync(s.ParametersJson, s.Parameters, ct, ingressBudget);
             var parameterSets = setPaths.Length == 0 ? null : await ReadParameterSetsAsync(setPaths, ingressBudget, ct);
             return await Dispatch(
-                new SqlHarnessMeasureOperation(target, await Read(s.Setup, ct), (await Read(s.Query, ct))!, s.Parameters, timeout, s.Repeat, parameterSets) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = measureContext },
+                new SqlHarnessMeasureOperation(target, await Read(s.Setup, ct), (await Read(s.Query, ct))!, s.Parameters, timeout, s.Repeat, parameterSets) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = measureContext, RollbackDml = s.RollbackDml ? new(s.ExpectDatabase, broker, sessionKey) : null },
                 ResolveOutputMode(s.Json, s.JsonSummary, s.Output),
                 ct,
                 new AgentOutputOptions(s.MaxOutputBytes, s.MaxCellChars));
@@ -387,7 +399,7 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
     }
 }
 
-public sealed class CompareCommand(ISqlHarnessModule module, OutputContext output, Renderer renderer, CompareConfig compareConfig, SqlHarnessConfig config) : SqlHarnessCommand<CompareCommand.Settings>(module, output, renderer, config)
+public sealed class CompareCommand(ISqlHarnessModule module, OutputContext output, Renderer renderer, CompareConfig compareConfig, SqlHarnessConfig config, IMutationBrokerClient broker, string sessionKey) : SqlHarnessCommand<CompareCommand.Settings>(module, output, renderer, config)
 {
     public sealed class Settings : TargetSettings
     {
@@ -410,12 +422,18 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         [Description("SQL execution timeout in seconds (1..900); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [Description("Compare observed rows: ordered, multiset, set, or off. Read regression verdict/reasons separately; it does not change the exit code.")]
         [CommandOption("--compare-results <MODE>")]
-        [DefaultValue("ordered")]
-        public string CompareResults { get; set; } = "ordered";
+        public string? CompareResults { get; set; }
         [Description("Also require matching column nullability (allowNull) for result equivalence. Default compares observed data only and reports nullability separately.")]
         [CommandOption("--compare-nullability")]
         public bool CompareNullability { get; set; }
         [CommandOption("--json-summary")] public bool JsonSummary { get; set; }
+        [Description(RollbackBenchmarkPolicy.Guidance)]
+        [CommandOption("--rollback-dml")]
+        public bool RollbackDml { get; set; }
+        [Description("Exact name of the database to confirm for --rollback-dml.")]
+        [CommandOption("--expect-database <DATABASE>")]
+        public string? ExpectDatabase { get; set; }
+
         [Description("Check the exact arguments offline (bounds, safety classification, parameter binding, setup shape) and stop before connecting, authenticating or writing. Same report as MCP dryRun; missing SQL parameters are named. Exit 0 when allowed, 2 when rejected.")]
         [CommandOption("--dry-run")] public bool DryRun { get; set; }
     }
@@ -425,6 +443,10 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         if (s.Json && s.JsonSummary || s.Output is not null && (s.Json || s.JsonSummary)) return Invalid("Choose only one of --output, --json, or --json-summary.");
         var matrix = s.Matrix ?? [];
         if (matrix.Length > 1) return Invalid("Version 1 accepts exactly one --matrix option.");
+        if (!s.RollbackDml && s.ExpectDatabase is not null)
+            return Invalid("--expect-database requires --rollback-dml on benchmarks.");
+        if (s.RollbackDml && (matrix.Length > 0 || s.CompareNullability || s.Setup is not null))
+            return Invalid(RollbackBenchmarkPolicy.Restrictions);
         if (string.IsNullOrWhiteSpace(s.Baseline)) return Invalid(string.IsNullOrWhiteSpace(s.Candidate)
             ? "Both --baseline and --candidate SQL files are required."
             : "--baseline SQL file is required.");
@@ -432,8 +454,10 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         var timeout = s.Timeout ?? DefaultExecutionTimeoutSeconds;
         if (!OperationLimits.IsQueryTimeoutSeconds(timeout, OperationLimits.CliQueryTimeoutSecondsMax) || !OperationLimits.IsRepeat(s.Repeat))
             return Invalid($"--timeout must be 1..{OperationLimits.CliQueryTimeoutSecondsMax} and --repeat must be 1..100.");
-        if (!TryParseCompareResults(s.CompareResults, out var compareResults))
+        if (!TryParseCompareResults(s.CompareResults ?? (s.RollbackDml ? "off" : "ordered"), out var compareResults))
             return Invalid("--compare-results must be ordered, multiset, set, or off.");
+        if (s.RollbackDml && compareResults != ResultComparisonMode.Off)
+            return Invalid(RollbackBenchmarkPolicy.Restrictions);
         if (s.CompareNullability && compareResults == ResultComparisonMode.Off)
             return Invalid("--compare-nullability requires --compare-results ordered, multiset, or set.");
         CompareContext? compareContext;
@@ -453,7 +477,7 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
             var candidate = (await Read(s.Candidate, ct))!;
             SqlHarnessOperation operation = matrix.Length == 1
                 ? new SqlHarnessCompareMatrixOperation(target, setup, baseline, candidate, s.Parameters, timeout, s.Repeat, matrix[0], compareResults, s.CompareNullability) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = compareContext }
-                : new SqlHarnessCompareOperation(target, setup, baseline, candidate, s.Parameters, timeout, s.Repeat, compareResults, s.CompareNullability) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = compareContext };
+                : new SqlHarnessCompareOperation(target, setup, baseline, candidate, s.Parameters, timeout, s.Repeat, compareResults, s.CompareNullability) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = compareContext, RollbackDml = s.RollbackDml ? new(s.ExpectDatabase, broker, sessionKey) : null };
             return await Dispatch(operation, ResolveOutputMode(s.Json, s.JsonSummary, s.Output), ct, new AgentOutputOptions(s.MaxOutputBytes, s.MaxCellChars));
         }
         catch (OperationCanceledException) { throw; }

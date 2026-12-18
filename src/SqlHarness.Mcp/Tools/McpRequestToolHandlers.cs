@@ -91,8 +91,10 @@ public sealed class McpRequestToolHandlers(
         [Description("Optional optimization subject; provide together with scope.")] string? subject = null,
         [Description("Optional optimization scope; provide together with subject.")] string? scope = null,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
-        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        Invoke(ctx, "sqlharness_measure", target, ["target", "query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope"], handler => handler.MeasureAsync(ctx, query, setup, parameters, parameterSetFiles, parameterSets, matrix, repeat, timeout, maxResultBytes, maxCellChars, maxOperationSeconds, dryRun, ct, subject, scope, label, keep));
+        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
+        [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
+        [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
+        Invoke(ctx, "sqlharness_measure", target, ["target", "query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope", "rollbackDml", "expectDatabase"], handler => handler.MeasureAsync(ctx, query, setup, parameters, parameterSetFiles, parameterSets, matrix, repeat, timeout, maxResultBytes, maxCellChars, maxOperationSeconds, dryRun, ct, subject, scope, label, keep, rollbackDml, expectDatabase));
 
     public Task<CallToolResult> CompareAsync(RequestContext<CallToolRequestParams> ctx,
         [Description("Baseline source.")] McpSqlSourceArgument baseline,
@@ -115,8 +117,10 @@ public sealed class McpRequestToolHandlers(
         [Description("Validate offline without executing SQL. Missing SQL parameters are reported by name.")] bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
-        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        Invoke(ctx, "sqlharness_compare", target, ["target", "baseline", "candidate", "subject", "scope", "setup", "parameters", "repeat", "timeout", "compareResults", "matrix", "parameterSets", "parameterSetFiles", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun"], handler => handler.CompareAsync(ctx, baseline, candidate, subject, scope, setup, parameters, repeat, timeout, compareResults, matrix, parameterSets, parameterSetFiles, compareNullability, maxResultBytes, maxCellChars, maxOperationSeconds, dryRun, ct, label, keep));
+        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
+        [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
+        [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
+        Invoke(ctx, "sqlharness_compare", target, ["target", "baseline", "candidate", "subject", "scope", "setup", "parameters", "repeat", "timeout", "compareResults", "matrix", "parameterSets", "parameterSetFiles", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase"], handler => handler.CompareAsync(ctx, baseline, candidate, subject, scope, setup, parameters, repeat, timeout, compareResults, matrix, parameterSets, parameterSetFiles, compareNullability, maxResultBytes, maxCellChars, maxOperationSeconds, dryRun, ct, label, keep, rollbackDml, expectDatabase));
 
     public Task<CallToolResult> CompareWithoutContextAsync(RequestContext<CallToolRequestParams> ctx,
         [Description("Baseline source.")] McpSqlSourceArgument baseline,
@@ -137,8 +141,10 @@ public sealed class McpRequestToolHandlers(
         bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
-        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        Invoke(ctx, "sqlharness_compare", target, ["target", "baseline", "candidate", "setup", "parameters", "repeat", "timeout", "compareResults", "matrix", "parameterSets", "parameterSetFiles", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun"], handler => handler.CompareWithoutContextAsync(ctx, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, parameterSets, parameterSetFiles, compareNullability, maxResultBytes, maxCellChars, maxOperationSeconds, dryRun, ct, label, keep));
+        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
+        [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
+        [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
+        Invoke(ctx, "sqlharness_compare", target, ["target", "baseline", "candidate", "setup", "parameters", "repeat", "timeout", "compareResults", "matrix", "parameterSets", "parameterSetFiles", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase"], handler => handler.CompareWithoutContextAsync(ctx, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, parameterSets, parameterSetFiles, compareNullability, maxResultBytes, maxCellChars, maxOperationSeconds, dryRun, ct, label, keep, rollbackDml, expectDatabase));
 
     public Task<CallToolResult> WatchAsync(RequestContext<CallToolRequestParams> ctx,
         [Description("Request target.")] McpRequestScopeArgument target,

@@ -137,7 +137,10 @@ internal sealed class SqlServerDialect : ISqlDialect
     {
     }
 
-    public async Task<CollectedCompareRun> ExecuteBenchmarkRunAsync(
+    internal const string EnableStatistics = "SET STATISTICS IO ON; SET STATISTICS TIME ON; SET STATISTICS XML ON;";
+    private const string DisableStatistics = "SET STATISTICS XML OFF; SET STATISTICS TIME OFF; SET STATISTICS IO OFF;";
+
+    public Task<CollectedCompareRun> ExecuteBenchmarkRunAsync(
         ISqlSession session,
         string sql,
         IReadOnlyList<SqlHarnessParameter> parameters,
@@ -147,21 +150,33 @@ internal sealed class SqlServerDialect : ISqlDialect
         CanonicalResultAccumulator? raw,
         bool captureComparison,
         int comparisonMaximumRows,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        CollectBenchmarkRunAsync(session, new SqlExecutionCommand(sql, parameters, timeoutSeconds),
+            repetition, variant, raw, captureComparison, comparisonMaximumRows, ct);
+
+    internal async Task<CollectedCompareRun> CollectBenchmarkRunAsync(
+        ISqlSession session,
+        SqlExecutionCommand command,
+        int repetition,
+        string variant,
+        CanonicalResultAccumulator? raw,
+        bool captureComparison,
+        int comparisonMaximumRows,
+        CancellationToken ct,
+        bool enableStatisticsOutsideBatch = true)
     {
-        const string enable = "SET STATISTICS IO ON; SET STATISTICS TIME ON; SET STATISTICS XML ON;";
-        const string disable = "SET STATISTICS XML OFF; SET STATISTICS TIME OFF; SET STATISTICS IO OFF;";
         Exception? primaryException = null;
         var messageStart = -1;
         var messagesCaptured = false;
         try
         {
-            await BenchmarkCollector.ExecuteAndDrainAsync(session, new SqlExecutionCommand(enable, [], timeoutSeconds), ct);
+            if (enableStatisticsOutsideBatch)
+                await BenchmarkCollector.ExecuteAndDrainAsync(session, new SqlExecutionCommand(EnableStatistics, [], command.TimeoutSeconds), ct);
             // The control command carries no measured data: discard its diagnostics so
             // the measured window below owns the omitted-message attribution.
             _ = session.ConsumeMessages(0);
             messageStart = session.Messages.Count;
-            await using var reader = await session.ExecuteReaderAsync(new SqlExecutionCommand(sql, parameters, timeoutSeconds), ct);
+            await using var reader = await session.ExecuteReaderAsync(command, ct);
             var result = await BenchmarkCollector.CollectCompareAsync(reader, raw, captureComparison, comparisonMaximumRows, ct);
             // Per-command consumption: the session releases this run's messages instead
             // of retaining every repetition's notices for the whole session.
@@ -230,7 +245,7 @@ internal sealed class SqlServerDialect : ISqlDialect
             {
                 await BenchmarkCollector.ExecuteAndDrainAsync(
                         session,
-                        new SqlExecutionCommand(disable, [], timeoutSeconds),
+                        new SqlExecutionCommand(DisableStatistics, [], command.TimeoutSeconds),
                         cleanupCts.Token)
                     .WaitAsync(BenchmarkCollector.StatisticsCleanupTimeout, CancellationToken.None);
             }

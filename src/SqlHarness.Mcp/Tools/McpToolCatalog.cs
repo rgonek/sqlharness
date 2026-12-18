@@ -485,11 +485,16 @@ public sealed class McpToolHandlers(
         [Description("Optional optimization scope; provide together with subject.")]
         string? scope = null,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
-        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
+        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
+        [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
+        [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
         RunDbAsync("sqlharness_measure", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
-            ThrowIfUnknown(ctx, ["query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope", .. AnnotationArgumentNames()]);
+            ThrowIfUnknown(ctx, ["query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()]);
             var operation = await McpOperationMapper.MapMeasureAsync(this.scope, query, setup, parameters, parameterSetFiles, repeat, timeout, token, dryRun, parameterSets, matrix, subject, scope, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var rollback = BenchmarkRollbackOptions(rollbackDml, expectDatabase);
+            if (rollback is not null)
+                operation = operation with { RollbackDml = rollback };
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
 
@@ -531,11 +536,14 @@ public sealed class McpToolHandlers(
         bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
-        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
+        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
+        [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
+        [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
         RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
-            ThrowIfUnknown(ctx, ["baseline", "candidate", "subject", "scope", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", .. AnnotationArgumentNames()]);
+            ThrowIfUnknown(ctx, ["baseline", "candidate", "subject", "scope", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()]);
             var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, subject, scope, _compareConfig, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            operation = WithCompareRollbackOptions(ctx, operation, rollbackDml, expectDatabase, compareResults, compareNullability);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
 
@@ -560,13 +568,39 @@ public sealed class McpToolHandlers(
         bool dryRun = false,
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
-        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
+        [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
+        [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
+        [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
         RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
         {
-            ThrowIfUnknown(ctx, ["baseline", "candidate", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", .. AnnotationArgumentNames()]);
+            ThrowIfUnknown(ctx, ["baseline", "candidate", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()]);
             var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, compareConfig: new CompareConfig { RequireContext = false }, defaultTimeoutSeconds: _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            operation = WithCompareRollbackOptions(ctx, operation, rollbackDml, expectDatabase, compareResults, compareNullability);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
+
+    private SqlHarnessOperation WithCompareRollbackOptions(
+        RequestContext<CallToolRequestParams> ctx, SqlHarnessOperation operation, bool rollbackDml,
+        string? expectDatabase, string compareResults, bool compareNullability)
+    {
+        if (BenchmarkRollbackOptions(rollbackDml, expectDatabase) is not { } rollback)
+            return operation;
+        var explicitResultMode = ctx?.Params?.Arguments?.Keys.Any(
+            key => key.Equals("compareResults", StringComparison.OrdinalIgnoreCase)) == true;
+        if (operation is not SqlHarnessCompareOperation fixedCompare || compareNullability ||
+            explicitResultMode && !compareResults.Equals("off", StringComparison.OrdinalIgnoreCase))
+            throw new McpMappingException(RollbackBenchmarkPolicy.Restrictions);
+        return fixedCompare with { RollbackDml = rollback };
+    }
+
+    private SqlHarnessRollbackDmlOptions? BenchmarkRollbackOptions(bool enabled, string? expectDatabase)
+    {
+        if (enabled)
+            return new SqlHarnessRollbackDmlOptions(expectDatabase, _mutationBroker, _mutationSessionKey);
+        if (expectDatabase is not null)
+            throw new McpMappingException("expectDatabase requires rollbackDml on benchmarks.");
+        return null;
+    }
 
     public Task<CallToolResult> WatchAsync(
         RequestContext<CallToolRequestParams> ctx,
@@ -1012,7 +1046,9 @@ public static class McpToolCatalog
     public const string SqlServerParameterSetFilesDescription = "1..32 .sqljson files under input roots (16 MiB/file; 32 MiB total raw bytes per call); scalar/typed; TVP/list for read-only measure/compare; exclusive with parameterSets/matrix; fixed names must not overlap.";
     public const string ParameterSetsDescription = "1..32 named sets with matching parameter shapes; exclusive with parameterSetFiles/matrix; fixed names must not overlap.";
     public const string MatrixDescription = "1..32 distinct values for one parameter; exclusive with parameterSets/parameterSetFiles; fixed names must not overlap.";
-    public const string MutationDescription = "Persistent change (DML/DDL/GRANT/EXEC) on the scope's profile. Table-valued and list parameters are not supported. Dashboard policy decides. When approval is required, form-capable MCP clients ask the operator; the dashboard handles clients without form support and forms declined without a decision. The broker accepts only the assigned channel's decision. Any status other than success: stop and report; do not retry.";
+    internal const string RollbackFlagDescription = "Opt into approved DML with rollback for every execution, including warmups. Requires expectDatabase. Compare reports cost without result comparison.";
+    internal const string RollbackDatabaseDescription = "Exact resolved database name, required with rollbackDml.";
+    public const string MutationDescription = "Persistent change (DML/DDL/GRANT/EXEC) on the scope's profile. Table-valued and list parameters are not supported. SET options are not admitted in mutation batches. Dashboard policy decides. When approval is required, form-capable MCP clients ask the operator; the dashboard handles clients without form support and forms declined without a decision. The broker accepts only the assigned channel's decision. Any status other than success: stop and report; do not retry.";
     public const string MeasureDescription = "Measure repeats. Optimization: subject+textual scope, independent of compare.requireContext. Ordered sets: isolated sessions/setup; failure stops, completed sets retained. Stability: per-set, not cross-set equivalence. TVP/list: no valueHash; low-entropy excluded from unkeyed hashes. statementEvidence: per-case collected counters, not total cost. Optional saved diagnostics; no diagnostic read is required for every optimization: artifactId via sqlharness_artifact sections metrics/statements holds memory, compile, IO. Exact repetitions/row limits: section=statements.";
     public const string CompareDescription = "Compare baseline/candidate measures+rows. subject/scope follow frozen compare.requireContext (capabilities); request target selects DB. Session/setup per set; failure stops, completed cells retained. Verdict/reasons, not exitCode: pass=no policy elapsed regression, not improvement. Equivalence follows selected order/duplicates/nullability, not domain equivalence. Dry-run validates only; execution not run; reports setup/baseline/candidate classifications. statementEvidence: counters per variant/set/cell, not total cost. Optional saved diagnostics; no diagnostic read is required for every optimization: artifactId via sqlharness_artifact sections metrics/statements holds memory, compile, IO. Exact repetitions/row limits: section=statements.";
     public const string ArtifactSectionDescription = "metrics: grant/compile by planDocumentOrdinal/planQueryOrdinal; STATISTICS IO ScanCount. statements: planDiagnostics, object logicalReads/lobLogicalReads, separate Showplan ActualScans. Missing=unavailable/partial, not zero; exact identities. Operators capped; planShapeStable is shape only; null=insufficient evidence. statement-summary: variant/set/cell/ordinal/hash CPU/elapsed; no operators/repetition; missing values unavailable/null.";
@@ -1189,6 +1225,7 @@ public static class McpToolCatalog
                     SetupParameterName => setup,
                     "parameters" => engine == SqlEngine.SqlServer ? SqlServerParametersDescription : ParametersDescription,
                     "parameterSetFiles" => engine == SqlEngine.SqlServer ? SqlServerParameterSetFilesDescription : ParameterSetFilesDescription,
+                    "rollbackDml" when engine != SqlEngine.SqlServer => "Unavailable on this engine.",
                     _ => null,
                 },
                 TransformSchemaNode = (context, schema) =>
@@ -1226,9 +1263,9 @@ public static class McpToolCatalog
         {
             var description = QueryDescription(common);
             if (_engine != SqlEngine.SqlServer)
-                return description;
+                return description + " PostgreSQL does not support rollbackDml.";
 
-            return description + " IO: engineGuidance.tableIo.";
+            return description + " IO: engineGuidance.tableIo. " + RollbackBenchmarkPolicy.Guidance;
         }
 
         public McpServerTool Tool(string name, string method, string description, bool? readOnly, bool? destructive, bool? idempotent, bool? openWorld, bool annotationCapable = false) =>

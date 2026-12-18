@@ -49,6 +49,49 @@ public sealed class MutationEndpointsTests
         Assert.Equal(expected, (await client.DecideAsync(new string('a', 32), true, default)).Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rollback_benchmark_requires_a_dashboard_decision_even_in_yolo(bool approve)
+    {
+        using var home = new TempHome();
+        ConfigureHome(home);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
+            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """);
+        var calls = 0;
+        await using var dashboard = await StartMutationDashboard(home, onExecute: () => Interlocked.Increment(ref calls));
+        var (server, client) = dashboard;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
+
+        var request = new MutationRequest("app", new Dictionary<string, string>(), "sqlserver", "srv", "db",
+            "UPDATE dbo.Sample SET Value = 1", [], 10, 1, "opaque", [], "session",
+            new RollbackBenchmarkReview(3, "UPDATE dbo.Sample SET Value = 2", Guid.NewGuid().ToString("N")));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stream = await client.GetAsync("/api/mutations/events", HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        await using var content = await stream.Content.ReadAsStreamAsync(deadline.Token);
+        using var reader = new StreamReader(content);
+        Assert.Equal("snapshot", (await ReadSseEvent(reader).WaitAsync(deadline.Token)).Name);
+
+        var submit = client.PostAsJsonAsync("/api/mutations", Wire(request), deadline.Token);
+        var added = await ReadSseEvent(reader).WaitAsync(deadline.Token);
+        Assert.Equal("added", added.Name);
+        var id = added.Data.GetProperty("requestId").GetString();
+        Assert.False(submit.IsCompleted);
+        var pending = added.Data.GetProperty("request");
+        Assert.Equal(3, pending.GetProperty("rollbackBenchmark").GetProperty("repeat").GetInt32());
+        Assert.Equal(request.RollbackBenchmark!.CandidateSql,
+            pending.GetProperty("rollbackBenchmark").GetProperty("candidateSql").GetString());
+
+        AddWriteHeaders(client, server.Port);
+        using var decision = await client.PostAsJsonAsync($"/api/mutations/{id}/{(approve ? "approve" : "deny")}", new { });
+        Assert.Equal(HttpStatusCode.OK, decision.StatusCode);
+        using var response = await submit;
+        var result = await response.Content.ReadFromJsonAsync<MutationBrokerResult>();
+        Assert.Equal(approve ? RollbackBenchmarkPolicy.Approved : MutationStatus.Denied, result?.Status);
+        Assert.Equal(0, Volatile.Read(ref calls));
+    }
+
     [Fact]
     public async Task Mcp_begin_rejects_invalid_empty_result()
     {

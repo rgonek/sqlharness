@@ -1,4 +1,7 @@
 using SqlHarness.Core;
+using SqlHarness.Core.Mutations;
+using SqlHarness.Core.Targets;
+using SqlHarness.Tests.Dashboard;
 
 namespace SqlHarness.Tests;
 
@@ -8,6 +11,85 @@ public class SqlSafetyTierTests
 
     private SqlSafetyDecision Mutation(string sql) => _classifier.Classify(sql, SqlUsage.Mutation, "appdb", false);
     private SqlSafetyDecision Query(string sql) => _classifier.Classify(sql, SqlUsage.Query, "appdb", false);
+
+    [Theory]
+    [InlineData("INSERT dbo.Sample (Id) VALUES (1);", true)]
+    [InlineData("UPDATE dbo.Sample SET Id = 2 WHERE Id = 1;", true)]
+    [InlineData("DELETE dbo.Sample WHERE Id = 1;", true)]
+    [InlineData("BEGIN TRAN; DELETE dbo.Sample; COMMIT;", false)]
+    [InlineData("DELETE dbo.Sample; IF 1 = 0 ROLLBACK;", false)]
+    [InlineData("DELETE dbo.Sample; SET LOCK_TIMEOUT -1;", false)]
+    [InlineData("ALTER TABLE dbo.Sample ADD Value int;", false)]
+    [InlineData("EXEC dbo.ChangeSample;", false)]
+    [InlineData("DELETE another.dbo.Sample;", false)]
+    [InlineData("DELETE dbo.Sample OUTPUT deleted.Id;", false)]
+    public void Rollback_benchmark_has_a_separate_dml_admission_policy(string sql, bool allowed)
+    {
+        Assert.False(Query(sql).Allowed);
+        var decision = _classifier.Classify(sql, SqlUsage.RollbackBenchmark, "appdb", false);
+        Assert.Equal(allowed, decision.Allowed);
+        if (allowed)
+        {
+            Assert.True(decision.HasMutation);
+            Assert.Equal(SqlRiskTier.Opaque, decision.Tier);
+        }
+    }
+
+    [Fact]
+    public void Mutation_explains_why_session_set_options_are_denied()
+    {
+        var decision = Mutation("SET NOCOUNT ON; DELETE dbo.Sample;");
+        Assert.False(decision.Allowed);
+        Assert.Contains("SET options are not admitted in mutation batches", decision.RejectionDescription);
+    }
+
+    [Theory]
+    [InlineData("sqlserver", "other", null, "match the resolved database")]
+    [InlineData("postgres", "appdb", null, "only on SQL Server")]
+    [InlineData("sqlserver", "appdb", null, "approval is unavailable")]
+    [InlineData("sqlserver", "appdb", "success", "approval failed")]
+    [InlineData("sqlserver", "appdb", "denied_by_operator", "denied_by_operator")]
+    public async Task Rollback_benchmark_fails_before_connecting_without_matching_approval(
+        string engine, string expected, string? brokerStatus, string message)
+    {
+        using var home = new TempHome();
+        var factory = new ConnectionSentinel();
+        var profile = new TargetProfile("server.invalid", "appdb", new Dictionary<string, string>(),
+            engine == "postgres" ? "sql" : "integrated", SqlUser: engine == "postgres" ? "reader" : null,
+            PasswordEnvVar: engine == "postgres" ? "SQLHARNESS_TEST_UNUSED" : null, Engine: engine,
+            Mutations: new ProfileMutations("operator", new MutationWriter(SameAsReader: true)));
+        var module = new SqlHarnessModule(factory, new CompareArtifactWriter(home.Path, () => DateTimeOffset.UtcNow),
+            () => new Dictionary<string, TargetProfile> { ["app"] = profile });
+        var rollback = new SqlHarnessRollbackDmlOptions(
+            expected, brokerStatus is null ? null : new ApprovalStub(brokerStatus), "session");
+        var operation = new SqlHarnessMeasureOperation(
+            new SqlTargetRequest("app", new Dictionary<string, string>()), null, "DELETE dbo.Sample", [], 10, 2)
+        {
+            RollbackDml = rollback,
+        };
+
+        var outcome = await module.ExecuteAsync(operation);
+        Assert.Equal(SqlHarnessExitCode.Safety, outcome.ExitCode);
+        Assert.Contains(message, outcome.SafeError);
+        Assert.False(factory.Connected);
+    }
+
+    private sealed class ConnectionSentinel : ISqlSessionFactory
+    {
+        internal bool Connected { get; private set; }
+
+        public Task<ISqlSession> ConnectAsync(ResolvedTarget target, CancellationToken ct)
+        {
+            Connected = true;
+            throw new InvalidOperationException("The benchmark attempted to connect before approval.");
+        }
+    }
+
+    private sealed class ApprovalStub(string status) : IMutationBrokerClient
+    {
+        public Task<MutationBrokerResult> SubmitAsync(MutationRequest request, IProgress<string>? progress, CancellationToken ct) =>
+            Task.FromResult(new MutationBrokerResult(status, null, null));
+    }
 
     [Theory]
     [InlineData("SELECT 1 AS A", SqlRiskTier.ReadOnly)]

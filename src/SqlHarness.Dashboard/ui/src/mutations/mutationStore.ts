@@ -4,6 +4,7 @@ export type MutationParameter = { name: string; type: string | null; value: stri
 export type MutationRequest = {
   profile: string; server: string; database: string; engine: string; tier: string; sql: string
   parameters: MutationParameter[]; digest: string; grantees: string[]
+  rollbackBenchmark?: { repeat: number; candidateSql: string | null }
 }
 export type PendingMutation = {
   requester?: { sessionId: number; agentLabel: string | null } | null; requestId: string; request: MutationRequest; environment: string; writerSameAsReader: boolean; expiresAt: string

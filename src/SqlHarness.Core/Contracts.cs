@@ -112,6 +112,8 @@ public sealed record SqlHarnessCompareOperation(
     /// <summary>Typed alternative to <see cref="Parameters"/> (012). When it is set, <see cref="Parameters"/> must be empty.</summary>
     public IReadOnlyList<SqlHarnessParameterInput>? TypedParameters { get; init; }
     public bool DryRun { get; init; }
+    [JsonIgnore]
+    public SqlHarnessRollbackDmlOptions? RollbackDml { get; init; }
 }
 
 public sealed record SqlHarnessCompareMatrixOperation(
@@ -298,6 +300,8 @@ public sealed record SqlHarnessMeasureOperation(
     public SqlHarnessParameterMatrixInput? TypedMatrix { get; init; }
     public bool DryRun { get; init; }
     public CompareContext? Context { get; init; }
+    [JsonIgnore]
+    public SqlHarnessRollbackDmlOptions? RollbackDml { get; init; }
 }
 
 /// <summary>

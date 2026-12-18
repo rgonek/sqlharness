@@ -33,8 +33,22 @@ internal static class BenchmarkRunner
         bool captureComparison,
         int comparisonMaximumRows,
         CancellationToken ct,
-        SessionState? sessionState = null)
+        SessionState? sessionState = null,
+        bool rollbackDml = false)
     {
+        if (rollbackDml)
+        {
+            var sqlServer = (SqlServerDialect)dialect;
+            using var phase = OperationPhaseRecorder.Current?.Start(JournalOperationPhase.Execute);
+            var guarded = RollbackBenchmarkExecution.GuardedCommand(sql, parameters, timeoutSeconds);
+            var result = await RollbackBenchmarkExecution.RunAsync(
+                sqlServer, session, sessionState,
+                token => sqlServer.CollectBenchmarkRunAsync(session, guarded, repetition, variant, raw,
+                    captureComparison, comparisonMaximumRows, token, enableStatisticsOutsideBatch: false), ct);
+            result = result with { Artifact = result.Artifact with { RollbackDml = true } };
+            return Project(result, sql, parameterSet, []);
+        }
+
         CollectedCompareRun collected;
         IReadOnlyList<string> warnings;
         try
@@ -86,6 +100,12 @@ internal static class BenchmarkRunner
         }
         warnings = await SqlSessionLogicalBatch.EndAsync(session, ct);
         await dialect.RestoreSessionStateAsync(session, sessionState, ct);
+        return Project(collected, sql, parameterSet, warnings);
+    }
+
+    private static CollectedBenchmarkRun Project(
+        CollectedCompareRun collected, string sql, string? parameterSet, IReadOnlyList<string> warnings)
+    {
         var artifact = collected.Artifact with { ParameterSet = parameterSet, ExecutedSql = sql };
         return new CollectedBenchmarkRun(artifact, collected.Plans, artifact.PlanXmls.Select(PlanIdentity.Hash).ToArray())
         {

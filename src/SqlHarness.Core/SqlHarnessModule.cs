@@ -494,9 +494,12 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         try
         {
             ValidateCompareContext(compare.Context);
+            var profiles = _loadProfiles();
+            if (compare.RollbackDml is not null && !string.IsNullOrWhiteSpace(compare.SetupSql))
+                throw new SqlHarnessSafetyException(RollbackBenchmarkPolicy.Restrictions);
             var prepared = CompareOperationPreparer.PrepareFixed(
                 compare.Target,
-                _loadProfiles(),
+                profiles,
                 compare.SetupSql,
                 compare.BaselineSql,
                 compare.CandidateSql,
@@ -505,7 +508,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 _maxQueryTimeoutSeconds,
                 compare.Repeat,
                 knownSecrets,
-                compare.TypedParameters);
+                compare.TypedParameters,
+                rollbackDml: compare.RollbackDml);
 
             CompareOperationPreparer.ValidateVariants(
                 prepared,
@@ -514,9 +518,15 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 compare.CandidateSql,
                 [prepared.FixedParameters]);
             var target = prepared.Target;
-            RecordConditions(compare, () => ConditionsModelBuilder.Build(
-                compare, target, prepared.Dialect, prepared.FixedParameters,
-                [new ConditionsCaseInput("0", null, [])], storeSensitive: true));
+            MutationRequest? approvalRequest = null;
+            if (compare.RollbackDml is { } rollback)
+                approvalRequest = RollbackBenchmarkPolicy.Prepare(
+                    compare.Target, target, compare.BaselineSql, compare.CandidateSql,
+                    prepared.ParameterInputs, compare.TimeoutSeconds, compare.Repeat, rollback.SessionKey);
+            else
+                RecordConditions(compare, () => ConditionsModelBuilder.Build(
+                    compare, target, prepared.Dialect, prepared.FixedParameters,
+                    [new ConditionsCaseInput("0", null, [])], storeSensitive: true));
 
             if (compare.DryRun)
             {
@@ -540,6 +550,12 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             }
 
             _artifactWriter.CheckStorage();
+            if (compare.RollbackDml is { } rollbackOptions)
+            {
+                target = await RollbackBenchmarkPolicy.ApproveAsync(rollbackOptions, target,
+                    profiles[compare.Target.Profile!], approvalRequest!, ct);
+                OperationSecrets.AddCredentials(knownSecrets, target);
+            }
 
             var request = new CompareCellRequest(
                 target,
@@ -549,17 +565,19 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 prepared.FixedParameters,
                 compare.TimeoutSeconds,
                 compare.Repeat,
-                compare.CompareResults,
-                compare.CompareNullability)
+                compare.RollbackDml is null ? compare.CompareResults : ResultComparisonMode.Off,
+                compare.RollbackDml is null && compare.CompareNullability)
             {
+                RollbackDml = compare.RollbackDml is not null,
                 Classification = prepared.Classification,
                 SetupSafety = prepared.SetupSafety,
-                SafetyNotices = prepared.SafetyNotices,
+                SafetyNotices = compare.RollbackDml is null ? prepared.SafetyNotices
+                    : [.. prepared.SafetyNotices, RollbackBenchmarkPolicy.ElapsedNotice],
                 Owner = ArtifactOwner.From(compare.Target, prepared.Target),
                 KnownSecrets = knownSecrets,
                 OperationRef = compare.OperationRef,
                 ParameterInputs = prepared.ParameterInputs,
-                RecordMaterializedConditions = (caseIndex, details) => RecordConditions(compare, () =>
+                RecordMaterializedConditions = compare.RollbackDml is not null ? null : (caseIndex, details) => RecordConditions(compare, () =>
                     ConditionsModelBuilder.WithMaterializedParameters(
                         ConditionsModelBuilder.Build(compare, target, prepared.Dialect, prepared.FixedParameters,
                             [new ConditionsCaseInput("0", null, [])], storeSensitive: true),
@@ -909,7 +927,14 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         try
         {
             ValidateMeasure(measure);
-            var target = TargetResolver.Resolve(measure.Target, _loadProfiles());
+            var profiles = _loadProfiles();
+            var target = TargetResolver.Resolve(measure.Target, profiles);
+            if (measure.RollbackDml is { } rollback)
+            {
+                RollbackBenchmarkPolicy.RequireTarget(measure.Target, target, rollback.ExpectDatabase);
+                if (!string.IsNullOrWhiteSpace(measure.SetupSql) || measure.TypedMatrix is not null || measure.ParameterSets is not null)
+                    throw new SqlHarnessSafetyException(RollbackBenchmarkPolicy.Restrictions);
+            }
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(measure.Parameters, measure.TypedParameters).ToArray();
@@ -942,7 +967,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             }
 
             var querySafety = dialect.Classify(
-                queryExpansion.Text, SqlUsage.Query, target.Database, false, null, setupTemps, tableValuedNames);
+                queryExpansion.Text, measure.RollbackDml is null ? SqlUsage.Query : SqlUsage.RollbackBenchmark,
+                target.Database, false, null, setupTemps, tableValuedNames);
             CompareOperationPreparer.EnsureSafe(querySafety, "query");
             if (parameterSets is not null)
             {
@@ -981,7 +1007,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                     dialect.ValidateMeasuredBatch(caseQuery.Text);
                 }
             }
-            if (parameterSets is null)
+            if (parameterSets is null && measure.RollbackDml is null)
                 RecordConditions(measure, () => ConditionsModelBuilder.Build(
                     measure, target, dialect, parameters,
                     [new ConditionsCaseInput("0", null, [])], storeSensitive: true));
@@ -1092,6 +1118,10 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 return WithReceipt(setSuccess, rawFootprint);
             }
 
+            var approvalRequest = measure.RollbackDml is { } approval
+                ? RollbackBenchmarkPolicy.Prepare(measure.Target, target, measure.QuerySql, null,
+                    parameterInputs, measure.TimeoutSeconds, measure.Repeat, approval.SessionKey)
+                : null;
             if (measure.DryRun)
             {
                 MissingParameterCheck.RequireSupplied(target.Engine, classificationParameters, queryExpansion.Text);
@@ -1107,16 +1137,24 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             }
 
             _artifactWriter.CheckStorage();
+            if (measure.RollbackDml is { } rollbackOptions)
+            {
+                target = await RollbackBenchmarkPolicy.ApproveAsync(rollbackOptions, target,
+                    profiles[measure.Target.Profile!], approvalRequest!, ct);
+                OperationSecrets.AddCredentials(knownSecrets, target);
+            }
+
             phase = OperationPhase.Authentication;
             await using var session = await _sessionFactory.ConnectAsync(target, ct, knownSecrets);
             phase = OperationPhase.Sql;
 
             var materialized = await TableParameterMaterializer.MaterializeAsync(session, parameterInputs, dialect, ct);
-            RecordConditions(measure, () => ConditionsModelBuilder.WithMaterializedParameters(
-                ConditionsModelBuilder.Build(measure, target, dialect, parameters,
-                    [new ConditionsCaseInput("0", null, [])], storeSensitive: true),
-                0, materialized.Details, storeSensitive: true,
-                fixedParameterNames: parameterInputs.Select(input => input.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)));
+            if (measure.RollbackDml is null)
+                RecordConditions(measure, () => ConditionsModelBuilder.WithMaterializedParameters(
+                    ConditionsModelBuilder.Build(measure, target, dialect, parameters,
+                        [new ConditionsCaseInput("0", null, [])], storeSensitive: true),
+                    0, materialized.Details, storeSensitive: true,
+                    fixedParameterNames: parameterInputs.Select(input => input.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)));
             var setupExecution = string.IsNullOrWhiteSpace(measure.SetupSql) ? null : materialized.Expand(measure.SetupSql);
             var queryExecution = materialized.Expand(measure.QuerySql);
             var setupParameters = setupExecution is null ? materialized.Parameters : SqlParameterInputs.CombineClassificationParameters(materialized.Parameters, setupExecution.Parameters);
@@ -1135,10 +1173,10 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var sessionState = await dialect.CaptureSessionStateAsync(session, ct);
 
             // Measure never runs ResultComparer; skip fingerprint retention and the 1M row comparison cap.
-            await ExecuteBenchmarkRunAsync(dialect, session, queryExecution.Text, queryParameters, measure.TimeoutSeconds, 0, "measure", raw: null, captureComparison: false, sessionState, ct);
+            await ExecuteBenchmarkRunAsync(dialect, session, queryExecution.Text, queryParameters, measure.TimeoutSeconds, 0, "measure", raw: null, captureComparison: false, sessionState, ct, measure.RollbackDml is not null);
             var runs = new List<CollectedBenchmarkRun>(measure.Repeat);
             for (var repetition = 1; repetition <= measure.Repeat; repetition++)
-                runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, queryExecution.Text, queryParameters, measure.TimeoutSeconds, repetition, "measure", repetition == 1 ? raw : null, captureComparison: false, sessionState, ct));
+                runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, queryExecution.Text, queryParameters, measure.TimeoutSeconds, repetition, "measure", repetition == 1 ? raw : null, captureComparison: false, sessionState, ct, measure.RollbackDml is not null));
 
             rawFootprint = raw.Complete().Footprint;
             var targetReport = session.Identity;
@@ -1158,6 +1196,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                     .Concat(setupSafety?.Notices ?? [])
                     .Concat(querySafety.Notices)
                     .Concat(runs.SelectMany(run => run.Warnings))
+                    .Concat(measure.RollbackDml is null ? [] : [RollbackBenchmarkPolicy.ElapsedNotice])
                     .Distinct(StringComparer.Ordinal).ToArray(),
             };
 
@@ -1273,7 +1312,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         CanonicalResultAccumulator? raw,
         bool captureComparison,
         SessionState? sessionState,
-        CancellationToken ct) =>
+        CancellationToken ct,
+        bool rollbackDml) =>
         BenchmarkRunner.ExecuteAsync(
             dialect,
             session,
@@ -1287,7 +1327,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             captureComparison,
             ComparisonMaximumRows,
             ct,
-            sessionState);
+            sessionState,
+            rollbackDml);
 
     private void ValidateMeasure(SqlHarnessMeasureOperation measure)
     {

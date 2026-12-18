@@ -1,4 +1,5 @@
 using SqlHarness.Core.Dialect;
+using SqlHarness.Core.Mutations;
 using SqlHarness.Core.Targets;
 
 namespace SqlHarness.Core;
@@ -51,7 +52,8 @@ internal static class CompareOperationPreparer
         int repeat,
         List<string> knownSecrets,
         IReadOnlyList<SqlHarnessParameterInput>? typedParameters = null,
-        IReadOnlyList<SqlHarnessParameterInput>? classificationListInputs = null)
+        IReadOnlyList<SqlHarnessParameterInput>? classificationListInputs = null,
+        SqlHarnessRollbackDmlOptions? rollbackDml = null)
     {
         ArgumentNullException.ThrowIfNull(targetRequest);
         ArgumentNullException.ThrowIfNull(profiles);
@@ -67,6 +69,8 @@ internal static class CompareOperationPreparer
 
         var target = TargetResolver.Resolve(targetRequest, profiles);
         OperationSecrets.AddCredentials(knownSecrets, target);
+        if (rollbackDml is not null)
+            RollbackBenchmarkPolicy.RequireTarget(targetRequest, target, rollbackDml.ExpectDatabase);
         var dialect = SqlDialects.For(target.Engine);
 
         var resolvedParameterInputs = SqlParameterInputs.Resolve(parameterInputs, typedParameters).ToArray();
@@ -110,11 +114,12 @@ internal static class CompareOperationPreparer
             setupTemps = setupSafety.SessionTempTables;
         }
 
+        var usage = rollbackDml is null ? SqlUsage.Query : SqlUsage.RollbackBenchmark;
         var baselineSafety = dialect.Classify(
-            baselineExpansion.Text, SqlUsage.Query, target.Database, false, null, setupTemps, tableValuedNames);
+            baselineExpansion.Text, usage, target.Database, false, null, setupTemps, tableValuedNames);
         EnsureSafe(baselineSafety, "baseline");
         var candidateSafety = dialect.Classify(
-            candidateExpansion.Text, SqlUsage.Query, target.Database, false, null, setupTemps, tableValuedNames);
+            candidateExpansion.Text, usage, target.Database, false, null, setupTemps, tableValuedNames);
         EnsureSafe(candidateSafety, "candidate");
 
         var parameters = scalarParameters;
@@ -202,6 +207,7 @@ internal sealed record CompareCellRequest(
     internal List<string> KnownSecrets { get; init; } = [];
     internal IReadOnlyList<SqlHarnessParameterInput> ParameterInputs { get; init; } = [];
     internal string? ParameterSet { get; init; }
+    internal bool RollbackDml { get; init; }
     internal int ConditionsCaseIndex { get; init; }
     internal Action<int, IReadOnlyList<MaterializedParameterInfo>>? RecordMaterializedConditions { get; init; }
 }
@@ -278,21 +284,21 @@ internal sealed class CompareCellRunner(ISqlSessionFactory sessions, ICompareArt
             // Fingerprints only for modes that run ResultComparer; off skips equivalence work entirely.
             // Warmup is EXPLAIN/STATISTICS only; sidecar follows measured repetitions.
             var captureComparison = request.CompareResults != ResultComparisonMode.Off;
-            await ExecuteBenchmarkRunAsync(dialect, session, baselineExpansion.Text, baselineParameters, request.TimeoutSeconds, 0, "baseline", request.ParameterSet, raw: null, captureComparison: false, sessionState, ct);
-            await ExecuteBenchmarkRunAsync(dialect, session, candidateExpansion.Text, candidateParameters, request.TimeoutSeconds, 0, "candidate", request.ParameterSet, raw: null, captureComparison: false, sessionState, ct);
+            await ExecuteBenchmarkRunAsync(dialect, session, baselineExpansion.Text, baselineParameters, request.TimeoutSeconds, 0, "baseline", request.ParameterSet, raw: null, captureComparison: false, sessionState, ct, request.RollbackDml);
+            await ExecuteBenchmarkRunAsync(dialect, session, candidateExpansion.Text, candidateParameters, request.TimeoutSeconds, 0, "candidate", request.ParameterSet, raw: null, captureComparison: false, sessionState, ct, request.RollbackDml);
 
             var runs = new List<CollectedBenchmarkRun>(request.Repeat * 2);
             for (var repetition = 1; repetition <= request.Repeat; repetition++)
             {
                 if (repetition % 2 == 1)
                 {
-                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, baselineExpansion.Text, baselineParameters, request.TimeoutSeconds, repetition, "baseline", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct));
-                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, candidateExpansion.Text, candidateParameters, request.TimeoutSeconds, repetition, "candidate", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct));
+                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, baselineExpansion.Text, baselineParameters, request.TimeoutSeconds, repetition, "baseline", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct, request.RollbackDml));
+                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, candidateExpansion.Text, candidateParameters, request.TimeoutSeconds, repetition, "candidate", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct, request.RollbackDml));
                 }
                 else
                 {
-                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, candidateExpansion.Text, candidateParameters, request.TimeoutSeconds, repetition, "candidate", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct));
-                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, baselineExpansion.Text, baselineParameters, request.TimeoutSeconds, repetition, "baseline", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct));
+                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, candidateExpansion.Text, candidateParameters, request.TimeoutSeconds, repetition, "candidate", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct, request.RollbackDml));
+                    runs.Add(await ExecuteBenchmarkRunAsync(dialect, session, baselineExpansion.Text, baselineParameters, request.TimeoutSeconds, repetition, "baseline", request.ParameterSet, repetition == 1 ? raw : null, captureComparison, sessionState, ct, request.RollbackDml));
                 }
             }
 
@@ -393,7 +399,8 @@ internal sealed class CompareCellRunner(ISqlSessionFactory sessions, ICompareArt
         CanonicalResultAccumulator? raw,
         bool captureComparison,
         SessionState? sessionState,
-        CancellationToken ct) =>
+        CancellationToken ct,
+        bool rollbackDml) =>
         BenchmarkRunner.ExecuteAsync(
             dialect,
             session,
@@ -407,5 +414,6 @@ internal sealed class CompareCellRunner(ISqlSessionFactory sessions, ICompareArt
             captureComparison,
             ComparisonMaximumRows,
             ct,
-            sessionState);
+            sessionState,
+            rollbackDml);
 }

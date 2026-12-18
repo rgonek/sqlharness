@@ -1,4 +1,4 @@
-﻿using SqlParser;
+using SqlParser;
 using SqlParser.Ast;
 
 namespace SqlHarness.Core.Postgres;
@@ -178,7 +178,11 @@ internal sealed class PostgresSafetyClassifier
                 case StatementKind.Opaque:
                     break;
                 case StatementKind.Unsupported:
-                    return Denied(SqlSafetyReason.UnsupportedStatement) with { Grantees = grantees };
+                    var detail = statement is Statement.SetVariable or Statement.SetNames or Statement.SetNamesDefault
+                        or Statement.SetRole or Statement.SetTimeZone or Statement.SetTransaction
+                        ? "SET options are not admitted in mutation batches."
+                        : null;
+                    return Denied(SqlSafetyReason.UnsupportedStatement) with { Grantees = grantees, Detail = detail };
                 case StatementKind.NonTemporaryWrite:
                     return DeniedWrite(SqlSafetyReason.NonTemporaryWrite, knownTemps) with { Grantees = grantees };
                 case StatementKind.SelectInto:

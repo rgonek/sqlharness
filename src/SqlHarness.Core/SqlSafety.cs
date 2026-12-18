@@ -146,6 +146,7 @@ internal enum SqlUsage
     Query,
     CompareSetup,
     Mutation,
+    RollbackBenchmark,
 }
 
 internal enum ParameterKind
@@ -308,8 +309,46 @@ internal sealed class SqlSafetyClassifier
             SqlUsage.Query => ClassifyQuery(script.Batches, inspection, database, allowMutation, confirmDatabase),
             SqlUsage.CompareSetup => ClassifyCompareSetup(script.Batches, inspection),
             SqlUsage.Mutation => ClassifyMutation(script.Batches, inspection),
+            SqlUsage.RollbackBenchmark => ClassifyRollbackBenchmark(script, inspection),
             _ => Denied(SqlSafetyReason.UnsupportedStatement),
         };
+    }
+
+    private static SqlSafetyDecision ClassifyRollbackBenchmark(TSqlScript script, SafetyInspectionVisitor inspection)
+    {
+        if (inspection.HasNonLocalSelectInto || inspection.HasNonLocalOutputInto)
+            return Denied(SqlSafetyReason.NonTemporaryWrite);
+
+        var controls = new RollbackBenchmarkVisitor();
+        script.Accept(controls);
+        if (controls.Rejection is { } rejection)
+            return Denied(SqlSafetyReason.UnsupportedStatement, rejection);
+
+        var denied = ClassifyStatements(script.Batches, inspection, out var writes, out var local,
+            out _, out _, readOnlyAdmissions: true);
+        return denied ?? Allowed(hasMutation: writes, hasSessionLocal: local) with { Tier = SqlRiskTier.Opaque };
+    }
+
+    private sealed class RollbackBenchmarkVisitor : TSqlFragmentVisitor
+    {
+        internal string? Rejection { get; private set; }
+
+        public override void Visit(TSqlFragment node)
+        {
+            Rejection ??= node switch
+            {
+                BeginTransactionStatement or CommitTransactionStatement or RollbackTransactionStatement or SaveTransactionStatement
+                    => "SQLHarness owns the transaction in rollback benchmarks.",
+                TSqlStatement statement when IsSetOption(statement)
+                    => "SET options are not admitted in rollback benchmarks.",
+                MergeStatement => "Rollback benchmarks support INSERT, UPDATE and DELETE.",
+                OutputClause => "Rollback benchmarks do not return rowsets. Use OUTPUT INTO a local target.",
+                SelectStatement { Into: null } select when select.QueryExpression is not QuerySpecification specification ||
+                    specification.SelectElements.Any(element => element is not SelectSetVariable)
+                    => "Rollback benchmarks do not return rowsets.",
+                _ => null,
+            };
+        }
     }
 
     private static SqlSafetyDecision ClassifyQuery(
@@ -426,7 +465,7 @@ internal sealed class SqlSafetyClassifier
                         hasUnprovenUse
                             ? UnprovenTableVariableDetail
                             : deny == SqlSafetyReason.UnsupportedStatement
-                                ? StatementDetail(classification.DeniedStatement ?? statement)
+                                ? StatementDetail(classification.DeniedStatement ?? statement, mutationUsage)
                                 : null);
 
                 if (mutationUsage)
@@ -1438,8 +1477,14 @@ internal sealed class SqlSafetyClassifier
     private static SqlSafetyDecision Denied(SqlSafetyReason reason, string? detail = null) =>
         new(false, reason, Detail: detail);
 
-    private static string StatementDetail(TSqlStatement statement) =>
-        $"{statement.GetType().Name} at line {statement.StartLine}";
+    private static string StatementDetail(TSqlStatement statement, bool mutationUsage = false) =>
+        mutationUsage && IsSetOption(statement)
+            ? $"SET options are not admitted in mutation batches (line {statement.StartLine})."
+            : $"{statement.GetType().Name} at line {statement.StartLine}";
+
+    private static bool IsSetOption(TSqlStatement statement) =>
+        statement is not SetVariableStatement && statement.ScriptTokenStream is { } tokens &&
+        statement.FirstTokenIndex >= 0 && tokens[statement.FirstTokenIndex].TokenType == TSqlTokenType.Set;
 
     private sealed class NestedDmlWriteVisitor(BatchVariableScope scope) : TSqlFragmentVisitor
     {

@@ -1001,6 +1001,29 @@ public sealed class McpToolSchemaTests : IDisposable
         }, cancellationToken: CancellationToken.None);
         Assert.False(validContext.IsError == true, string.Concat(validContext.Content.OfType<TextContentBlock>().Select(block => block.Text)));
 
+        var dml = new { sql = "DELETE dbo.Sample WHERE Id = 1;" };
+        var measureRollback = await fixedOffServed.Client.CallToolAsync("sqlharness_measure", new Dictionary<string, object?>
+        {
+            ["query"] = dml,
+            ["rollbackDml"] = true,
+            ["expectDatabase"] = "reportdb",
+            ["dryRun"] = true,
+        }, cancellationToken: CancellationToken.None);
+        Assert.False(measureRollback.IsError == true, string.Concat(measureRollback.Content.OfType<TextContentBlock>().Select(block => block.Text)));
+
+        var compareRollback = await onServed.Client.CallToolAsync("sqlharness_compare", new Dictionary<string, object?>
+        {
+            ["target"] = target,
+            ["baseline"] = dml,
+            ["candidate"] = dml,
+            ["subject"] = "sample",
+            ["scope"] = "whole",
+            ["rollbackDml"] = true,
+            ["expectDatabase"] = "reportdb",
+            ["dryRun"] = true,
+        }, cancellationToken: CancellationToken.None);
+        Assert.False(compareRollback.IsError == true, string.Concat(compareRollback.Content.OfType<TextContentBlock>().Select(block => block.Text)));
+
         var oldScopeAlias = await offServed.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
             ["scope"] = target,

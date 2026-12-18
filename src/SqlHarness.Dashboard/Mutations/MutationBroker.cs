@@ -530,6 +530,7 @@ internal sealed class MutationBroker
     private static MutationState StateFor(string status) => status switch
     {
         MutationStatus.Success => MutationState.Succeeded,
+        RollbackBenchmarkPolicy.Approved => MutationState.Approved,
         MutationStatus.OutcomeUnknown => MutationState.OutcomeUnknown,
         _ => MutationState.Failed,
     };

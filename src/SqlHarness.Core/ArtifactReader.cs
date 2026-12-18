@@ -153,6 +153,12 @@ public sealed record ArtifactStatementMetric(
     public int? Repetition { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ShowplanLogicalReads { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ShowplanPhysicalReads { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? CounterAttribution { get; init; } = "unavailable";
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -63,6 +63,8 @@ internal static class MutationEndpoints
             ValidateRequest(request);
             if (mcp)
             {
+                if (request?.RollbackBenchmark is not null)
+                    return Error(StatusCodes.Status400BadRequest, "rollback_benchmark_requires_dashboard");
                 if (!document.RootElement.TryGetProperty("mcpDeadline", out var deadlineElement) ||
                     deadlineElement.ValueKind != JsonValueKind.String || !deadlineElement.TryGetDateTimeOffset(out var deadline))
                     return Error(StatusCodes.Status400BadRequest, "invalid_request");
@@ -96,39 +98,36 @@ internal static class MutationEndpoints
         if (!IdentityMatches(request!, target))
             return Error(StatusCodes.Status400BadRequest, MutationStatus.DatabaseMismatch);
 
-        var dryRun = new SqlHarnessMutationOperation(
-            new SqlTargetRequest(request!.Profile, request.Vars), request.Sql, request.Parameters,
-            request.TimeoutSeconds, request.MaxRows, request.Database)
+        var operationRef = request!.OperationRef;
+        if (request.RollbackBenchmark is { } benchmark)
         {
-            SessionKey = request.SessionKey,
-            DryRun = true,
-        };
-        SqlHarnessOutcome outcome;
-        try
-        {
-            outcome = await services.Module.ExecuteAsync(dryRun, context.RequestAborted).ConfigureAwait(false);
+            MutationRequest validated;
+            try
+            {
+                var targetRequest = new SqlTargetRequest(request.Profile, request.Vars);
+                RollbackBenchmarkPolicy.RequireTarget(targetRequest, target, request.Database);
+                _ = RollbackBenchmarkPolicy.RequireWriter(target, profile);
+                if (!Guid.TryParseExact(benchmark.RunId, "N", out _))
+                    return Error(StatusCodes.Status400BadRequest, "invalid_request");
+                validated = RollbackBenchmarkPolicy.Prepare(
+                    targetRequest, target, request.Sql, benchmark.CandidateSql, request.Parameters,
+                    request.TimeoutSeconds, benchmark.Repeat, request.SessionKey, benchmark.RunId);
+            }
+            catch (Exception exception) when (exception is SqlHarnessSafetyException or ArgumentException)
+            {
+                return Error(StatusCodes.Status400BadRequest, "invalid_rollback_benchmark");
+            }
+            if (!string.Equals(validated.Digest, request.Digest, StringComparison.Ordinal))
+                return Error(StatusCodes.Status400BadRequest, "request_mismatch");
+            request = validated;
         }
-        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        else
         {
-            throw;
+            var preflight = await PrepareMutationAsync(context, services, request).ConfigureAwait(false);
+            if (preflight.Error is not null)
+                return preflight.Error;
+            request = preflight.Request!;
         }
-        catch (Exception)
-        {
-            return Error(StatusCodes.Status400BadRequest, "invalid_request");
-        }
-
-        if (outcome.Report is not SqlHarnessDryRunReport report || outcome.ExitCode != SqlHarnessExitCode.Success)
-            return Error(StatusCodes.Status400BadRequest,
-                outcome.Report is MutationBrokerResult { Status: MutationStatus.NotAMutation } ? MutationStatus.NotAMutation : "invalid_request");
-        if (!string.Equals(report.Tier, request.Tier, StringComparison.OrdinalIgnoreCase))
-            return Error(StatusCodes.Status400BadRequest, "tier_mismatch");
-
-        var preparedOutcome = await services.Module.ExecuteAsync(dryRun with { DryRun = false }, context.RequestAborted).ConfigureAwait(false);
-        if (preparedOutcome.ExitCode != SqlHarnessExitCode.Success || preparedOutcome.Report is not SqlHarnessMutationPrepared prepared ||
-            !string.Equals(prepared.Request.Digest, request.Digest, StringComparison.Ordinal))
-            return Error(StatusCodes.Status400BadRequest, "request_mismatch");
-        var operationRef = request.OperationRef;
-        request = prepared.Request;
 
         EffectiveMutationPolicy policy;
         try { policy = MutationPolicyResolver.Resolve(profile, config.Mutations); }
@@ -136,17 +135,17 @@ internal static class MutationEndpoints
         {
             return Error(StatusCodes.Status400BadRequest, "invalid_mutation_mode");
         }
-        if (policy.ProductionAcknowledgementRequired && string.Equals(report.Tier, "dml", StringComparison.OrdinalIgnoreCase))
+        if (policy.ProductionAcknowledgementRequired && string.Equals(request.Tier, "dml", StringComparison.OrdinalIgnoreCase))
             return Error(StatusCodes.Status400BadRequest, "production_yolo_acknowledgement_required");
         var mode = Enum.Parse<MutationMode>(policy.EffectiveMode, true);
 
-        var decision = MutationPolicy.Decide(mode, ParseTier(report.Tier));
+        var decision = MutationPolicy.Decide(mode, ParseTier(request.Tier));
         var id = Guid.NewGuid().ToString("N");
         var view = new PendingMutationView(id, request, profile.Environment ?? "unknown",
             profile.Mutations?.Writer?.SameAsReader ?? false, services.Time.GetUtcNow() + TimeSpan.FromSeconds(config.Mutations.ApprovalTimeoutSeconds));
         services.Journal.RecordMutation(new MutationJournalRecord(
             id, request.SessionKey, request.Profile, request.Engine, request.Server, request.Database,
-            report.Tier, mode.ToString().ToLowerInvariant(), request.Digest,
+            request.Tier, mode.ToString().ToLowerInvariant(), request.Digest,
             request.Sql, JsonSerializer.Serialize(request.Parameters, services.Json), services.Time.GetUtcNow(), profile.Environment));
 
         if (mcp)
@@ -192,6 +191,43 @@ internal static class MutationEndpoints
         }
         PersistTerminal(services, id, brokerResult.Status);
         return Results.Json(brokerResult, services.Json);
+    }
+
+    private static async Task<(MutationRequest? Request, IResult? Error)> PrepareMutationAsync(
+        HttpContext context, MutationEndpointServices services, MutationRequest request)
+    {
+        var dryRun = new SqlHarnessMutationOperation(
+            new SqlTargetRequest(request.Profile, request.Vars), request.Sql, request.Parameters,
+            request.TimeoutSeconds, request.MaxRows, request.Database)
+        {
+            SessionKey = request.SessionKey,
+            DryRun = true,
+        };
+        SqlHarnessOutcome outcome;
+        try
+        {
+            outcome = await services.Module.ExecuteAsync(dryRun, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return (null, Error(StatusCodes.Status400BadRequest, "invalid_request"));
+        }
+
+        if (outcome.Report is not SqlHarnessDryRunReport report || outcome.ExitCode != SqlHarnessExitCode.Success)
+            return (null, Error(StatusCodes.Status400BadRequest,
+                outcome.Report is MutationBrokerResult { Status: MutationStatus.NotAMutation } ? MutationStatus.NotAMutation : "invalid_request"));
+        if (!string.Equals(report.Tier, request.Tier, StringComparison.OrdinalIgnoreCase))
+            return (null, Error(StatusCodes.Status400BadRequest, "tier_mismatch"));
+
+        var preparedOutcome = await services.Module.ExecuteAsync(dryRun with { DryRun = false }, context.RequestAborted).ConfigureAwait(false);
+        if (preparedOutcome.ExitCode != SqlHarnessExitCode.Success || preparedOutcome.Report is not SqlHarnessMutationPrepared prepared ||
+            !string.Equals(prepared.Request.Digest, request.Digest, StringComparison.Ordinal))
+            return (null, Error(StatusCodes.Status400BadRequest, "request_mismatch"));
+        return (prepared.Request, null);
     }
 
     private static async Task<IResult> DecideMcpAsync(HttpContext context, string id, bool cancel, MutationEndpointServices services)
@@ -326,6 +362,7 @@ internal static class MutationEndpoints
         var state = status switch
         {
             MutationStatus.Success => "succeeded",
+            RollbackBenchmarkPolicy.Approved => "approved",
             MutationStatus.OutcomeUnknown => "outcome_unknown",
             MutationStatus.Timeout => "expired",
             MutationStatus.Denied => "denied",
@@ -348,7 +385,9 @@ internal static class MutationEndpoints
             string.IsNullOrWhiteSpace(request.Database) || string.IsNullOrWhiteSpace(request.Sql) ||
             request.Parameters is null || request.Parameters.Any(parameter => parameter is null) ||
             request.Grantees is null || request.Grantees.Any(string.IsNullOrWhiteSpace) ||
-            string.IsNullOrWhiteSpace(request.SessionKey) || request.TimeoutSeconds is < 1 or > 600 || request.MaxRows < 1)
+            string.IsNullOrWhiteSpace(request.SessionKey) || request.TimeoutSeconds < 1 ||
+            request.TimeoutSeconds > (request.RollbackBenchmark is null ? 600 : OperationLimits.CliQueryTimeoutSecondsMax) ||
+            request.MaxRows < 1)
             throw new ArgumentException("The mutation request is incomplete.");
     }
 

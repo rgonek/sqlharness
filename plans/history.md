@@ -4,6 +4,10 @@ Compare list classification repair is locally integrated via `1742bd3b`, with th
 
 # Plan history
 
+## Rolled-back DML benchmarks verified on the feature branch
+
+[Plan and verification results](measure-rolled-back-dml.md) cover SQL Server `measure` and `compare` with explicit opt-in, dashboard approval, and rollback per execution. The Windows gate and SQL Server integration lane passed on `measure-rolled-back-dml`.
+
 ## Plan 130 verified in the working tree
 
 [Plan 130](130-mcp-query-timeout-ceiling.md) adds an operator-configurable MCP

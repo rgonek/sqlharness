@@ -18,7 +18,8 @@ public sealed record MutationRequest
         int MaxRows,
         string Tier,
         IReadOnlyList<string> Grantees,
-        string SessionKey)
+        string SessionKey,
+        RollbackBenchmarkReview? RollbackBenchmark = null)
     {
         this.Profile = Profile;
         this.Vars = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
@@ -35,6 +36,7 @@ public sealed record MutationRequest
         this.Tier = Tier;
         this.Grantees = Array.AsReadOnly(Grantees.ToArray());
         this.SessionKey = SessionKey;
+        this.RollbackBenchmark = RollbackBenchmark;
         Digest = ComputeDigest();
     }
 
@@ -50,6 +52,8 @@ public sealed record MutationRequest
     public string Tier { get; }
     public IReadOnlyList<string> Grantees { get; }
     public string SessionKey { get; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RollbackBenchmarkReview? RollbackBenchmark { get; }
 
     /// <summary>Optional local journal correlation; excluded from mutation digest and policy.</summary>
     public string? OperationRef { get; init; }
@@ -101,6 +105,14 @@ public sealed record MutationRequest
                 writer.WriteStringValue(grantee);
             writer.WriteEndArray();
             writer.WriteString("sessionKey", SessionKey);
+            if (RollbackBenchmark is { } benchmark)
+            {
+                writer.WriteStartObject("rollbackBenchmark");
+                writer.WriteNumber("repeat", benchmark.Repeat);
+                writer.WriteString("candidateSql", benchmark.CandidateSql);
+                writer.WriteString("runId", benchmark.RunId);
+                writer.WriteEndObject();
+            }
             writer.WriteEndObject();
         }
 

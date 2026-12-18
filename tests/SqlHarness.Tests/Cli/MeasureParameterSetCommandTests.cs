@@ -39,12 +39,26 @@ public sealed class MeasureParameterSetCommandTests
 
         Assert.True(process.ExitCode == 0, standardError);
         var help = Regex.Replace(standardOutput, @"\s+", " ");
-        foreach (var option in new[] { "--query", "--setup", "--repeat", "--timeout", "--json", "--json-summary", "--param-set", "--param" })
+        foreach (var option in new[] { "--query", "--setup", "--repeat", "--timeout", "--json", "--json-summary", "--param-set", "--param", "--rollback-dml", "--expect-database" })
             Assert.Contains(option, help, StringComparison.Ordinal);
         Assert.Contains("16 MiB per file", help, StringComparison.Ordinal);
         Assert.Contains("32 MiB total raw bytes per call", help, StringComparison.Ordinal);
         Assert.DoesNotContain("64 KiB", help, StringComparison.Ordinal);
         Assert.DoesNotContain("table/list execution is not available yet", help, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Measure_dispatches_rollback_options()
+    {
+        var module = new FakeModule();
+        var exit = await SqlHarnessCli.Create(module, new StringWriter()).RunAsync([
+            "measure", "dev", "--query", QueryFile, "--rollback-dml", "--expect-database", "appdb", "--dry-run"
+        ]);
+
+        Assert.Equal(0, exit);
+        var operation = Assert.IsType<SqlHarnessMeasureOperation>(Assert.Single(module.Operations));
+        Assert.Equal("appdb", operation.RollbackDml?.ExpectDatabase);
+        Assert.True(operation.DryRun);
     }
 
     [Fact]

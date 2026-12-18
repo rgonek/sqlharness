@@ -81,6 +81,8 @@ public sealed record StatementMetrics(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int? StatementCompId { get; init; }
 
+    [JsonIgnore] internal long? ShowplanLogicalReads { get; init; }
+    [JsonIgnore] internal long? ShowplanPhysicalReads { get; init; }
     [JsonIgnore] internal long? GrantRequestedKb { get; init; }
     [JsonIgnore] internal long? GrantGrantedKb { get; init; }
     [JsonIgnore] internal long? GrantMaxUsedKb { get; init; }
@@ -202,7 +204,8 @@ internal static class JournalStatementMetricsExtractor
 
     private static readonly XNamespace Showplan = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
 
-    internal static IReadOnlyList<StatementMetrics> Extract(IReadOnlyList<string> documents, out int omittedStatements)
+    internal static IReadOnlyList<StatementMetrics> Extract(
+        IReadOnlyList<string> documents, out int omittedStatements, bool includeObservedReads = false)
     {
         ArgumentNullException.ThrowIfNull(documents);
         omittedStatements = 0;
@@ -212,7 +215,7 @@ internal static class JournalStatementMetricsExtractor
         {
             var statements = ReadStatements(document ?? string.Empty);
             for (var statementIndex = 0; statementIndex < statements.Length; statementIndex++)
-                parsed.Add(Parse(statements[statementIndex], documentOrdinal, statementIndex) with { PlanOrdinal = parsed.Count });
+                parsed.Add(Parse(statements[statementIndex], documentOrdinal, statementIndex, includeObservedReads) with { PlanOrdinal = parsed.Count });
             documentOrdinal++;
         }
 
@@ -290,7 +293,7 @@ internal static class JournalStatementMetricsExtractor
         }
     }
 
-    private static ParsedStatement Parse(XElement statement, int documentOrdinal, int statementIndex)
+    private static ParsedStatement Parse(XElement statement, int documentOrdinal, int statementIndex, bool includeObservedReads)
     {
         var queryPlan = statement.Element(Showplan + "QueryPlan");
         var uniqueQueryPlan = statement.Elements(Showplan + "QueryPlan").Skip(1).Any() ? null : queryPlan;
@@ -304,6 +307,8 @@ internal static class JournalStatementMetricsExtractor
         var objectValues = new Dictionary<string, MutableObjectCounters>(StringComparer.Ordinal);
         var tvfValues = new Dictionary<string, long?>(StringComparer.Ordinal);
         var allOperatorsHaveRuntime = true;
+        long? observedLogicalReads = null;
+        long? observedPhysicalReads = null;
         var warnings = uniqueQueryPlan?.Descendants(Showplan + "Warnings")
             .Where(element => element.Ancestors(Showplan + "QueryPlan").FirstOrDefault() == uniqueQueryPlan)
             .ToArray() ?? [];
@@ -321,6 +326,13 @@ internal static class JournalStatementMetricsExtractor
             allOperatorsHaveRuntime &= runtime.Length > 0;
             var reads = SumCounters(runtime, "ActualLogicalReads");
             var lobReads = SumCounters(runtime, "ActualLobLogicalReads");
+            if (includeObservedReads &&
+                relOp.Ancestors(Showplan + "QueryPlan").FirstOrDefault() == queryPlan)
+            {
+                observedLogicalReads = AddObserved(AddObserved(observedLogicalReads, reads.Value), lobReads.Value);
+                observedPhysicalReads = AddObserved(observedPhysicalReads, SumCounters(runtime, "ActualPhysicalReads").Value);
+                observedPhysicalReads = AddObserved(observedPhysicalReads, SumCounters(runtime, "ActualLobPhysicalReads").Value);
+            }
             var scans = SumCounters(runtime, "ActualScans");
             var physicalOp = Attribute(relOp, "PhysicalOp") ?? string.Empty;
             if (table is null)
@@ -403,6 +415,8 @@ internal static class JournalStatementMetricsExtractor
             elapsed,
             hidden)
         {
+            ShowplanLogicalReads = observedLogicalReads,
+            ShowplanPhysicalReads = observedPhysicalReads,
             GrantRequestedKb = LongValue(Attribute(uniqueQueryPlan?.Element(Showplan + "MemoryGrantInfo"), "RequestedMemory")),
             GrantGrantedKb = LongValue(Attribute(uniqueQueryPlan?.Element(Showplan + "MemoryGrantInfo"), "GrantedMemory")),
             GrantMaxUsedKb = LongValue(Attribute(uniqueQueryPlan?.Element(Showplan + "MemoryGrantInfo"), "MaxUsedMemory")),
@@ -464,6 +478,8 @@ internal static class JournalStatementMetricsExtractor
             first.DegreeOfParallelism,
             [])
         {
+            ShowplanLogicalReads = group.Select(item => item.ShowplanLogicalReads).Aggregate((long?)null, AddObserved),
+            ShowplanPhysicalReads = group.Select(item => item.ShowplanPhysicalReads).Aggregate((long?)null, AddObserved),
             GrantRequestedKb = group.Count == 1 ? first.GrantRequestedKb : null,
             GrantGrantedKb = group.Count == 1 ? first.GrantGrantedKb : null,
             GrantMaxUsedKb = group.Count == 1 ? first.GrantMaxUsedKb : null,
@@ -541,6 +557,9 @@ internal static class JournalStatementMetricsExtractor
             : table.StartsWith("[#", StringComparison.Ordinal) ? "temp"
             : "table";
 
+    private static long? AddObserved(long? total, long? value) =>
+        value.HasValue ? SaturatingAdd(total.GetValueOrDefault(), value.Value) : total;
+
     private static long SaturatingAdd(long left, long right) => left > long.MaxValue - right ? long.MaxValue : left + right;
 
     private sealed record ParsedStatement(
@@ -566,6 +585,8 @@ internal static class JournalStatementMetricsExtractor
         public bool? HasSpillWarning { get; init; }
         public int PlanOrdinal { get; init; }
         public bool IdentityConflicted { get; init; }
+        public long? ShowplanLogicalReads { get; init; }
+        public long? ShowplanPhysicalReads { get; init; }
     }
 
     private sealed class MutableObjectCounters(string objectName, string kind)
@@ -811,7 +832,7 @@ internal static class ArtifactStatementProjector
                 .Where(source => source.Scope == "batch")
                 .Select(source => new ArtifactRunPlanDiagnostic(
                     run.Variant, run.ParameterSet, run.MatrixCell, run.Repetition, ToArtifactDiagnostic(source))));
-            var metrics = JournalStatementMetricsExtractor.Extract(run.PlanXmls, out var omittedFromRun);
+            var metrics = JournalStatementMetricsExtractor.Extract(run.PlanXmls, out var omittedFromRun, run.RollbackDml);
             omitted += omittedFromRun;
             if (omittedFromRun > 0)
                 omittedByCase[caseKey] = omittedByCase.GetValueOrDefault(caseKey) + omittedFromRun;
@@ -859,6 +880,8 @@ internal static class ArtifactStatementProjector
                     legacyMetric?.TopOperators ?? metric.TopOperators)
                 {
                     Repetition = run.Repetition,
+                    ShowplanLogicalReads = metric.ShowplanLogicalReads,
+                    ShowplanPhysicalReads = metric.ShowplanPhysicalReads,
                     CounterAttribution = AttributionText(StatementAttributionClassifier.Classify(attribution)),
                     StatementIdentityComplete = metric.IdentityComplete == true,
                     PlanDocumentOrdinal = metric.PlanDocumentOrdinal,

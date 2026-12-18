@@ -533,17 +533,20 @@ internal sealed class SqlClientSession(
         }
     }
 
-    private SessionCleanupException DiscardConnection(Exception? innerException = null)
+    internal SessionCleanupException DiscardConnection(Exception? innerException = null, Exception? executionFailure = null)
     {
         if (!_unusable)
         {
             _unusable = true;
             ClearPool();
         }
-        var warnings = IsTimeout(innerException)
+        var warnings = IsTimeout(innerException) || IsTimeout(executionFailure)
             ? new[] { BatchTimeoutWarning, ConnectionDiscardedWarning }
             : [ConnectionDiscardedWarning];
-        return new SessionCleanupException(CleanupFailureMessage, innerException, warnings);
+        var cause = executionFailure is not null && innerException is not null
+            ? new AggregateException(executionFailure, innerException)
+            : innerException ?? executionFailure;
+        return new SessionCleanupException(CleanupFailureMessage, cause, warnings);
     }
 
     private static bool IsTimeout(Exception? exception) =>

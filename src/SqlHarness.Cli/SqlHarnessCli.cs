@@ -133,9 +133,9 @@ public static class SqlHarnessCli
             // Relaxed parsing would ignore --matrix on measure and query instead of rejecting it.
             c.UseStrictParsing();
             Register<QueryCommand>(c, "query", "Run a bounded SQL query passing the static visible-effects check.");
-            Register<MutationCommand>(c, "mutation", "Submit a persistent change through the dashboard mutation policy.");
-            Register<MeasureCommand>(c, "measure", "Measure query performance across repeated runs.");
-            Register<CompareCommand>(c, "compare", "Compare baseline and candidate performance and results.");
+            Register<MutationCommand>(c, "mutation", "Submit a persistent change through the dashboard mutation policy. SET options are not admitted.");
+            Register<MeasureCommand>(c, "measure", "Measure performance across repeated runs, including approved, rolled-back SQL Server DML.");
+            Register<CompareCommand>(c, "compare", "Compare baseline and candidate performance and results, including approved, rolled-back SQL Server DML cost.");
             Register<PlanCommand>(c, "plan", "Distill a saved execution plan offline.");
             Register<ArtifactCommand>(c, "artifact", "Read safe sections of a saved benchmark artifact.");
             Register<WatchCommand>(c, "watch", "Poll a bounded query passing the static visible-effects text check until a condition is met.");
