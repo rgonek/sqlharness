@@ -73,7 +73,8 @@ public sealed record AgentCompareOutput(
     IReadOnlyList<NoteworthyOperatorSummary> NoteworthyOperators,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ArtifactId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentRegressionReport? Regression = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentStatementEvidence? StatementEvidence = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentStatementEvidence? StatementEvidence = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CardinalityMismatch>? CardinalityMismatches = null);
 
 public sealed record AgentMeasureOutput(
     AgentResolvedTarget Target,
@@ -84,7 +85,8 @@ public sealed record AgentMeasureOutput(
     AgentBenchmarkVariant Query,
     IReadOnlyList<NoteworthyOperatorSummary> NoteworthyOperators,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ArtifactId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentStatementEvidence? StatementEvidence = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentStatementEvidence? StatementEvidence = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CardinalityMismatch>? CardinalityMismatches = null);
 
 public sealed record AgentMeasureSetItem(
     string Name,
@@ -102,7 +104,8 @@ public sealed record AgentMeasureSetItem(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LogicalReadsSource = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RelationBufferSource = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? RelationBuffersAreAdditive = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResultRowSource = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResultRowSource = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CardinalityMismatch>? CardinalityMismatches = null);
 
 /// <summary>
 /// Cross-set extrema for MCP. Missing evidence is a null value; elapsed uses the exact median when present.
@@ -142,7 +145,8 @@ public sealed record AgentCompareDetail(
     AgentBenchmarkVariant Candidate,
     ResultEquivalenceReport Equivalence,
     IReadOnlyList<NoteworthyOperatorSummary> NoteworthyOperators,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentRegressionReport? Regression);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentRegressionReport? Regression,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CardinalityMismatch>? CardinalityMismatches = null);
 
 public sealed record AgentMatrixOutput(
     AgentResolvedTarget? Target,
@@ -188,7 +192,8 @@ public static class AgentBenchmarkProjection
             Variant(summary.Candidate),
             summary.NoteworthyOperators,
             ArtifactIds.FromDirectory(summary.ArtifactDirectory),
-            Regression(summary.Regression));
+            Regression(summary.Regression),
+            CardinalityMismatches: summary.CardinalityMismatches);
 
     public static AgentMeasureOutput Measure(MeasureBenchmarkSummary summary) =>
         new(
@@ -199,7 +204,8 @@ public static class AgentBenchmarkProjection
             summary.Parameters,
             Variant(summary.Query),
             summary.NoteworthyOperators,
-            ArtifactIds.FromDirectory(summary.ArtifactDirectory));
+            ArtifactIds.FromDirectory(summary.ArtifactDirectory),
+            CardinalityMismatches: summary.CardinalityMismatches);
 
     public static AgentMeasureSetOutput MeasureSet(MeasureSetBenchmarkSummary summary) =>
         new(
@@ -237,7 +243,8 @@ public static class AgentBenchmarkProjection
                     Variant(detail.Compare.Candidate),
                     detail.Compare.Equivalence,
                     detail.Compare.NoteworthyOperators,
-                    Regression(detail.Compare.Regression)))).ToArray(),
+                    Regression(detail.Compare.Regression),
+                    detail.Compare.CardinalityMismatches))).ToArray(),
             summary.CaseCount,
             summary.OmittedCaseCount,
             summary.OmittedDetailCount,
@@ -300,7 +307,8 @@ public static class AgentBenchmarkProjection
             report?.LogicalReadsSource,
             report?.RelationBufferSource,
             report?.RelationBuffersAreAdditive,
-            report?.ResultRowSource);
+            report?.ResultRowSource,
+            set.CardinalityMismatches);
     }
 
     private static AgentMeasureCrossSetSummary CrossSet(MeasureCrossSetSummary summary)

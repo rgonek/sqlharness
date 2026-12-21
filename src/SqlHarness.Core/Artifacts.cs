@@ -252,6 +252,9 @@ public sealed record CompareVariantReport(
     IReadOnlyList<CompareOperatorReport> Operators,
     IReadOnlyList<string> Warnings)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CardinalityMismatch>? CardinalityMismatches { get; init; }
+
     public IReadOnlyDictionary<string, CompareDistribution> LogicalReadsByTable { get; init; }
         = new Dictionary<string, CompareDistribution>();
 

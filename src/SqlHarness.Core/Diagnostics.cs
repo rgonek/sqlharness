@@ -374,6 +374,8 @@ internal sealed record PlanOperator(
     public string? NodePath { get; init; }
 
     public int? Cursor { get; init; }
+
+    public OperatorCardinality? Cardinality { get; init; }
 }
 
 internal static class ExecutionPlanParser
@@ -458,6 +460,7 @@ internal static class ExecutionPlanParser
             StatementOrdinal = statementOrdinal,
             NodePath = path,
             Cursor = cursor,
+            Cardinality = ReadPostgresCardinality(node),
         });
         cursor++;
         if (node.TryGetProperty("Plans", out var plans) && plans.ValueKind == JsonValueKind.Array)
@@ -522,7 +525,54 @@ internal static class ExecutionPlanParser
             objectName,
             ownedElements.Any(element => element.Name.LocalName == "Warnings"),
             ownedElements.Any(element => element.Name.LocalName == "SpillToTempDb"),
-            ownedElements.Any(IsImplicitConversion));
+            ownedElements.Any(IsImplicitConversion))
+        {
+            Cardinality = ReadSqlServerCardinality(relOp),
+        };
+    }
+
+    private static OperatorCardinality? ReadPostgresCardinality(JsonElement node)
+    {
+        if (!node.TryGetProperty("Plan Rows", out var estimate) || estimate.ValueKind != JsonValueKind.Number
+            || !estimate.TryGetDouble(out var estimatedRows) || !double.IsFinite(estimatedRows) || estimatedRows < 0
+            || !node.TryGetProperty("Actual Rows", out var actual) || actual.ValueKind != JsonValueKind.Number
+            || !actual.TryGetDouble(out var actualRows) || !double.IsFinite(actualRows) || actualRows < 0
+            || !node.TryGetProperty("Actual Loops", out var loops) || loops.ValueKind != JsonValueKind.Number
+            || !loops.TryGetInt64(out var executions) || executions <= 0)
+            return null;
+
+        return new OperatorCardinality(estimatedRows, actualRows, executions);
+    }
+
+    private static OperatorCardinality? ReadSqlServerCardinality(XElement relOp)
+    {
+        if (!double.TryParse(Attribute(relOp, "EstimateRows"), NumberStyles.Float, CultureInfo.InvariantCulture, out var estimate)
+            || !double.IsFinite(estimate) || estimate < 0)
+            return null;
+
+        double rows = 0;
+        long executions = 0;
+        var activeThreads = 0;
+        var counters = relOp.Elements().Where(element => element.Name.LocalName == "RunTimeInformation")
+            .Elements().Where(element => element.Name.LocalName == "RunTimeCountersPerThread");
+        foreach (var counter in counters)
+        {
+            if (!long.TryParse(Attribute(counter, "ActualRows"), NumberStyles.None, CultureInfo.InvariantCulture, out var threadRows)
+                || !long.TryParse(Attribute(counter, "ActualExecutions"), NumberStyles.None, CultureInfo.InvariantCulture, out var threadExecutions)
+                || (threadExecutions == 0 && threadRows != 0))
+                return null;
+
+            rows += threadRows;
+            executions = Math.Max(executions, threadExecutions);
+            if (threadExecutions > 0)
+                activeThreads++;
+        }
+
+        // Worker counters cannot identify logical executions of a repeatedly executed parallel node.
+        if (executions == 0 || (activeThreads > 1 && executions > 1))
+            return null;
+
+        return new OperatorCardinality(estimate, rows / executions, executions);
     }
 
     private static IEnumerable<XElement> OwnedElements(XElement relOp)

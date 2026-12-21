@@ -205,6 +205,19 @@ public static class AgentOutputProjection
             omissions += Math.Max(0, values.Count - selected.Length);
             return selected;
         }
+        IReadOnlyList<CardinalityMismatch>? ClipMismatches(IReadOnlyList<CardinalityMismatch>? values)
+        {
+            if (values is null)
+                return null;
+
+            var selected = Take(values).Select(item => item with
+            {
+                PhysicalOp = Clip(item.PhysicalOp)!,
+                Object = Clip(item.Object),
+            }).ToArray();
+            return selected.Length == 0 ? null : selected;
+        }
+
         try
         {
             switch (report)
@@ -248,6 +261,7 @@ public static class AgentOutputProjection
                                 set.Name));
                         return projected with
                         {
+                            CardinalityMismatches = ClipMismatches(projected.CardinalityMismatches),
                             Name = Clip(projected.Name)!,
                             Warnings = Take(projected.Warnings).Select(warning => Clip(warning)!).ToArray(),
                         };
@@ -288,7 +302,13 @@ public static class AgentOutputProjection
                             var warnings = item.Warnings.Take(1)
                                 .Select(value => ClipText(value, Math.Min(128, maximumCellCharacters), ref clippedItems)!).ToArray();
                             omittedCaseWarnings += item.Warnings.Count - warnings.Length;
-                            return item with { Warnings = warnings };
+                            return item with
+                            {
+                                Warnings = warnings,
+                                CardinalityMismatch = item.CardinalityMismatch is { } mismatch
+                                    ? mismatch with { PhysicalOp = Clip(mismatch.PhysicalOp)!, Object = Clip(mismatch.Object) }
+                                    : null,
+                            };
                         }).ToArray();
                     omissions += omittedCaseWarnings;
                     foreach (var item in availableCases)
@@ -323,7 +343,7 @@ public static class AgentOutputProjection
                             nestedOmitted += cellOmitted;
                             var summary = (CompareBenchmarkSummary)projected!;
                             selectedDetails.Add(new CompareMatrixCellDetail(cell.Index, new CompareMatrixCellDetailContent(
-                                summary.Baseline, summary.Candidate, summary.Equivalence, summary.NoteworthyOperators, summary.Regression)));
+                                summary.Baseline, summary.Candidate, summary.Equivalence, summary.NoteworthyOperators, summary.Regression, summary.CardinalityMismatches)));
                         }
                     }
                     var omittedDetails = profile == AgentProjectionProfile.Mcp ? 0 : orderedMatrixCells.Length - selectedDetails.Count;
@@ -360,6 +380,7 @@ public static class AgentOutputProjection
                         {
                             Baseline = baseline,
                             Candidate = candidate,
+                            CardinalityMismatches = ClipMismatches(summary.CardinalityMismatches),
                             NoteworthyOperators = Take(summary.NoteworthyOperators.Take(10).ToArray()).Select(op => op with { PhysicalOp = Clip(op.PhysicalOp)!, Object = Clip(op.Object) }).ToArray(),
                             ArtifactDirectory = profile == AgentProjectionProfile.Mcp ? summary.ArtifactDirectory : Clip(summary.ArtifactDirectory),
                         };
@@ -392,6 +413,7 @@ public static class AgentOutputProjection
                         var measureShell = summary with
                         {
                             Query = query,
+                            CardinalityMismatches = ClipMismatches(summary.CardinalityMismatches),
                             NoteworthyOperators = Take(summary.NoteworthyOperators.Take(10).ToArray()).Select(op => op with { PhysicalOp = Clip(op.PhysicalOp)!, Object = Clip(op.Object) }).ToArray(),
                             ArtifactDirectory = profile == AgentProjectionProfile.Mcp ? summary.ArtifactDirectory : Clip(summary.ArtifactDirectory),
                         };

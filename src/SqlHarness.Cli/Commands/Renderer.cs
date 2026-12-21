@@ -60,11 +60,18 @@ public sealed class Renderer
         else if (report is SqlHarnessDryRunReport dryRun)
             output.WriteLine($"Dry run {dryRun.Command}: allowed; classification: {dryRun.Classification}; tier: {dryRun.Tier}; parameters: {dryRun.Parameters.Count}; parameter sets: {dryRun.ParameterSets}; no connection opened.");
         else if (report is SqlHarnessMeasureReport measure)
+        {
             output.WriteLine($"measure\t{ElapsedText(measure.Query)}\nStable results: {measure.ResultsStable}; artifacts: {measure.ArtifactDirectory ?? "none"}");
+            RenderCardinality(measure.Query, output);
+        }
         else if (report is SqlHarnessMeasureSetReport measureSet)
             RenderMeasureSet(measureSet, output);
         else if (report is SqlHarnessCompareReport compare)
+        {
             output.WriteLine($"baseline\t{ElapsedText(compare.Baseline)}\ncandidate\t{ElapsedText(compare.Candidate)}\n{FormatTechnicalEquivalence(compare.Equivalence)}; artifacts: {compare.ArtifactDirectory ?? "none"}{FormatRegressionLine(compare.Regression)}");
+            RenderCardinality(compare.Baseline, output);
+            RenderCardinality(compare.Candidate, output);
+        }
         else if (report is SqlHarnessCompareMatrixReport matrix)
             RenderMatrix(matrix, output);
         else if (report is DistilledPlan plan)
@@ -327,6 +334,17 @@ public sealed class Renderer
         _ => report,
     };
 
+    private static void RenderCardinality(CompareVariantReport variant, TextWriter output)
+    {
+        foreach (var item in variant.CardinalityMismatches ?? [])
+        {
+            var factor = item.Factor is { } ratio ? FormattableString.Invariant($"{ratio:G}x") : "zero on one side";
+            var target = item.Object is { } name ? $" {name}" : "";
+            output.WriteLine(FormattableString.Invariant(
+                $"Cardinality {item.Variant}: {item.PhysicalOp}{target} {item.Direction} ({factor}), estimated {item.EstimatedRowsPerExecution:G6}, actual {item.ActualRowsPerExecution:G6} rows/execution, executions {item.Executions}, statement {item.Statement}, node {item.NodeId}, repetition {item.Repetition}"));
+        }
+    }
+
     private static void RenderMeasureSet(SqlHarnessMeasureSetReport report, TextWriter output)
     {
         output.WriteLine(report.PlanCacheWarning);
@@ -336,6 +354,7 @@ public sealed class Renderer
         output.WriteLine("Setup executions: " + report.SetupExecutionCount.ToString(CultureInfo.InvariantCulture));
         foreach (var set in report.Sets)
         {
+            RenderCardinality(set.Metrics, output);
             var plans = set.PlanHashes.Count == 0 ? "none" : string.Join(',', set.PlanHashes);
             output.WriteLine(string.Join('\t',
                 set.Name,
@@ -391,6 +410,8 @@ public sealed class Renderer
                 MedianElapsed(cell.Compare.Baseline),
                 MedianElapsed(cell.Compare.Candidate),
                 cell.Compare.ArtifactDirectory ?? "none"));
+            RenderCardinality(cell.Compare.Baseline, output);
+            RenderCardinality(cell.Compare.Candidate, output);
         }
     }
 

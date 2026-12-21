@@ -232,17 +232,32 @@ internal static class BenchmarkReports
         IReadOnlyDictionary<StatisticsIoTableIdentity, string>? sharedTableLabels = null)
     {
         var operators = new List<CompareOperatorReport>();
+        var mismatches = new List<CardinalityMismatch>();
         foreach (var run in runs)
         {
             var ordinalOffset = 0;
             foreach (var plan in run.Plans)
             {
                 foreach (var op in plan.Operators)
-                    operators.Add(ToOperatorReport(op, run, ordinalOffset));
+                {
+                    var report = ToOperatorReport(op, run, ordinalOffset);
+                    operators.Add(report);
+                    var variant = run.Variant == "measure" ? "query" : run.Variant;
+                    if (op.Cardinality?.Mismatch(report, variant) is { } mismatch)
+                        mismatches.Add(mismatch);
+                }
                 ordinalOffset += plan.StatementCount;
             }
         }
         var uniqueOperators = operators.Distinct().ToArray();
+        var topMismatches = mismatches.OrderByDescending(item => item.AbsoluteRowError)
+            .ThenByDescending(item => item.Factor ?? double.PositiveInfinity)
+            .ThenBy(item => item.Repetition)
+            .ThenBy(item => item.Statement)
+            .ThenBy(item => item.Cursor)
+            .DistinctBy(item => (item.Variant, item.ParameterSet, item.Statement, item.NodePath, item.PhysicalOp, item.Object))
+            .Take(3)
+            .ToArray();
         var warnings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var warning in runs.SelectMany(run => run.Warnings))
             warnings.Add(warning);
@@ -294,6 +309,7 @@ internal static class BenchmarkReports
             uniqueOperators,
             warnings.Order(StringComparer.Ordinal).ToArray())
         {
+            CardinalityMismatches = topMismatches.Length == 0 ? null : topMismatches,
             LogicalReadsByTable = logicalReadsByTable,
             MetricReport = BenchmarkMetricReport.FromArtifacts(runs.Select(run => run.Artifact).ToArray()),
         };

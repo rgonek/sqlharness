@@ -63,6 +63,9 @@ public sealed record CompareBenchmarkSummary(
     IReadOnlyList<NoteworthyOperatorSummary> NoteworthyOperators,
     string? ArtifactDirectory)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CardinalityMismatch>? CardinalityMismatches { get; init; }
+
     /// <summary>Absent when the report predates the regression verdict.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RegressionReport? Regression { get; init; }
@@ -76,7 +79,11 @@ public sealed record MeasureBenchmarkSummary(
     IReadOnlyList<BenchmarkParameterReport> Parameters,
     BenchmarkVariantSummary Query,
     IReadOnlyList<NoteworthyOperatorSummary> NoteworthyOperators,
-    string? ArtifactDirectory);
+    string? ArtifactDirectory)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CardinalityMismatch>? CardinalityMismatches { get; init; }
+}
 
 public sealed record MeasureParameterSetSummary(
     string Name,
@@ -90,6 +97,9 @@ public sealed record MeasureParameterSetSummary(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public BenchmarkMetricReport? MetricReport { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CardinalityMismatch>? CardinalityMismatches { get; init; }
 
     public IReadOnlyList<string> Warnings { get; init; } = [];
 
@@ -157,6 +167,9 @@ public sealed record AgentMatrixCase(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentMatrixRegression? Regression { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CardinalityMismatch? CardinalityMismatch { get; init; }
 }
 
 /// <summary>Optional per-case diagnostics; matrix-wide identity and method live on the envelope.</summary>
@@ -165,7 +178,8 @@ public sealed record CompareMatrixCellDetailContent(
     BenchmarkVariantSummary Candidate,
     ResultEquivalenceReport Equivalence,
     IReadOnlyList<NoteworthyOperatorSummary> NoteworthyOperators,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RegressionReport? Regression);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RegressionReport? Regression,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CardinalityMismatch>? CardinalityMismatches = null);
 
 public sealed record CompareMatrixCellDetail(int Index, CompareMatrixCellDetailContent Compare);
 
@@ -209,7 +223,18 @@ public static class BenchmarkSummaryProjector
             report.ArtifactDirectory)
         {
             Regression = report.Regression,
+            CardinalityMismatches = CombineMismatches(report.Baseline, report.Candidate),
         };
+    }
+
+    private static IReadOnlyList<CardinalityMismatch>? CombineMismatches(CompareVariantReport baseline, CompareVariantReport candidate)
+    {
+        if (baseline.CardinalityMismatches is null)
+            return candidate.CardinalityMismatches;
+        if (candidate.CardinalityMismatches is null)
+            return baseline.CardinalityMismatches;
+        return baseline.CardinalityMismatches.Concat(candidate.CardinalityMismatches)
+            .OrderByDescending(item => item.AbsoluteRowError).ToArray();
     }
 
     public static MeasureBenchmarkSummary Project(SqlHarnessMeasureReport report)
@@ -224,7 +249,10 @@ public static class BenchmarkSummaryProjector
             report.Parameters,
             ProjectVariant(report.Query),
             SelectMeasureNoteworthy(report.Query.Operators, SafeArtifactId(report.ArtifactDirectory), "query", null),
-            report.ArtifactDirectory);
+            report.ArtifactDirectory)
+        {
+            CardinalityMismatches = report.Query.CardinalityMismatches,
+        };
     }
 
     public static MeasureSetBenchmarkSummary Project(SqlHarnessMeasureSetReport report)
@@ -301,6 +329,7 @@ public static class BenchmarkSummaryProjector
             CandidateStable = equivalence.CandidateStable,
             SchemaEquivalent = equivalence.SchemaEquivalent,
             MismatchReasons = equivalence.MismatchReasons,
+            CardinalityMismatch = CombineMismatches(compare.Baseline, compare.Candidate)?.FirstOrDefault(),
             Regression = compare.Regression is { } regression
                 ? new AgentMatrixRegression(regression.Verdict, regression.Reasons)
                 : null,
@@ -311,7 +340,7 @@ public static class BenchmarkSummaryProjector
     {
         var projected = Project(compare);
         return new CompareMatrixCellDetail(index, new CompareMatrixCellDetailContent(projected.Baseline, projected.Candidate,
-            projected.Equivalence, projected.NoteworthyOperators, projected.Regression));
+            projected.Equivalence, projected.NoteworthyOperators, projected.Regression, projected.CardinalityMismatches));
     }
 
     public static MeasureParameterSetSummary ProjectSet(MeasureParameterSetReport set) =>
@@ -329,6 +358,7 @@ public static class BenchmarkSummaryProjector
             set.Metrics.LogicalReads.Median,
             operators)
         {
+            CardinalityMismatches = set.Metrics.CardinalityMismatches,
             MetricReport = set.Metrics.MetricReport,
             Warnings = set.Metrics.Warnings,
             Repetitions = set.Repetitions,
