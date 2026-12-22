@@ -1,5 +1,7 @@
 using Microsoft.Data.SqlClient;
 
+using SqlHarness.Core.Targets;
+
 namespace SqlHarness.Core.Auth;
 
 public enum AuthStrategy
@@ -53,6 +55,9 @@ public sealed record AuthSpec(
 
         if (TrustServerCertificate)
             builder.TrustServerCertificate = true;
+
+        if (FabricEndpoint.IsFabricSqlEndpoint(server))
+            builder.Pooling = false;
 
         switch (Strategy)
         {

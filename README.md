@@ -205,6 +205,13 @@ sqlharness measure prod-eu --var tenant=acme --var env=uat `
 
 `local-pg` leaves the new fields absent, so it stays on the legacy `Disable` mapping. `remote-pg` uses `verify-full` and omits `rootCertificate`, so the example file loads without a certificate on disk and Npgsql uses its default trust store. Add `rootCertificate` only when that file exists; a missing path rejects the whole profile file.
 
+### Microsoft Fabric SQL endpoints
+
+- Microsoft Fabric SQL endpoints (`*.datawarehouse.fabric.microsoft.com`, such as `example.datawarehouse.fabric.microsoft.com`) use the default SQL Server engine (`engine` omitted) with `auth: "ad-default"` or `"azure-cli"`. SQLHarness detects Fabric automatically from the target host suffix (including optional `tcp:` prefix and `,port` suffix); lookalike hosts such as `x.datawarehouse.fabric.microsoft.com.example.org` do not match.
+- Supported commands: `query` (including `--param`, `--file`, and row limits), `snapshot`, and `watch`. `mutation` remains subject to the normal mutation policy (note that Lakehouse SQL Analytics Endpoints are read-only on the server).
+- Unsupported on Fabric: `measure`, `compare` (including `--matrix` and parameter sets), and table-valued parameters (`kind: "tvp"`) fail before connecting with a clear error because SQLHarness benchmarking and TVP catalog lookups are not supported on Fabric SQL endpoints.
+- Session cleanup: Fabric rejects SQL Server cursor-cleanup T-SQL (`sys.sp_cursor_list`, `@@FETCH_STATUS`). After each logical batch on Fabric, SQLHarness rolls back any open transaction using `@@TRANCOUNT`; Fabric connections disable client pooling (`Pooling=false`) and clear the pool on disposal so session state cannot leak into later operations.
+
 ## MCP over local stdio
 
 The CLI distribution also includes an MCP server for one local stdio client per process. Fixed-profile mode freezes one profile at startup:

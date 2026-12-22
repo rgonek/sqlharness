@@ -217,7 +217,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var tableValuedParameterNames = ParameterSetResolver.ValidateInputs(
                 parameterInputs,
                 target.Engine,
-                mutation: query.UsageOverride == SqlUsage.Mutation);
+                mutation: query.UsageOverride == SqlUsage.Mutation,
+                isFabric: FabricEndpoint.IsFabricSqlEndpoint(target));
             SqlParameterInputs.ValidateSourceSql(dialect, target.Database, parameterInputs, NoSessionTemps);
             var classificationExpansion = SqlParameterInputs.ExpandListsForClassification(query.Sql, parameterInputs);
             var safety = dialect.Classify(
@@ -929,13 +930,14 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             ValidateMeasure(measure);
             var profiles = _loadProfiles();
             var target = TargetResolver.Resolve(measure.Target, profiles);
+            OperationSecrets.AddCredentials(knownSecrets, target);
+            FabricEndpoint.RejectBenchmarkCommand(target, "measure");
             if (measure.RollbackDml is { } rollback)
             {
                 RollbackBenchmarkPolicy.RequireTarget(measure.Target, target, rollback.ExpectDatabase);
                 if (!string.IsNullOrWhiteSpace(measure.SetupSql) || measure.TypedMatrix is not null || measure.ParameterSets is not null)
                     throw new SqlHarnessSafetyException(RollbackBenchmarkPolicy.Restrictions);
             }
-            OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(measure.Parameters, measure.TypedParameters).ToArray();
             SqlParameterInputs.ValidateSourceSql(dialect, target.Database, parameterInputs, NoSessionTemps);
@@ -1374,7 +1376,10 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(watch.Parameters, watch.TypedParameters).ToArray();
             SqlParameterInputs.ValidateSourceSql(dialect, target.Database, parameterInputs, NoSessionTemps);
-            var tableValuedNames = ParameterSetResolver.ValidateInputs(parameterInputs, target.Engine);
+            var tableValuedNames = ParameterSetResolver.ValidateInputs(
+                parameterInputs,
+                target.Engine,
+                isFabric: FabricEndpoint.IsFabricSqlEndpoint(target));
             var expansion = SqlParameterInputs.ExpandListsForClassification(watch.Sql, parameterInputs);
             var safety = dialect.Classify(
                 expansion.Text,
@@ -1456,7 +1461,10 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(watch.Parameters, watch.TypedParameters).ToArray();
             SqlParameterInputs.ValidateSourceSql(dialect, target.Database, parameterInputs, NoSessionTemps);
-            var tableValuedNames = ParameterSetResolver.ValidateInputs(parameterInputs, target.Engine);
+            var tableValuedNames = ParameterSetResolver.ValidateInputs(
+                parameterInputs,
+                target.Engine,
+                isFabric: FabricEndpoint.IsFabricSqlEndpoint(target));
             var expansion = SqlParameterInputs.ExpandListsForClassification(watch.Sql, parameterInputs);
             var safety = dialect.Classify(
                 expansion.Text,
@@ -1569,7 +1577,10 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(snapshot.Parameters, snapshot.TypedParameters).ToArray();
             SqlParameterInputs.ValidateSourceSql(dialect, target.Database, parameterInputs, NoSessionTemps);
-            var tableValuedNames = ParameterSetResolver.ValidateInputs(parameterInputs, target.Engine);
+            var tableValuedNames = ParameterSetResolver.ValidateInputs(
+                parameterInputs,
+                target.Engine,
+                isFabric: FabricEndpoint.IsFabricSqlEndpoint(target));
             var expansion = SqlParameterInputs.ExpandListsForClassification(snapshot.Sql, parameterInputs);
             var safety = dialect.Classify(
                 expansion.Text,

@@ -32,7 +32,8 @@ public sealed record SqlHarnessCapabilities(
 public sealed record SqlHarnessEngineGuidance(
     string Query,
     string Setup,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TableIo = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TableIo = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Fabric = null);
 
 public sealed record SqlHarnessCompareContextCapability(
     bool RequireContext,
@@ -98,13 +99,14 @@ public static class SqlHarnessCapabilitiesProvider
         new(
             SqlEngine.SqlServer,
             "sqlserver",
-            "SQL Server and Azure SQL. Read-only Query (allowMutation=false) and CompareSetup admit the documented session/control-flow allowlist; scan every branch regardless of predicate; persistent-mutation classification is unchanged. EXEC/EXECUTE, WAITFOR, GOTO, labels, value-bearing RETURN, and RAISERROR WITH LOG remain denied.",
+            "SQL Server, Azure SQL, and Microsoft Fabric SQL endpoints (*.datawarehouse.fabric.microsoft.com; measure, compare, and TVPs unsupported; mutation follows normal policy). Read-only Query (allowMutation=false) and CompareSetup admit the documented session/control-flow allowlist; scan every branch regardless of predicate; persistent-mutation classification is unchanged. EXEC/EXECUTE, WAITFOR, GOTO, labels, value-bearing RETURN, and RAISERROR WITH LOG remain denied.",
             [.. SharedParameterTypes, "money", "smallmoney", "smalldatetime", "hierarchyid", "geography", "geometry"],
             new Dictionary<string, object>(StringComparer.Ordinal),
             new SqlHarnessEngineGuidance(
                 "Read-only Query (allowMutation=false) and CompareSetup admit IF/ELSE/BEGIN…END, WHILE with BREAK/CONTINUE, TRY/CATCH, value-less batch RETURN, THROW, RAISERROR without LOG, PRINT, local transactions/savepoints, and LOCAL cursors over admitted SELECTs. Allowed SET options only: NOCOUNT, XACT_ABORT, ARITHABORT, ANSI_NULLS, ANSI_WARNINGS, ANSI_PADDING, QUOTED_IDENTIFIER, CONCAT_NULL_YIELDS_NULL, NUMERIC_ROUNDABORT, DATEFIRST, DATEFORMAT, LOCK_TIMEOUT, DEADLOCK_PRIORITY (LOW, NORMAL, or numeric <= 0), and TRANSACTION ISOLATION LEVEL. Other SET options remain denied, including STATISTICS, SHOWPLAN_*, NOEXEC, PARSEONLY, FMTONLY, ROWCOUNT, IDENTITY_INSERT, CONTEXT_INFO, LANGUAGE, FORCEPLAN, IMPLICIT_TRANSACTIONS, REMOTE_PROC_TRANSACTIONS, and OFFSETS. EXEC/EXECUTE, WAITFOR, GOTO, labels, value-bearing RETURN, RAISERROR WITH LOG, distributed or marked transactions, GLOBAL cursors, cursor variables, SCROLL_LOCKS, and cursor FOR UPDATE remain denied. Every branch and nested statement is classified. Transactions left open at a logical batch boundary are rolled back with a warning; failed cleanup discards the connection and fails the operation. Setup options persist for that case; measured commands restore the state captured after setup.",
                 "Create #temps before the first parameter reference, populate afterwards.",
-                "SQL Server STATISTICS IO recognizes an exact raw bare # plus eight hexadecimal characters as the anonymous table-variable group before name normalization. Explicit local-temp suffixes retain local-temp identity and normalize to their base name. Other raw forms and legacy values without producer identity remain Unknown with exact names; old saved labels are never reclassified. Anonymous counters aggregate within each run before distributions. This is an empirically characterized rule, not a Microsoft cross-version guarantee."),
+                "SQL Server STATISTICS IO recognizes an exact raw bare # plus eight hexadecimal characters as the anonymous table-variable group before name normalization. Explicit local-temp suffixes retain local-temp identity and normalize to their base name. Other raw forms and legacy values without producer identity remain Unknown with exact names; old saved labels are never reclassified. Anonymous counters aggregate within each run before distributions. This is an empirically characterized rule, not a Microsoft cross-version guarantee.",
+                "Microsoft Fabric SQL endpoints (*.datawarehouse.fabric.microsoft.com) support query, snapshot, and watch; measure, compare, and TVPs are rejected before connecting, mutation follows normal policy, and physical connections are not pooled."),
             DefaultTargetServer,
             [
                 "DECLARE scalar variables with analyzed initializers",

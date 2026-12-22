@@ -69,6 +69,7 @@ internal static class CompareOperationPreparer
 
         var target = TargetResolver.Resolve(targetRequest, profiles);
         OperationSecrets.AddCredentials(knownSecrets, target);
+        FabricEndpoint.RejectBenchmarkCommand(target, "compare");
         if (rollbackDml is not null)
             RollbackBenchmarkPolicy.RequireTarget(targetRequest, target, rollbackDml.ExpectDatabase);
         var dialect = SqlDialects.For(target.Engine);

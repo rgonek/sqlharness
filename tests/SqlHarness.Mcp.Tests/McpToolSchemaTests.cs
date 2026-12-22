@@ -2435,6 +2435,28 @@ public sealed class McpToolSchemaTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Fabric_guidance_is_in_sqlserver_capabilities_and_omitted_for_postgres()
+    {
+        foreach (var (scope, hasFabric) in new[] { (Scope(), true), (PostgresScope(), false) })
+        {
+            await using var served = await ServedCatalog.CreateAsync(scope);
+            var response = await served.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: CancellationToken.None);
+            using var document = JsonDocument.Parse(Assert.Single(response.Content.OfType<TextContentBlock>()).Text);
+            var guidance = document.RootElement.GetProperty("result").GetProperty("engineGuidance");
+            if (hasFabric)
+            {
+                var fabric = guidance.GetProperty("fabric").GetString()!;
+                Assert.Contains("datawarehouse.fabric.microsoft.com", fabric, StringComparison.Ordinal);
+                Assert.Contains("TVPs", fabric, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.False(guidance.TryGetProperty("fabric", out _));
+            }
+        }
+    }
+
     private McpScope PostgresScope()
     {
         var profiles = new Dictionary<string, TargetProfile>(Scope().Profiles, StringComparer.Ordinal)

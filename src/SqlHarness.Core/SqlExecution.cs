@@ -362,7 +362,7 @@ internal sealed class SqlClientSessionFactory : ISqlSessionFactory
                 connection.AccessToken = accessToken;
             await connection.OpenAsync(ct);
             opened = true;
-            return new SqlClientSession(connection, messages, handler);
+            return CreateSession(connection, messages, handler);
         }
         finally
         {
@@ -370,6 +370,22 @@ internal sealed class SqlClientSessionFactory : ISqlSessionFactory
                 await connection.DisposeAsync();
         }
     }
+
+    internal static SqlClientSession CreateSession(
+        SqlConnection connection,
+        SessionMessageBuffer messages,
+        SqlInfoMessageEventHandler handler,
+        Func<SqlExecutionCommand, CancellationToken, Task<ISqlReader>>? executeReaderOverride = null,
+        Func<string, CancellationToken, Task<bool>>? cleanupOverride = null,
+        Action<SqlConnection>? clearPool = null) =>
+        new(
+            connection,
+            messages,
+            handler,
+            executeReaderOverride,
+            cleanupOverride,
+            clearPool,
+            isFabric: FabricEndpoint.IsFabricSqlEndpoint(connection.DataSource));
 }
 
 internal sealed class SqlClientSession(
@@ -378,12 +394,22 @@ internal sealed class SqlClientSession(
     SqlInfoMessageEventHandler infoMessageHandler,
     Func<SqlExecutionCommand, CancellationToken, Task<ISqlReader>>? executeReaderOverride = null,
     Func<string, CancellationToken, Task<bool>>? cleanupOverride = null,
-    Action<SqlConnection>? clearPool = null) : ISqlSession
+    Action<SqlConnection>? clearPool = null,
+    bool isFabric = false) : ISqlSession
 {
     internal const string BatchTimeoutWarning = "batch reached its timeout";
     internal const string ConnectionDiscardedWarning = "connection discarded after failed cleanup";
     private const string CleanupFailureMessage =
         "open transaction could not be rolled back; connection discarded";
+    internal const string FabricCleanupSql = """
+        DECLARE @__sqlharness_rolled_back bit = 0;
+        IF @@TRANCOUNT > 0
+        BEGIN
+            ROLLBACK TRANSACTION;
+            SET @__sqlharness_rolled_back = 1;
+        END;
+        SELECT @__sqlharness_rolled_back;
+        """;
     private const string CleanupSql = """
         DECLARE @__sqlharness_global_cursors TABLE (name sysname NOT NULL);
         DECLARE @__sqlharness_cursor_list CURSOR;
@@ -508,15 +534,16 @@ internal sealed class SqlClientSession(
 
         try
         {
+            var cleanupSql = isFabric ? FabricCleanupSql : CleanupSql;
             bool rolledBack;
             if (cleanupOverride is not null)
             {
-                rolledBack = await cleanupOverride(CleanupSql, ct);
+                rolledBack = await cleanupOverride(cleanupSql, ct);
             }
             else
             {
                 await using var command = connection.CreateCommand();
-                command.CommandText = CleanupSql;
+                command.CommandText = cleanupSql;
                 command.CommandType = CommandType.Text;
                 command.CommandTimeout = 5;
                 await using var reader = await command.ExecuteReaderAsync(ct);
@@ -571,11 +598,11 @@ internal sealed class SqlClientSession(
     {
         if (_poolCleared)
             return;
-        _poolCleared = true;
         if (clearPool is null)
             SqlConnection.ClearPool(connection);
         else
             clearPool(connection);
+        _poolCleared = true;
     }
 
     internal static void BindCommand(SqlCommand command, SqlExecutionCommand execution)
@@ -608,13 +635,19 @@ internal sealed class SqlClientSession(
 
     public async ValueTask DisposeAsync()
     {
-        if (_discardAfterFailure || _unusable)
+        try
         {
-            _unusable = true;
-            ClearPool();
+            if (isFabric || _discardAfterFailure || _unusable)
+            {
+                _unusable |= _discardAfterFailure;
+                ClearPool();
+            }
         }
-        connection.InfoMessage -= infoMessageHandler;
-        await connection.DisposeAsync();
+        finally
+        {
+            connection.InfoMessage -= infoMessageHandler;
+            await connection.DisposeAsync();
+        }
     }
 }
 

@@ -24,7 +24,8 @@ internal static partial class ParameterSetResolver
     internal static IReadOnlySet<string> ValidateInputs(
         IReadOnlyList<SqlHarnessParameterInput> inputs,
         SqlEngine engine,
-        bool mutation = false)
+        bool mutation = false,
+        bool isFabric = false)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         var tableValuedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -61,6 +62,8 @@ internal static partial class ParameterSetResolver
             commandParameterCount++;
             if (kind == ParameterKind.Tvp)
             {
+                if (isFabric)
+                    throw new SqlHarnessSafetyException("Table-valued parameters are not supported on Microsoft Fabric SQL endpoints.");
                 if (string.IsNullOrWhiteSpace(input.Type))
                     throw new SqlHarnessSafetyException($"Table-valued SQL parameter '@{input.Name}' requires a type name.");
                 if ((input.Rows is null) == (input.SourceSql is null))
