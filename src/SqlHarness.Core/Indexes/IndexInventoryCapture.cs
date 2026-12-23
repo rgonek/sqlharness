@@ -73,9 +73,18 @@ internal static class IndexInventoryCapture
         {
             ct.ThrowIfCancellationRequested();
             database = session.Identity.ActualDatabase;
-            var distilled = new DistilledPlan[planXmls.Count];
-            for (var index = 0; index < planXmls.Count; index++)
-                distilled[index] = PlanDistiller.Distill(planXmls[index]);
+            var distilled = new List<DistilledPlan>(planXmls.Count);
+            foreach (var planXml in planXmls)
+            {
+                try
+                {
+                    distilled.Add(PlanDistiller.Distill(planXml));
+                }
+                catch (SqlHarnessSafetyException exception) when (exception.IsPlanLimit)
+                {
+                    // The run already reports this plan as an evidence gap; the other plans keep their hints.
+                }
+            }
 
             var tables = HintedTables(distilled, database, out var skippedTables, out _);
             if (tables.Count == 0)

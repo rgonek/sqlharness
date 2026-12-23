@@ -10,7 +10,11 @@ namespace SqlHarness.Cli.Commands;
 
 public sealed class Renderer
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        MaxDepth = PlanDepthLimits.DistilledJson, // `plan --json` renders the whole operator tree.
+    };
     private static readonly JsonSerializerOptions CompactJson = new(JsonSerializerDefaults.Web);
     public void Render(SqlHarnessOutcome outcome, OutputMode mode, OutputCaptureWriter output, string command = "unknown")
     {

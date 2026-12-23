@@ -5,7 +5,7 @@ namespace SqlHarness.Core;
 /// <summary>Reads the bounded JSON representation written beside benchmark plans.</summary>
 public static class StoredPlanReader
 {
-    private const int MaximumDepth = 128;
+    private const int MaximumDepth = PlanDepthLimits.DistilledJson;
     private const int MaximumElements = 100_000;
 
     public static DistilledPlan Read(string json)

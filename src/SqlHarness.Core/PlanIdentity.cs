@@ -111,9 +111,9 @@ internal static class PlanIdentity
 
     private static string HashPostgres(string text)
     {
-        using var parsed = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = 128 });
+        using var parsed = JsonDocument.Parse(text, Postgres.PostgresBenchmark.PlanJsonOptions);
         using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { MaxDepth = PlanDepthLimits.MeasuredExplainJson }))
         {
             writer.WriteStartArray();
             WritePlanRoots(writer, parsed.RootElement);

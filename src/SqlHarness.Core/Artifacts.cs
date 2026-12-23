@@ -394,6 +394,10 @@ internal sealed record CompareRunArtifact(
     [JsonIgnore]
     public bool RollbackDml { get; init; }
 
+    /// <summary>Distilled <see cref="PlanXmls"/>, one per document; the writer distills them itself when null. Never serialized.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<StoredPlan>? StoredPlans { get; init; }
+
     /// <summary>Measured SQL text before provider wrapping; journal-only sensitive source for plan pairing.</summary>
     [JsonIgnore]
     public string? ExecutedSql { get; init; }
@@ -540,8 +544,7 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(runs);
-        var preparedPlans = runs.Select(run => run.PlanXmls.Select(xml => new PreparedPlan(
-            xml, DistillForArtifact(xml))).ToArray()).ToArray();
+        var storedPlans = runs.Select(run => run.StoredPlans ?? run.PlanXmls.Select(StoredPlan.Prepare).ToArray()).ToArray();
         // Rejects unsupported report types before any directory is reserved.
         var persistedReport = WithArtifactDirectory(report, null);
 
@@ -572,14 +575,21 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
                 for (var index = 0; index < runs.Count; index++)
                 {
                     var run = runs[index];
-                    for (var planIndex = 0; planIndex < preparedPlans[index].Length; planIndex++)
-                        WritePair(plansDirectory, run, index, planIndex, preparedPlans[index][planIndex]);
+                    for (var planIndex = 0; planIndex < storedPlans[index].Count; planIndex++)
+                    {
+                        if (storedPlans[index][planIndex].Json is { } planJson)
+                            WritePair(plansDirectory, run, index, planIndex, run.PlanXmls[planIndex], planJson);
+                    }
                 }
 
                 var lines = new StringBuilder();
                 for (var index = 0; index < runs.Count; index++)
                 {
                     var run = runs[index];
+                    var plans = storedPlans[index];
+                    var savedPlans = Enumerable.Range(0, plans.Count).Where(planIndex => plans[planIndex].Json is not null).ToArray();
+                    var omittedPlans = Enumerable.Range(0, plans.Count).Where(planIndex => plans[planIndex].Json is null)
+                        .Select(planIndex => new OmittedPlan(planIndex, plans[planIndex].StatementCount)).ToArray();
                     // A null set is omitted so legacy measure and compare runs.jsonl bytes stay the same.
                     lines.AppendLine(JsonSerializer.Serialize(new RunMetadata(
                         run.Variant,
@@ -591,8 +601,9 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
                         run.LogicalReadsByTable,
                         run.ResultHash,
                         run.MessageCount,
-                        run.PlanXmls.Select((xml, planIndex) => PlanFileName(run, index, planIndex, xml)).ToArray(),
-                        run.PlanXmls.Select((_, planIndex) => PlanJsonFileName(run, index, planIndex)).ToArray()), ArtifactDirectoryPublisher.JsonLineOptions));
+                        savedPlans.Select(planIndex => PlanFileName(run, index, planIndex, run.PlanXmls[planIndex])).ToArray(),
+                        savedPlans.Select(planIndex => PlanJsonFileName(run, index, planIndex)).ToArray(),
+                        omittedPlans.Length == 0 ? null : omittedPlans), ArtifactDirectoryPublisher.JsonLineOptions));
                 }
                 _publisher.WriteText(Path.Combine(staging, "runs.jsonl"), lines.ToString(), new UTF8Encoding(false));
                 if (inventory is not null)
@@ -624,14 +635,14 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
         }
     }
 
-    private void WritePair(string directory, CompareRunArtifact run, int runIndex, int planIndex, PreparedPlan plan)
+    private void WritePair(string directory, CompareRunArtifact run, int runIndex, int planIndex, string document, string json)
     {
-        var xmlPath = CombineChild(directory, PlanFileName(run, runIndex, planIndex, plan.Xml));
+        var xmlPath = CombineChild(directory, PlanFileName(run, runIndex, planIndex, document));
         var jsonPath = CombineChild(directory, PlanJsonFileName(run, runIndex, planIndex));
         var xmlTemp = xmlPath + ".tmp";
         var jsonTemp = jsonPath + ".tmp";
-        _publisher.WriteText(xmlTemp, plan.Xml, new UTF8Encoding(false));
-        _publisher.WriteText(jsonTemp, plan.Json, new UTF8Encoding(false));
+        _publisher.WriteText(xmlTemp, document, new UTF8Encoding(false));
+        _publisher.WriteText(jsonTemp, json, new UTF8Encoding(false));
         _publisher.MoveFile(xmlTemp, xmlPath);
         _publisher.MoveFile(jsonTemp, jsonPath);
     }
@@ -662,9 +673,8 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
         }
     }
 
-    private sealed record PreparedPlan(string Xml, string Json);
-
     // ParameterSet stays null for measure and compare, and is left out of the JSON line.
+    // OmittedPlans is left out unless a plan exceeded the supported limits.
     private sealed record RunMetadata(
         string Variant,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParameterSet,
@@ -676,7 +686,10 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
         string ResultHash,
         int MessageCount,
         IReadOnlyList<string> PlanFiles,
-        IReadOnlyList<string> PlanJsonFiles);
+        IReadOnlyList<string> PlanJsonFiles,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<OmittedPlan>? OmittedPlans);
+
+    private sealed record OmittedPlan(int PlanIndex, int StatementCount);
 
     private static object WithArtifactDirectory(object report, string? directory) => report switch
     {
@@ -686,16 +699,9 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
         _ => throw new ArgumentOutOfRangeException(nameof(report), report.GetType(), "Unsupported benchmark report type."),
     };
 
-    private static string DistillForArtifact(string document) =>
-        JsonSerializer.Serialize(
-            IsJsonPlan(document)
-                ? Postgres.PostgresPlanDistiller.Distill(document)
-                : PlanDistiller.Distill(document),
-            ArtifactDirectoryPublisher.JsonOptions);
-
     private static string PlanFileName(CompareRunArtifact run, int runIndex, int planIndex, string document)
     {
-        var extension = IsJsonPlan(document) ? ".explain.json" : ".sqlplan";
+        var extension = StoredPlan.IsJson(document) ? ".explain.json" : ".sqlplan";
         return PlanStem(run, runIndex, planIndex) + extension;
     }
 
@@ -723,12 +729,6 @@ internal sealed partial class CompareArtifactWriter : ICompareArtifactWriter
             return "set";
 
         return sanitized;
-    }
-
-    private static bool IsJsonPlan(string document)
-    {
-        var trimmed = document.AsSpan().TrimStart();
-        return trimmed.Length > 0 && trimmed[0] is '{' or '[';
     }
 
     private static string PlanJsonFileName(CompareRunArtifact run, int runIndex, int planIndex) =>

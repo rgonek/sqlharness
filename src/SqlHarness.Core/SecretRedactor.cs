@@ -38,8 +38,13 @@ public static class SecretRedactor
         return Redact(string.Join(" | ", messages), knownSecrets);
     }
 
-    public static string Redact(string value, IReadOnlyList<string> knownSecrets) =>
-        For(knownSecrets).Apply(value);
+    public static string Redact(string value, IReadOnlyList<string> knownSecrets)
+    {
+        ArgumentNullException.ThrowIfNull(knownSecrets);
+        // A secret longer than the text cannot occur in it. Skipping it matters when the "secret" is a whole
+        // plan document, because its pattern exceeds the regex automaton limit.
+        return For(knownSecrets.Where(secret => secret?.Length <= value.Length).ToArray()).Apply(value);
+    }
 
     /// <summary>
     /// Builds a redactor for one set of known secrets. Compiling the pattern is by far the

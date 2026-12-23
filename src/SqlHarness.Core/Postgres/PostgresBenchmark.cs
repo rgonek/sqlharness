@@ -15,7 +15,7 @@ internal sealed record PostgresBenchmarkStats(
 internal static class PostgresBenchmark
 {
     internal const string ExplainPrefix = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)\n";
-    internal static readonly JsonDocumentOptions PlanJsonOptions = new() { MaxDepth = 256 };
+    internal static readonly JsonDocumentOptions PlanJsonOptions = new() { MaxDepth = PlanDepthLimits.MeasuredExplainJson };
 
     private const string NoticesTruncatedWarning =
         "PostgreSQL notices exceeded the per-command limit and {0} messages were omitted from diagnostics. Benchmark metrics come from EXPLAIN and are unaffected.";

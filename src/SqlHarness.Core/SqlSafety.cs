@@ -18,6 +18,9 @@ internal class SqlHarnessSafetyException(string message, Exception? innerExcepti
 
     internal string? ExpectedType { get; init; }
 
+    /// <summary>The plan may be valid, but it is larger or deeper than the supported limits.</summary>
+    internal bool IsPlanLimit { get; init; }
+
     internal bool IsParameterValue => ParameterName is not null && ExpectedType is not null;
 
     internal static SqlHarnessSafetyException InvalidParameter(string name, string type, string? value) =>

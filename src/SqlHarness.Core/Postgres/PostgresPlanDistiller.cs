@@ -5,7 +5,7 @@ namespace SqlHarness.Core.Postgres;
 /// <summary>A compact, deterministic projection of Postgres EXPLAIN FORMAT JSON.</summary>
 public static class PostgresPlanDistiller
 {
-    private static readonly PlanDistillerLimits DefaultLimits = new(16 * 1024 * 1024, 100_000, 128);
+    private static readonly PlanDistillerLimits DefaultLimits = PlanDistiller.DefaultLimits;
     private const int MaximumPredicateLength = 200;
     private const string InvalidPlanMessage = "The execution plan is not a valid Postgres EXPLAIN JSON document.";
     private static readonly string[] PredicateKeys = ["Filter", "Index Cond", "Hash Cond", "Recheck Cond"];
@@ -19,17 +19,15 @@ public static class PostgresPlanDistiller
         if (explainJson is null
             || limits.MaximumCharacters <= 0
             || limits.MaximumElements <= 0
-            || limits.MaximumDepth <= 0
-            || explainJson.Length > limits.MaximumCharacters)
+            || limits.MaximumDepth <= 0)
             throw SafetyFailure();
+        if (explainJson.Length > limits.MaximumCharacters)
+            throw LimitFailure();
 
         try
         {
-            var options = new JsonDocumentOptions
-            {
-                MaxDepth = checked(limits.MaximumDepth + 16),
-            };
-            using var document = JsonDocument.Parse(explainJson, options);
+            // Parsed as deep as the benchmark reader does, so ValidateBounds can tell "too deep" from "malformed".
+            using var document = JsonDocument.Parse(explainJson, PostgresBenchmark.PlanJsonOptions);
             var elementCount = 0;
             ValidateBounds(document.RootElement, depth: 1, limits, ref elementCount);
             var statements = ParseStatements(document.RootElement, limits);
@@ -62,7 +60,7 @@ public static class PostgresPlanDistiller
             return;
 
         if (depth > limits.MaximumDepth || ++elementCount > limits.MaximumElements)
-            throw SafetyFailure();
+            throw LimitFailure();
 
         if (element.ValueKind == JsonValueKind.Object)
         {
@@ -107,8 +105,10 @@ public static class PostgresPlanDistiller
 
     private static PlanNode ParseNode(JsonElement node, double? rootCost, PlanDistillerLimits limits, int depth)
     {
-        if (node.ValueKind != JsonValueKind.Object || depth > limits.MaximumDepth)
+        if (node.ValueKind != JsonValueKind.Object)
             throw SafetyFailure();
+        if (depth > limits.MaximumOperatorDepth)
+            throw LimitFailure();
 
         var physicalOp = RequiredString(node, "Node Type");
         var nodeCost = Number(node, "Total Cost");
@@ -242,4 +242,6 @@ public static class PostgresPlanDistiller
     }
 
     private static SqlHarnessSafetyException SafetyFailure() => new(InvalidPlanMessage);
+
+    private static SqlHarnessSafetyException LimitFailure() => new(InvalidPlanMessage) { IsPlanLimit = true };
 }

@@ -858,7 +858,7 @@ public static class ArtifactReader
         try
         {
             var text = ReadBoundedText(path, MaxReportBytes);
-            var matching = new List<(int Repetition, string? ParameterSet, string[] Files)>();
+            var matching = new List<(int Repetition, string? ParameterSet, string[] Files, IReadOnlyDictionary<int, int> Omitted)>();
             foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 using var doc = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 32 });
@@ -873,7 +873,8 @@ public static class ArtifactReader
                 if (!TryGetProperty(row, "planJsonFiles", out var fileList) || fileList.ValueKind != JsonValueKind.Array)
                     throw new ArtifactReadException("Artifact plan index is incomplete.", SqlHarnessExitCode.Safety);
                 matching.Add((repetition, set, fileList.EnumerateArray().Select(file => file.ValueKind == JsonValueKind.String
-                    ? file.GetString()! : throw new ArtifactReadException("Artifact plan index is invalid.", SqlHarnessExitCode.Safety)).ToArray()));
+                    ? file.GetString()! : throw new ArtifactReadException("Artifact plan index is invalid.", SqlHarnessExitCode.Safety)).ToArray(),
+                    ReadOmittedPlans(row)));
             }
             if (manifest.ArtifactKind == MeasureSetKind && selector.ParameterSet is null && matching.Count > 0)
             {
@@ -888,15 +889,17 @@ public static class ArtifactReader
             var selectedRun = matching.FirstOrDefault(item => item.Repetition == selectedRepetition);
             if (selectedRun.Files is null)
                 throw new ArtifactReadException($"Repetition {selectedRepetition} is unavailable; available repetitions: {string.Join(", ", repetitions)}.", SqlHarnessExitCode.Safety);
-            if (selectedRun.Files.Length == 0)
+            if (selectedRun.Files.Length == 0 && selectedRun.Omitted.Count == 0)
                 throw new ArtifactReadException($"Repetition {selectedRepetition} has no saved plan evidence; available measured repetitions: {string.Join(", ", repetitions)}.", SqlHarnessExitCode.Safety);
-            var plans = ReadRunPlans(directory, selectedRun.Files);
-            var statements = plans.SelectMany(plan => plan.Statements).ToArray();
+            var statements = ReadRunStatements(directory, selectedRun.Files, selectedRun.Omitted);
             if (statements.Length == 0)
                 throw new ArtifactReadException("The selected repetition contains no saved statement evidence.", SqlHarnessExitCode.Safety);
             if (selector.Statement >= statements.Length)
                 throw new ArtifactReadException($"Statement {selector.Statement} is unavailable; available statement range: 0..{Math.Max(-1, statements.Length - 1)}.", SqlHarnessExitCode.Safety);
-            var selected = statements[selector.Statement];
+            var selected = statements[selector.Statement]
+                ?? throw new ArtifactReadException(
+                    $"The plan for statement {selector.Statement} of repetition {selectedRepetition} {StoredPlan.OmittedReason}. The other artifact sections remain available.",
+                    SqlHarnessExitCode.Safety);
             var allNodes = PlanDistiller.Preorder(selected.Root)
                 .Select(node => new ArtifactPlanNode(node.Path, node.Parent, node.Node with { Children = [] }))
                 .ToArray();
@@ -913,8 +916,8 @@ public static class ArtifactReader
                     var run = matching.First(item => item.Repetition == repetition);
                     try
                     {
-                        var candidates = ReadRunPlans(directory, run.Files).SelectMany(plan => plan.Statements).ToArray();
-                        if (selector.Statement < candidates.Length) comparable.Add(candidates[selector.Statement]);
+                        var candidates = ReadRunStatements(directory, run.Files, run.Omitted);
+                        if (selector.Statement < candidates.Length && candidates[selector.Statement] is { } candidate) comparable.Add(candidate);
                         else hasComparisonGap = true;
                     }
                     catch (Exception exception) when (exception is ArtifactReadException or JsonException)
@@ -953,6 +956,47 @@ public static class ArtifactReader
         {
             node.Node.PhysicalOp, node.Node.LogicalOp, node.Node.ObjectName, node.Node.IndexName, node.Node.Predicate,
         }));
+    }
+
+    // Plan document index -> statement count, for plans that were over the supported limits.
+    private static IReadOnlyDictionary<int, int> ReadOmittedPlans(JsonElement row)
+    {
+        var omitted = new Dictionary<int, int>();
+        if (!TryGetProperty(row, "omittedPlans", out var list) || list.ValueKind == JsonValueKind.Null)
+            return omitted;
+        if (list.ValueKind != JsonValueKind.Array)
+            throw new ArtifactReadException("Artifact plan index is invalid.", SqlHarnessExitCode.Safety);
+        long statements = 0;
+        foreach (var item in list.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !TryInt(item, "planIndex", out var planIndex) || planIndex < 0
+                || !TryInt(item, "statementCount", out var count) || count < 0
+                || (statements += count) > 100_000
+                || !omitted.TryAdd(planIndex, count))
+                throw new ArtifactReadException("Artifact plan index is invalid.", SqlHarnessExitCode.Safety);
+        }
+        return omitted;
+    }
+
+    // An omitted plan keeps its place as null statements, so ordinals match the other evidence.
+    private static PlanStatement?[] ReadRunStatements(
+        string directory, IReadOnlyList<string> files, IReadOnlyDictionary<int, int> omitted)
+    {
+        var saved = ReadRunPlans(directory, files);
+        var documents = saved.Count + omitted.Count;
+        if (omitted.Keys.Any(planIndex => planIndex >= documents))
+            throw new ArtifactReadException("Artifact plan index is invalid.", SqlHarnessExitCode.Safety);
+        var statements = new List<PlanStatement?>();
+        var nextSaved = 0;
+        for (var planIndex = 0; planIndex < documents; planIndex++)
+        {
+            if (omitted.TryGetValue(planIndex, out var count))
+                statements.AddRange(Enumerable.Repeat<PlanStatement?>(null, count));
+            else
+                statements.AddRange(saved[nextSaved++].Statements);
+        }
+        return statements.ToArray();
     }
 
     private static IReadOnlyList<DistilledPlan> ReadRunPlans(string directory, IReadOnlyList<string> names)

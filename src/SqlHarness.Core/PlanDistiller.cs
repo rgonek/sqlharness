@@ -49,12 +49,15 @@ public sealed record MissingIndex(
     IReadOnlyList<string> IncludeColumns,
     double Impact);
 
-internal sealed record PlanDistillerLimits(int MaximumCharacters, int MaximumElements, int MaximumDepth);
+internal sealed record PlanDistillerLimits(int MaximumCharacters, int MaximumElements, int MaximumDepth)
+{
+    internal int MaximumOperatorDepth { get; init; } = PlanDepthLimits.MaximumOperators;
+}
 
 public static class PlanDistiller
 {
     private const string ShowplanNamespace = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
-    internal static readonly PlanDistillerLimits DefaultLimits = new(16 * 1024 * 1024, 100_000, 128);
+    internal static readonly PlanDistillerLimits DefaultLimits = new(16 * 1024 * 1024, 100_000, PlanDepthLimits.SourceDocument);
     private const int MaximumPredicateLength = 200;
     private const string InvalidPlanMessage = "The execution plan is not a valid SQL Server Showplan document.";
 
@@ -69,7 +72,7 @@ public static class PlanDistiller
             var document = LoadValidatedDocument(showplanXml, limits);
             var statements = document
                 .Descendants(Showplan("StmtSimple"))
-                .Select(ParseStatement)
+                .Select(statement => ParseStatement(statement, limits))
                 .ToArray();
 
             return new DistilledPlan(statements);
@@ -89,9 +92,10 @@ public static class PlanDistiller
         if (showplanXml is null
             || limits.MaximumCharacters <= 0
             || limits.MaximumElements <= 0
-            || limits.MaximumDepth <= 0
-            || showplanXml.Length > limits.MaximumCharacters)
+            || limits.MaximumDepth <= 0)
             throw SafetyFailure();
+        if (showplanXml.Length > limits.MaximumCharacters)
+            throw LimitFailure();
 
         try
         {
@@ -119,7 +123,7 @@ public static class PlanDistiller
         }
     }
 
-    private static PlanStatement ParseStatement(XElement statement)
+    private static PlanStatement ParseStatement(XElement statement, PlanDistillerLimits limits)
     {
         var queryPlan = statement.Elements(Showplan("QueryPlan")).FirstOrDefault()
             ?? throw SafetyFailure();
@@ -129,12 +133,15 @@ public static class PlanDistiller
 
         return new PlanStatement(
             Attribute(statement, "StatementText"),
-            ParseNode(root, rootCost),
+            ParseNode(root, rootCost, limits, depth: 1),
             ParseMissingIndexes(queryPlan));
     }
 
-    private static PlanNode ParseNode(XElement relOp, double? rootCost)
+    private static PlanNode ParseNode(XElement relOp, double? rootCost, PlanDistillerLimits limits, int depth)
     {
+        if (depth > limits.MaximumOperatorDepth)
+            throw LimitFailure();
+
         var owned = OwnedElements(relOp).ToArray();
         var objectElement = owned.FirstOrDefault(element => element.Name == Showplan("Object"));
         var runtime = owned.FirstOrDefault(element => element.Name == Showplan("RunTimeInformation"));
@@ -152,7 +159,7 @@ public static class PlanDistiller
             rootCost is > 0 && nodeCost is not null ? nodeCost / rootCost : null,
             ParsePredicate(owned),
             ParseWarnings(owned),
-            DirectChildOperators(relOp).Select(child => ParseNode(child, rootCost)).ToArray())
+            DirectChildOperators(relOp).Select(child => ParseNode(child, rootCost, limits, depth + 1)).ToArray())
         {
             NodeId = IntAttribute(relOp, "NodeId"),
         };
@@ -316,11 +323,13 @@ public static class PlanDistiller
         {
             if (++elementCount > limits.MaximumElements
                 || element.Ancestors().Take(limits.MaximumDepth + 1).Count() > limits.MaximumDepth)
-                throw SafetyFailure();
+                throw LimitFailure();
         }
     }
 
     private static SqlHarnessSafetyException SafetyFailure() => new(InvalidPlanMessage);
+
+    private static SqlHarnessSafetyException LimitFailure() => new(InvalidPlanMessage) { IsPlanLimit = true };
 }
 
 internal sealed class PlanStatementJsonConverter : JsonConverter<PlanStatement>

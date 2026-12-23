@@ -167,7 +167,8 @@ public sealed class BenchmarkRunTests
             dialect, new IdleSession(), raw, sql: executedSql, parameterSet: null, captureComparison: false);
 
         Assert.Null(run.Artifact.ParameterSet);
-        Assert.Equal(artifact with { ExecutedSql = executedSql }, run.Artifact);
+        Assert.NotNull(Assert.Single(run.Artifact.StoredPlans!).Json);
+        Assert.Equal(artifact with { ExecutedSql = executedSql, StoredPlans = run.Artifact.StoredPlans }, run.Artifact);
         Assert.False(dialect.Observed!.CaptureComparison);
         var webJson = JsonSerializer.Serialize(run.Artifact, WebJson);
         var defaultJson = JsonSerializer.Serialize(run.Artifact);

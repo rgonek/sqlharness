@@ -106,7 +106,13 @@ internal static class BenchmarkRunner
     private static CollectedBenchmarkRun Project(
         CollectedCompareRun collected, string sql, string? parameterSet, IReadOnlyList<string> warnings)
     {
-        var artifact = collected.Artifact with { ParameterSet = parameterSet, ExecutedSql = sql };
+        // Warm-up runs (repetition 0) are never saved.
+        var storedPlans = collected.Artifact.Repetition == 0
+            ? null
+            : StoredPlan.TryPrepareAll(collected.Artifact.PlanXmls);
+        if (storedPlans?.Any(plan => plan.Json is null) == true)
+            warnings = [.. warnings, StoredPlan.OmittedWarning];
+        var artifact = collected.Artifact with { ParameterSet = parameterSet, ExecutedSql = sql, StoredPlans = storedPlans };
         return new CollectedBenchmarkRun(artifact, collected.Plans, artifact.PlanXmls.Select(PlanIdentity.Hash).ToArray())
         {
             Comparison = collected.Comparison,

@@ -210,7 +210,7 @@ internal static class PlanMetricsExtractor
 
     private static PlanMetrics ExtractExplain(string document)
     {
-        using var json = JsonDocument.Parse(document, new JsonDocumentOptions { MaxDepth = 256 });
+        using var json = JsonDocument.Parse(document, Postgres.PostgresBenchmark.PlanJsonOptions);
         var root = json.RootElement.ValueKind == JsonValueKind.Array && json.RootElement.GetArrayLength() > 0
             ? json.RootElement[0]
             : json.RootElement;
