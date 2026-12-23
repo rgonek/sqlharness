@@ -29,13 +29,15 @@ public sealed class CliCommandSurfaceTests
         });
 
         Assert.NotNull(process);
-        var output = await process.StandardOutput.ReadToEndAsync();
+        var output = WithoutAnsiStyling(await process.StandardOutput.ReadToEndAsync());
         await process.WaitForExitAsync();
 
         Assert.Equal(0, process.ExitCode);
         Assert.Contains(firstMarker, output, StringComparison.Ordinal);
         Assert.Contains(secondMarker, output, StringComparison.Ordinal);
     }
+
+    private static string WithoutAnsiStyling(string text) => Regex.Replace(text, @"\x1b\[[0-9;]*m", string.Empty);
 
     [Fact]
     public async Task Built_cli_wires_the_cli_timeout_ceiling_into_core()

@@ -39,6 +39,7 @@ Describe 'the local gates' {
                 # than spelling one `dotnet test` line per project, so the helper is the test
                 # stage there.
                 if ($verb -eq 'test' -and $code -match 'Invoke-ParallelGateStage') { continue }
+                if ($verb -eq 'format' -and $code -match "Start-BackgroundGateStage -Name 'format'" -and $code -match "'format-changed\.ps1'\), '-AfterBuild'") { continue }
                 if ($code -notmatch "dotnet $verb ") { throw "a gate is missing the '$verb' stage" }
             }
             # dotnet build restores implicitly, so a separate restore stage is duplicated work.
@@ -98,10 +99,9 @@ Describe 'the local gates' {
         }
     }
 
-    It 'overlaps the UI check with the build in the Windows gate and joins it before the tests' {
-        # The UI check needs no .NET artifacts, so it runs beside the build instead of
-        # in front of it. The join must precede the test stage: that is the memory-hungry
-        # one, and the box has 8 logical cores.
+    It 'overlaps the UI check with the build and the tests in the Windows gate' {
+        # The UI check needs no .NET artifacts, so it runs beside the build and the tests.
+        # verify.ps1 caps MSBuild and xUnit parallelism to leave room for it.
         $windows = [IO.File]::ReadAllText((Join-Path $script:ScriptsDirectory 'verify.ps1'))
 
         $start = $windows.IndexOf("Start-BackgroundGateStage -Name 'ui-check'")
@@ -109,11 +109,11 @@ Describe 'the local gates' {
         $join = $windows.IndexOf('Complete-BackgroundGateStage')
         $test = $windows.IndexOf("Add-Stage -Name 'test'")
 
-        foreach ($pair in @(@('start ui-check in the background', $start), @('run the build', $build), @('join ui-check', $join), @('run the tests', $test))) {
+        foreach ($pair in @(@('start ui-check in the background', $start), @('run the build', $build), @('run the tests', $test), @('join ui-check', $join))) {
             if ($pair[1] -lt 0) { throw "verify.ps1 does not $($pair[0])" }
         }
-        if (-not ($start -lt $build -and $build -lt $join -and $join -lt $test)) {
-            throw 'verify.ps1 must start ui-check, then build, then join ui-check, then run the tests'
+        if (-not ($start -lt $build -and $build -lt $test -and $test -lt $join)) {
+            throw 'verify.ps1 must start ui-check, then build, then run the tests, then join ui-check'
         }
     }
 
