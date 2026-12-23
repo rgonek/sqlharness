@@ -92,6 +92,39 @@ public sealed class MutationEndpointsTests
         Assert.Equal(0, Volatile.Read(ref calls));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_policy_refusal_is_a_disabled_result_with_its_message_and_not_an_invalid_request(bool mcp, bool rollback)
+    {
+        using var home = new TempHome();
+        ConfigureHome(home);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","mutations":{"mode":"yolo","writer":{"sameAsReader":true}},"policy":{"deniedOperations":["mutation"]}}}
+            """));
+        var calls = 0;
+        await using var dashboard = await StartMutationDashboard(home, onExecute: () => Interlocked.Increment(ref calls));
+        var (server, client) = dashboard;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
+        var request = Wire(rollback
+            ? new MutationRequest("dev/app", new Dictionary<string, string>(), "sqlserver", "srv", "db", "UPDATE dbo.T SET x = 1", [], 10, 1, "opaque", [],
+                "session", new RollbackBenchmarkReview(1, null, Guid.NewGuid().ToString("N")))
+            : Request());
+        if (mcp)
+            request["mcpDeadline"] = DateTimeOffset.UtcNow.AddMinutes(1);
+
+        using var response = await client.PostAsJsonAsync(mcp ? "/api/mutations/mcp" : "/api/mutations", request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = mcp
+            ? (await response.Content.ReadFromJsonAsync<McpMutationBeginResult>())!.Result!
+            : (await response.Content.ReadFromJsonAsync<MutationBrokerResult>())!;
+        Assert.Equal(MutationStatus.Disabled, result.Status);
+        Assert.Contains("Operation 'mutation' is not allowed on target 'dev/app'", result.Message, StringComparison.Ordinal);
+        Assert.Equal(0, Volatile.Read(ref calls));
+    }
+
     [Fact]
     public async Task Mcp_begin_rejects_invalid_empty_result()
     {

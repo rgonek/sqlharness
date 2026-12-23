@@ -105,6 +105,7 @@ internal static class MutationEndpoints
             try
             {
                 var targetRequest = new SqlTargetRequest(request.Profile, request.Vars);
+                TargetPolicyGate.AdmitRollbackBenchmark(targetRequest, profiles, benchmark.CandidateSql is not null, request.TimeoutSeconds);
                 RollbackBenchmarkPolicy.RequireTarget(targetRequest, target, request.Database);
                 _ = RollbackBenchmarkPolicy.RequireWriter(target, profile);
                 if (!Guid.TryParseExact(benchmark.RunId, "N", out _))
@@ -112,6 +113,10 @@ internal static class MutationEndpoints
                 validated = RollbackBenchmarkPolicy.Prepare(
                     targetRequest, target, request.Sql, benchmark.CandidateSql, request.Parameters,
                     request.TimeoutSeconds, benchmark.Repeat, request.SessionKey, benchmark.RunId);
+            }
+            catch (DescribedSafetyException exception) when (exception.Code == TargetPolicyGate.Denied)
+            {
+                return Disabled(services, mcp, exception.Message);
             }
             catch (Exception exception) when (exception is SqlHarnessSafetyException or ArgumentException)
             {
@@ -123,7 +128,7 @@ internal static class MutationEndpoints
         }
         else
         {
-            var preflight = await PrepareMutationAsync(context, services, request).ConfigureAwait(false);
+            var preflight = await PrepareMutationAsync(context, services, request, mcp).ConfigureAwait(false);
             if (preflight.Error is not null)
                 return preflight.Error;
             request = preflight.Request!;
@@ -193,8 +198,15 @@ internal static class MutationEndpoints
         return Results.Json(brokerResult, services.Json);
     }
 
+    /// <summary>A policy refusal is a terminal broker result, not a malformed request. The text names the target and the rule.</summary>
+    private static IResult Disabled(MutationEndpointServices services, bool mcp, string? message)
+    {
+        var result = new MutationBrokerResult(MutationStatus.Disabled, message, null);
+        return mcp ? Results.Json(new McpMutationBeginResult(null, result), services.Json) : Results.Json(result, services.Json);
+    }
+
     private static async Task<(MutationRequest? Request, IResult? Error)> PrepareMutationAsync(
-        HttpContext context, MutationEndpointServices services, MutationRequest request)
+        HttpContext context, MutationEndpointServices services, MutationRequest request, bool mcp)
     {
         var dryRun = new SqlHarnessMutationOperation(
             new SqlTargetRequest(request.Profile, request.Vars), request.Sql, request.Parameters,
@@ -217,6 +229,8 @@ internal static class MutationEndpoints
             return (null, Error(StatusCodes.Status400BadRequest, "invalid_request"));
         }
 
+        if (outcome.Error?.Code == TargetPolicyGate.Denied)
+            return (null, Disabled(services, mcp, outcome.SafeError));
         if (outcome.Report is not SqlHarnessDryRunReport report || outcome.ExitCode != SqlHarnessExitCode.Success)
             return (null, Error(StatusCodes.Status400BadRequest,
                 outcome.Report is MutationBrokerResult { Status: MutationStatus.NotAMutation } ? MutationStatus.NotAMutation : "invalid_request"));
@@ -224,6 +238,8 @@ internal static class MutationEndpoints
             return (null, Error(StatusCodes.Status400BadRequest, "tier_mismatch"));
 
         var preparedOutcome = await services.Module.ExecuteAsync(dryRun with { DryRun = false }, context.RequestAborted).ConfigureAwait(false);
+        if (preparedOutcome.Error?.Code == TargetPolicyGate.Denied)
+            return (null, Disabled(services, mcp, preparedOutcome.SafeError));
         if (preparedOutcome.ExitCode != SqlHarnessExitCode.Success || preparedOutcome.Report is not SqlHarnessMutationPrepared prepared ||
             !string.Equals(prepared.Request.Digest, request.Digest, StringComparison.Ordinal))
             return (null, Error(StatusCodes.Status400BadRequest, "request_mismatch"));

@@ -75,7 +75,10 @@ internal static class CompareOperationPreparer
             targetRequest, profiles, TargetOperations.Compare, timeoutSeconds, defaultTimeout);
         OperationSecrets.AddCredentials(knownSecrets, target);
         if (rollbackDml is not null)
+        {
+            TargetPolicyGate.Require(target, TargetOperations.Mutation);
             RollbackBenchmarkPolicy.RequireTarget(targetRequest, target, rollbackDml.ExpectDatabase);
+        }
         var dialect = SqlDialects.For(target.Engine);
 
         var resolvedParameterInputs = SqlParameterInputs.Resolve(parameterInputs, typedParameters).ToArray();

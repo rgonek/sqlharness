@@ -131,6 +131,62 @@ public sealed class MutationExecutorTests
         Assert.Single(module.Operations);
     }
 
+    [Theory]
+    [InlineData("dml", 2)]
+    [InlineData("privilege", 1)]
+    public async Task A_busy_connection_is_reported_as_busy_and_never_as_a_failed_write(string tier, int expectedState)
+    {
+        var journal = new RecordingJournal();
+        var module = new FakeModule(_ => new SqlHarnessOutcome(SqlHarnessExitCode.Busy, null, "Connection 'c' already runs 1 operation(s)."));
+        var executor = Executor(module, Profile("operator", new MutationWriter(SameAsReader: true)) with { Auth = "integrated" }, journal);
+
+        var result = await executor.ExecuteAsync(Request(tier, ["other-user"]), Context(), default);
+
+        Assert.Equal(MutationStatus.Busy, result.Status);
+        Assert.EndsWith("Nothing was executed.", result.Message, StringComparison.Ordinal);
+        Assert.Single(module.Operations);
+        // The privilege check runs before the request is marked as executing.
+        Assert.Equal(expectedState == 2 ? ["executing", "failed"] : [], journal.Updates.Select(update => update.State));
+    }
+
+    [Theory]
+    [InlineData("dml")]
+    [InlineData("privilege")]
+    public async Task A_policy_refusal_from_core_is_disabled_with_its_message(string tier)
+    {
+        var module = new FakeModule(_ => new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Operation 'x' is not allowed.",
+            Error: new SqlHarnessError("target_policy_denied", "validation", "Operation 'x' is not allowed.")));
+        var executor = Executor(module, Profile("operator", new MutationWriter(SameAsReader: true)) with { Auth = "integrated" });
+
+        var result = await executor.ExecuteAsync(Request(tier, ["other-user"]), Context(), default);
+
+        Assert.Equal(MutationStatus.Disabled, result.Status);
+        Assert.Equal("Operation 'x' is not allowed.", result.Message);
+    }
+
+    [Theory]
+    [InlineData(null, "measure", 10, "Operation 'measure'")]
+    [InlineData("UPDATE dbo.T SET Value = 2", "compare", 10, "Operation 'compare'")]
+    [InlineData(null, "mutation", 10, "Operation 'mutation'")]
+    [InlineData(null, null, 31, "SQL timeout 31 exceeds")]
+    [InlineData(null, "compare", 10, null)]
+    public async Task Approved_rollback_benchmark_rechecks_the_target_policy(string? candidate, string? denied, int timeout, string? message)
+    {
+        var profile = Profile("operator", new MutationWriter(SameAsReader: true)) with
+        {
+            Auth = "integrated",
+            Policy = new EffectiveTargetPolicy(TargetOperations.All.Where(operation => operation != denied).ToArray(), MaxQueryTimeoutSeconds: 30),
+        };
+        var request = new MutationRequest("local", new Dictionary<string, string>(), "sqlserver", "server", "db", "UPDATE dbo.T SET Value = 1",
+            [], timeout, 1, "opaque", [], "session", new RollbackBenchmarkReview(1, candidate, new string('a', 32)));
+
+        var result = await Executor(new FakeModule(), profile).ExecuteAsync(request, Context(), default);
+
+        Assert.Equal(message is null ? RollbackBenchmarkPolicy.Approved : MutationStatus.Disabled, result.Status);
+        if (message is not null)
+            Assert.Contains(message, result.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Missing_writer_environment_variable_fails_without_exposing_a_value()
     {

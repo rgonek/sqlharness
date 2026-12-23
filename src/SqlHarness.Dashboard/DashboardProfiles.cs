@@ -17,7 +17,7 @@ public sealed record ProfileView(
     string? Environment, string Protection, IReadOnlyList<string> Can,
     int? MaxQueryTimeoutSeconds, int? MaxOperationSeconds, int? MaxConcurrency, string MutationMode, string? MutationWriterKind, bool AcknowledgeProductionYolo,
     string? ConfiguredMode, string EffectiveMode, string ModeSource, bool WriterConfigured, bool ProductionAcknowledgementRequired,
-    string InheritedMode, TargetDefinition? EditableTarget = null);
+    string InheritedMode, bool InheritedWriterConfigured, TargetDefinition? EditableTarget = null);
 
 public sealed record ProfilesResponse(string Status, IReadOnlyList<ProfileView> Profiles, string? Message, string? Revision = null)
 {
@@ -139,7 +139,7 @@ internal static class DashboardProfiles
         var policy = MutationPolicyResolver.Resolve(profile, config);
         var definition = document.Targets![name];
         var inherited = EffectiveTargetPolicy.MergeMutations(
-            profile.Protection, document.Environments![profile.Environment!].Policy?.Mutations, target: null)?.Mode ?? config.DefaultMode;
+            profile.Protection, document.Environments![profile.Environment!].Policy?.Mutations, target: null);
         return new(
             name,
             TargetPlatformNames.Format(profile.Platform),
@@ -165,6 +165,6 @@ internal static class DashboardProfiles
             profile.Mutations?.Writer is { } writer ? writer.SameAsReader ? "sameAsReader" : "separate" : null,
             profile.Mutations?.AcknowledgeProductionYolo ?? false,
             policy.ConfiguredMode, policy.EffectiveMode, policy.ModeSource, policy.WriterConfigured, policy.ProductionAcknowledgementRequired,
-            inherited.ToLowerInvariant(), definition);
+            (inherited?.Mode ?? config.DefaultMode).ToLowerInvariant(), inherited?.Writer is not null, definition);
     }
 }

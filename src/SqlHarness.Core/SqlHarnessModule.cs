@@ -954,6 +954,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             OperationSecrets.AddCredentials(knownSecrets, target);
             if (measure.RollbackDml is { } rollback)
             {
+                TargetPolicyGate.Require(target, TargetOperations.Mutation);
                 RollbackBenchmarkPolicy.RequireTarget(measure.Target, target, rollback.ExpectDatabase);
                 if (!string.IsNullOrWhiteSpace(measure.SetupSql) || measure.TypedMatrix is not null || measure.ParameterSets is not null)
                     throw RollbackBenchmarkPolicy.Rejected(RollbackBenchmarkPolicy.Restrictions);

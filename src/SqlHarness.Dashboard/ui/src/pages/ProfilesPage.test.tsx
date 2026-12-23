@@ -10,7 +10,7 @@ const target = (patch: Partial<ProfileView> = {}): ProfileView => ({
   passwordEnvVar: "PASS", sslMode: null, trustServerCertificate: false, tls: "verify", rootCertificate: null, vars: [],
   environment: "dev", protection: "open", can: ["query", "mutation"], maxQueryTimeoutSeconds: null, maxOperationSeconds: null, maxConcurrency: null,
   mutationMode: "never", mutationWriterKind: null, acknowledgeProductionYolo: false, configuredMode: null, effectiveMode: "never",
-  modeSource: "global", writerConfigured: false, productionAcknowledgementRequired: false, inheritedMode: "never",
+  modeSource: "global", writerConfigured: false, productionAcknowledgementRequired: false, inheritedMode: "never", inheritedWriterConfigured: false,
   editableTarget: { connection: "main", database: "db" }, ...patch,
 })
 const page = (...profiles: ProfileView[]) => ({ status: "valid", message: null, revision: "old", editingSupported: true, editingUnavailableReason: null, profiles })
@@ -182,4 +182,15 @@ test("preserves a dirty edit and its revision through refreshes and a conflict u
   confirm.mockReturnValue(true); await user.click(screen.getByRole("button", { name: "Cancel" }))
   expect(screen.queryByLabelText("Database or template")).not.toBeInTheDocument()
   vi.unstubAllGlobals()
+})
+
+test.each([[true, 0], [false, 1]])("returning to the inherited writer warns only when the environment has none (%s)", async (inheritedWriterConfigured, warnings) => {
+  const own = { mode: "operator", writer: { sameAsReader: true } }
+  stubFetch({ "/api/profiles": page(target({ writerConfigured: true, inheritedWriterConfigured, editableTarget: { connection: "main", database: "db", policy: { mutations: own } } })) })
+  renderApp("/profiles")
+  await userEvent.click(await screen.findByRole("button", { name: /edit/i }))
+
+  await userEvent.selectOptions(screen.getByLabelText("Writer"), "inherit")
+
+  expect(screen.queryAllByText(/Mutations cannot run until a writer is configured/)).toHaveLength(warnings)
 })

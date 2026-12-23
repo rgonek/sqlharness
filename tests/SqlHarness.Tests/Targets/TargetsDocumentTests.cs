@@ -195,7 +195,10 @@ public sealed class TargetsDocumentTests
 
     [Theory]
     [InlineData("open", "", "query,snapshot,watch,measure,compare,mutation")]
-    [InlineData("guarded", "", "query,snapshot,watch,mutation")]
+    [InlineData("guarded", "", "query,snapshot,watch")]
+    [InlineData("guarded", "\"mutations\": { \"mode\": \"operator\", \"writer\": { \"sameAsReader\": true } }", "query,snapshot,watch,mutation")]
+    [InlineData("guarded", "\"allowedOperations\": [\"query\", \"mutation\"]", "query")]
+    [InlineData("open", "\"mutations\": \"Never\"", "query,snapshot,watch,measure,compare")]
     [InlineData("guarded", "\"allowedOperations\": [\"measure\", \"query\"]", "query,measure")]
     [InlineData("open", "\"deniedOperations\": [\"mutation\", \"watch\"]", "query,snapshot,measure,compare")]
     public void Operations_are_platform_support_reduced_by_policy(string protection, string policy, string expected) =>

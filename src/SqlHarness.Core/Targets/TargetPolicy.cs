@@ -79,7 +79,7 @@ public static class TargetOperations
     public static IReadOnlyList<string> SupportedBy(TargetPlatform platform) =>
         platform == TargetPlatform.Fabric ? [Query, Snapshot, Watch, Mutation] : All;
 
-    /// <summary>Guarded environments start without benchmarks; mutation is governed by its mode.</summary>
+    /// <summary>Guarded environments start without benchmarks. Mode never, their default, removes mutation as well.</summary>
     internal static IReadOnlyList<string> DefaultFor(TargetProtection protection) =>
         protection == TargetProtection.Guarded ? [Query, Snapshot, Watch, Mutation] : All;
 }
@@ -126,6 +126,8 @@ public sealed record EffectiveTargetPolicy(
 
         var set = allowed.ToHashSet(StringComparer.Ordinal);
         set.IntersectWith(TargetOperations.SupportedBy(platform));
+        if (string.Equals(MergeMutations(protection, environment?.Mutations, target?.Mutations)?.Mode, "never", StringComparison.OrdinalIgnoreCase))
+            set.Remove(TargetOperations.Mutation);
         var guarded = protection == TargetProtection.Guarded;
         return new EffectiveTargetPolicy(
             TargetOperations.All.Where(set.Contains).ToArray(),
@@ -166,7 +168,7 @@ internal sealed record AdmittedTarget(ResolvedTarget Target, SqlTargetRequest Re
 /// </summary>
 internal static class TargetPolicyGate
 {
-    private const string Denied = "target_policy_denied";
+    internal const string Denied = "target_policy_denied";
 
     /// <param name="defaultTimeout">
     /// The caller did not choose the timeout, so it is lowered to the target limit instead of rejected.
@@ -183,11 +185,7 @@ internal static class TargetPolicyGate
 
         if (target.Policy is not { } policy)
             return new AdmittedTarget(target, request, timeoutSeconds);
-        if (!policy.Can.Contains(operation, StringComparer.Ordinal))
-            throw new DescribedSafetyException(
-                Denied,
-                $"Operation '{operation}' is not allowed on target '{target.Address}' ({TargetProtectionNames.Format(target.Protection)}). Allowed: {string.Join(", ", policy.Can)}.",
-                "Only the operator can change this policy in targets.json. Do not switch to another target.");
+        Require(target, operation);
         if (policy.MaxQueryTimeoutSeconds is not { } maximum || timeoutSeconds <= maximum)
             return new AdmittedTarget(target, request, timeoutSeconds);
         return defaultTimeout
@@ -196,5 +194,23 @@ internal static class TargetPolicyGate
                 Denied,
                 $"SQL timeout {timeoutSeconds} exceeds the {maximum} second limit of target '{target.Address}'.",
                 $"Use a timeout of at most {maximum} seconds.");
+    }
+
+    /// <summary>
+    /// Admits a benchmark that writes and rolls back. It takes locks and fires triggers like any write, so
+    /// it needs <c>mutation</c> next to the benchmark operation.
+    /// </summary>
+    internal static void AdmitRollbackBenchmark(
+        SqlTargetRequest request, IReadOnlyDictionary<string, TargetProfile> profiles, bool compare, int timeoutSeconds) =>
+        Require(Admit(request, profiles, compare ? TargetOperations.Compare : TargetOperations.Measure, timeoutSeconds, defaultTimeout: false).Target,
+            TargetOperations.Mutation);
+
+    internal static void Require(ResolvedTarget target, string operation)
+    {
+        if (target.Policy is { } policy && !policy.Can.Contains(operation, StringComparer.Ordinal))
+            throw new DescribedSafetyException(
+                Denied,
+                $"Operation '{operation}' is not allowed on target '{target.Address}' ({TargetProtectionNames.Format(target.Protection)}). Allowed: {string.Join(", ", policy.Can)}.",
+                "Only the operator can change this policy in targets.json. Do not switch to another target.");
     }
 }

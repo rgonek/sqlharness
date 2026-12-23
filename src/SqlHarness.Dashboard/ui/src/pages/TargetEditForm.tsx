@@ -40,7 +40,6 @@ export function TargetEditForm({ profile, revision, onDirty, onCancel, onSaved, 
   const writer = policy.mutations?.writer
   const writerKind = !writer ? "inherit" : writer.sameAsReader ? "sameAsReader" : "separate"
   const effective = mode === "inherit" ? profile.inheritedMode : mode
-  const inheritsWriter = !original.policy?.mutations?.writer && profile.writerConfigured
   const change = (next: TargetDefinition) => { setDraft(next); onDirty(JSON.stringify(next) !== JSON.stringify(original)) }
   const changePolicy = (patch: Partial<TargetPolicy>) => change({ ...draft, policy: { ...policy, ...patch } })
   const changeMutations = (patch: TargetMutations) => changePolicy({ mutations: { ...policy.mutations, ...patch } })
@@ -72,7 +71,7 @@ export function TargetEditForm({ profile, revision, onDirty, onCancel, onSaved, 
       <Field><FieldLabel htmlFor="target-mode">Mutation mode</FieldLabel><select id="target-mode" value={mode} onChange={e => changeMutations({ mode: e.target.value === "inherit" ? undefined : e.target.value })}><option value="inherit">Inherit ({profile.inheritedMode})</option><option value="never">Never</option><option value="operator">Operator approval</option><option value="yolo">YOLO</option></select></Field>
       <Field><FieldLabel htmlFor="target-writer">Writer</FieldLabel><select id="target-writer" value={writerKind} onChange={e => changeMutations({ writer: e.target.value === "inherit" ? undefined : e.target.value === "sameAsReader" ? { sameAsReader: true } : { ...separateWriter, sameAsReader: false } })}><option value="inherit">Inherit from environment</option><option value="sameAsReader">Same as reader</option><option value="separate">Separate writer</option></select></Field>
       {writerKind === "separate" && <><Field><FieldLabel htmlFor="writer-user">Writer SQL user</FieldLabel><Input id="writer-user" value={writer?.sqlUser ?? ""} onChange={e => changeWriter({ sqlUser: e.target.value })} /></Field><Field><FieldLabel htmlFor="writer-password">Writer password environment variable</FieldLabel><Input id="writer-password" value={writer?.passwordEnvVar ?? ""} onChange={e => changeWriter({ passwordEnvVar: e.target.value })} /></Field></>}
-      {effective !== "never" && writerKind === "inherit" && !inheritsWriter && <p role="status">Mutations cannot run until a writer is configured here or on the environment.</p>}
+      {effective !== "never" && writerKind === "inherit" && !profile.inheritedWriterConfigured && <p role="status">Mutations cannot run until a writer is configured here or on the environment.</p>}
       <p>YOLO skips operator approval only for DML. Schema, privilege and opaque changes still require approval.</p>
       <Field><label><input type="checkbox" checked={policy.mutations?.acknowledgeProductionYolo ?? false} onChange={e => changeMutations({ acknowledgeProductionYolo: e.target.checked })} /> Acknowledge production YOLO</label></Field>
       {errors.policy && <FieldError>{errors.policy}</FieldError>}

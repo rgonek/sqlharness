@@ -90,7 +90,7 @@ public sealed class TargetPolicyEnforcementTests : IDisposable
         using var first = await ConnectionSlots.AcquireAsync(target, limited, CancellationToken.None);
         using var second = await ConnectionSlots.AcquireAsync(target, limited, CancellationToken.None);
         await Assert.ThrowsAsync<ConnectionBusyException>(() => ConnectionSlots.AcquireAsync(target, limited, CancellationToken.None));
-        Assert.Equal(["c1.0", "c1.1"], Directory.GetFiles(Path.Combine(_home, ConnectionSlots.DirectoryName)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(["slot-c1.0", "slot-c1.1"], Directory.GetFiles(Path.Combine(_home, ConnectionSlots.DirectoryName)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -106,6 +106,77 @@ public sealed class TargetPolicyEnforcementTests : IDisposable
 
         using var slot = await queued.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.NotNull(slot);
+    }
+
+    [Theory]
+    [InlineData("con")]
+    [InlineData("nul")]
+    [InlineData("com1")]
+    public async Task A_connection_named_like_a_windows_device_is_still_limited(string connection)
+    {
+        var target = Resolve("\"maxConcurrency\": 1") with { Connection = connection };
+        var config = new ConcurrencyConfig { QueueSeconds = 0 };
+
+        using var held = await ConnectionSlots.AcquireAsync(target, config, CancellationToken.None);
+
+        Assert.True(File.Exists(Path.Combine(_home, ConnectionSlots.DirectoryName, $"slot-{connection}.0")));
+        await Assert.ThrowsAsync<ConnectionBusyException>(() => ConnectionSlots.AcquireAsync(target, config, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_slot_file_that_cannot_be_opened_is_an_error_and_not_contention()
+    {
+        // A directory in place of the slot file fails the same way as a missing permission.
+        Directory.CreateDirectory(Path.Combine(_home, ConnectionSlots.DirectoryName, "slot-c1.0"));
+
+        var error = await Assert.ThrowsAsync<SqlHarnessSafetyException>(() => ConnectionSlots.AcquireAsync(
+            Resolve("\"maxConcurrency\": 1"), new ConcurrencyConfig { QueueSeconds = 60 }, CancellationToken.None))
+            .WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Contains("cannot be enforced", error.Message, StringComparison.Ordinal);
+        Assert.False(ConnectionSlots.IsContention(new IOException("disk full", unchecked((int)0x80070070))));
+    }
+
+    [Fact]
+    public async Task Guarded_target_denies_a_mutation_and_its_dry_run_with_the_same_list_as_capabilities()
+    {
+        var factory = new BlockingFactory();
+        var module = Module(factory, "guarded");
+        var profile = Profiles("guarded", string.Empty).Single();
+        var can = SqlHarnessCapabilitiesProvider.DescribeTarget(profile.Key, profile.Value, SqlHarnessConfig.Default).Can;
+
+        foreach (var dryRun in new[] { true, false })
+        {
+            var outcome = await module.ExecuteAsync(new SqlHarnessMutationOperation(Target, "UPDATE dbo.T SET x = 1", [], 10, 10, "db_pl") { DryRun = dryRun });
+
+            Assert.Equal("target_policy_denied", outcome.Error!.Code);
+            Assert.EndsWith($"Allowed: {string.Join(", ", can)}.", outcome.Error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("mutation", can);
+        }
+        Assert.Equal(0, factory.Connections);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rollback_benchmark_needs_the_mutation_operation(bool compare)
+    {
+        var factory = new BlockingFactory();
+        var rollback = new SqlHarnessRollbackDmlOptions("db_pl", null, "session");
+        SqlHarnessOperation operation = compare
+            ? new SqlHarnessCompareOperation(Target, null, "UPDATE dbo.T SET x = 1", "UPDATE dbo.T SET x = 2", [], 10, 1, ResultComparisonMode.Off)
+            { RollbackDml = rollback, DryRun = true, Context = new CompareContext("update", "whole") }
+            : new SqlHarnessMeasureOperation(Target, null, "UPDATE dbo.T SET x = 1", [], 10, 1) { RollbackDml = rollback, DryRun = true };
+
+        var denied = await Module(factory, "open", "\"deniedOperations\": [\"mutation\"]").ExecuteAsync(operation);
+        var never = await Module(factory, "guarded", "\"allowedOperations\": [\"measure\", \"compare\", \"mutation\"]").ExecuteAsync(operation);
+        var allowed = await Module(factory, "open").ExecuteAsync(operation);
+
+        Assert.Equal("target_policy_denied", denied.Error!.Code);
+        Assert.Contains("Operation 'mutation'", denied.Error.Message, StringComparison.Ordinal);
+        Assert.Equal("target_policy_denied", never.Error!.Code);
+        Assert.True(allowed.ExitCode == SqlHarnessExitCode.Success, allowed.SafeError);
+        Assert.Equal(0, factory.Connections);
     }
 
     private static SqlTargetRequest Target { get; } = new("uat/app/pl", new Dictionary<string, string>());

@@ -624,6 +624,8 @@ export type ProfileView = {
   configuredMode: string | null; effectiveMode: string; modeSource: string; writerConfigured: boolean; productionAcknowledgementRequired: boolean
   /** Mode in force when the target sets none: environment, protection class, then the global default. */
   inheritedMode: string
+  /** The environment supplies a writer when the target names none. */
+  inheritedWriterConfigured: boolean
   editableTarget: TargetDefinition | null
 }
 export type ProfilesResponse = { status: "missing" | "valid" | "invalid"; profiles: ProfileView[]; message: string | null; revision: string | null; editingSupported: boolean; editingUnavailableReason: string | null }

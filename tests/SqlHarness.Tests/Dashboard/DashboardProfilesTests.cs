@@ -2,6 +2,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
+using SqlHarness.Dashboard;
+
 namespace SqlHarness.Tests.Dashboard;
 
 public sealed class DashboardProfilesTests
@@ -93,6 +95,7 @@ public sealed class DashboardProfilesTests
         Assert.Equal(JsonValueKind.Null, profile.GetProperty("configuredMode").ValueKind);
         Assert.Equal("global", profile.GetProperty("modeSource").GetString());
         Assert.Equal("operator", profile.GetProperty("inheritedMode").GetString());
+        Assert.False(profile.GetProperty("inheritedWriterConfigured").GetBoolean());
         Assert.True(profile.GetProperty("writerConfigured").GetBoolean());
         File.WriteAllText(config, """{ "mutations": { "defaultMode": "yolo" } }""");
         profile = JsonDocument.Parse(await client.GetStringAsync("/api/profiles")).RootElement.GetProperty("profiles")[0];
@@ -130,7 +133,7 @@ public sealed class DashboardProfilesTests
         Assert.Equal("sqlserver", profiles[1].GetProperty("platform").GetString());
         Assert.Equal("c1", profiles[1].GetProperty("connection").GetString());
         Assert.Equal("guarded", profiles[1].GetProperty("protection").GetString());
-        Assert.Equal(["query", "snapshot", "watch", "mutation"], profiles[1].GetProperty("can").EnumerateArray().Select(item => item.GetString()!));
+        Assert.Equal(["query", "snapshot", "watch"], profiles[1].GetProperty("can").EnumerateArray().Select(item => item.GetString()!));
         Assert.Equal(30, profiles[1].GetProperty("maxQueryTimeoutSeconds").GetInt32());
         Assert.Equal(2, profiles[1].GetProperty("maxConcurrency").GetInt32());
         Assert.Equal("never", profiles[1].GetProperty("inheritedMode").GetString());
@@ -234,5 +237,27 @@ public sealed class DashboardProfilesTests
         Assert.Contains("\"status\":\"invalid\"", text);
         Assert.DoesNotContain("SQLH_TARGET_MARKER", text);
         Assert.DoesNotContain(home.Path.Replace("\\", "\\\\"), text);
+    }
+
+    [Fact]
+    public void Inherited_writer_is_reported_apart_from_the_writer_of_the_target()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, """
+                { "connections": { "c": { "platform": "sqlserver", "server": "s", "auth": "integrated" } },
+                  "environments": { "dev": { "protection": "open", "policy": { "mutations": { "writer": { "sameAsReader": true } } } }, "uat": { "protection": "open" } },
+                  "targets": { "dev/own": { "connection": "c", "database": "d", "policy": { "mutations": { "mode": "operator", "writer": { "sqlUser": "w", "passwordEnvVar": "P" } } } },
+                               "uat/own": { "connection": "c", "database": "d", "policy": { "mutations": { "mode": "operator", "writer": { "sameAsReader": true } } } } } }
+                """);
+
+            var profiles = DashboardProfiles.Read(path).Profiles.ToDictionary(profile => profile.Name, StringComparer.Ordinal);
+
+            Assert.True(profiles["dev/own"].InheritedWriterConfigured);
+            Assert.True(profiles["uat/own"].WriterConfigured);
+            Assert.False(profiles["uat/own"].InheritedWriterConfigured);
+        }
+        finally { File.Delete(path); }
     }
 }
