@@ -30,7 +30,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
     [string]$Sqlharness,
-    [string]$Profile = 'local-playground',
+    [string]$Target = 'local/playground',
     [switch]$SkipClaude,
     [switch]$SkipCodex,
     [switch]$SkipCopilot,
@@ -66,15 +66,13 @@ function Add-Check([string]$client, [string]$check, [string]$expected, $actual, 
     })
 }
 
-function New-IsolatedTarget([string]$clientHome, [string]$profile) {
-    $profiles = @{}
-    $profiles[$profile] = @{
-        server = 'acceptance.invalid'
-        database = 'acceptance'
-        vars = @{}
-        auth = 'integrated'
+function New-IsolatedTarget([string]$clientHome, [string]$address) {
+    $document = @{
+        connections = @{ acceptance = @{ platform = 'sqlserver'; server = 'acceptance.invalid'; auth = 'integrated' } }
+        environments = @{ $address.Split('/')[0] = @{ protection = 'open' } }
+        targets = @{ $address = @{ connection = 'acceptance'; database = 'acceptance' } }
     }
-    $profiles | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $clientHome 'targets.json') -Encoding utf8NoBOM
+    $document | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $clientHome 'targets.json') -Encoding utf8NoBOM
 }
 
 function Read-Frames([string]$logPath) {
@@ -192,8 +190,8 @@ if (-not $SkipClaude) {
     $logPath = Join-Path $work 'claude-frames.log'
     $clientHome = Join-Path $work 'claude-home'
     New-Item -ItemType Directory -Path $clientHome | Out-Null
-    New-IsolatedTarget $clientHome $Profile
-    $config = @{ mcpServers = @{ acceptance = @{ command = $python; args = @('-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', $Profile, '--input-root', $inputRoot) } } } |
+    New-IsolatedTarget $clientHome $Target
+    $config = @{ mcpServers = @{ acceptance = @{ command = $python; args = @('-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', '--targets', $Target, '--input-root', $inputRoot) } } } |
         ConvertTo-Json -Depth 8
     $configPath = Join-Path $work 'claude-mcp.json'
     Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM
@@ -216,8 +214,8 @@ if (-not $SkipCodex) {
     $logPath = Join-Path $work 'codex-frames.log'
     $clientHome = Join-Path $work 'codex-home'
     New-Item -ItemType Directory -Path $clientHome | Out-Null
-    New-IsolatedTarget $clientHome $Profile
-    $argsToml = '[' + ((@('-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', $Profile, '--input-root', $inputRoot) | ForEach-Object { "'" + ($_ -replace '\\', '/') + "'" }) -join ',') + ']'
+    New-IsolatedTarget $clientHome $Target
+    $argsToml = '[' + ((@('-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', '--targets', $Target, '--input-root', $inputRoot) | ForEach-Object { "'" + ($_ -replace '\\', '/') + "'" }) -join ',') + ']'
     Push-Location $work
     $savedSqlHarnessHome = $env:SQLHARNESS_HOME
     try {
@@ -241,8 +239,8 @@ if (-not $SkipCopilot) {
     $logPath = Join-Path $work 'copilot-frames.log'
     $clientHome = Join-Path $work 'copilot-home'
     New-Item -ItemType Directory -Path $clientHome | Out-Null
-    New-IsolatedTarget $clientHome $Profile
-    $config = @{ mcpServers = @{ acceptance = @{ type = 'local'; command = $python; args = @('-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', $Profile, '--input-root', $inputRoot); tools = @('*') } } } |
+    New-IsolatedTarget $clientHome $Target
+    $config = @{ mcpServers = @{ acceptance = @{ type = 'local'; command = $python; args = @('-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', '--targets', $Target, '--input-root', $inputRoot); tools = @('*') } } } |
         ConvertTo-Json -Depth 8
     $configPath = Join-Path $work 'copilot-mcp.json'
     Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM
@@ -263,10 +261,10 @@ if (-not $SkipOpencode) {
     $logPath = Join-Path $work 'opencode-frames.log'
     $clientHome = Join-Path $work 'opencode-home'
     New-Item -ItemType Directory -Path $clientHome | Out-Null
-    New-IsolatedTarget $clientHome $Profile
+    New-IsolatedTarget $clientHome $Target
     $config = @{
         '$schema' = 'https://opencode.ai/config.json'
-        mcp = @{ acceptance = @{ type = 'local'; enabled = $true; command = @($python, '-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', $Profile, '--input-root', $inputRoot) } }
+        mcp = @{ acceptance = @{ type = 'local'; enabled = $true; command = @($python, '-I', $tap, $logPath, $clientHome, $Sqlharness, 'mcp', 'serve', '--targets', $Target, '--input-root', $inputRoot) } }
     } | ConvertTo-Json -Depth 8
     $configPath = Join-Path $work 'opencode.json'
     Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM
@@ -291,7 +289,7 @@ if (-not $SkipGrok) {
     $clientHome = Join-Path $work 'grok-home'
     $grokProject = Join-Path $work 'grok-project'
     New-Item -ItemType Directory -Path $clientHome, $grokProject | Out-Null
-    New-IsolatedTarget $clientHome $Profile
+    New-IsolatedTarget $clientHome $Target
     $trusted = Join-Path $HOME '.grok/trusted_folders.toml'
     $trustedExisted = Test-Path -LiteralPath $trusted
     $trustedBefore = if ($trustedExisted) { [IO.File]::ReadAllBytes($trusted) } else { $null }
@@ -299,7 +297,7 @@ if (-not $SkipGrok) {
     $grokRan = $false
     Push-Location $grokProject
     try {
-        & $grok.Source mcp add --scope project acceptance $python -- -I $tap $logPath $clientHome $Sqlharness mcp serve $Profile --input-root $inputRoot 2>$null | Out-Null
+        & $grok.Source mcp add --scope project acceptance $python -- -I $tap $logPath $clientHome $Sqlharness mcp serve --targets $Target --input-root $inputRoot 2>$null | Out-Null
         # Only trust the scratch folder when the project config landed inside it;
         # otherwise stop rather than trusting a different folder.
         if (Test-Path -LiteralPath (Join-Path $grokProject '.grok/config.toml') -PathType Leaf) {

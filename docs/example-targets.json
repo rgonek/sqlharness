@@ -1,32 +1,68 @@
 {
-  "prod-eu": {
-    "server": "contoso.database.windows.net",
-    "database": "contoso-{tenant}-{env}",
-    "vars": {
-      "tenant": "^[a-z0-9]{3,20}$",
-      "env": "^(dev|test|uat)$"
+  "connections": {
+    "local-sql": {
+      "platform": "sqlserver",
+      "server": "localhost,14335",
+      "auth": "sql",
+      "sqlUser": "sa",
+      "passwordEnvVar": "SQLHARNESS_PLAYGROUND_PASSWORD",
+      "trustServerCertificate": true
     },
-    "auth": "ad-default"
+    "local-pg": {
+      "platform": "postgres",
+      "server": "localhost,5433",
+      "auth": "sql",
+      "sqlUser": "postgres",
+      "passwordEnvVar": "SQLHARNESS_PG_PLAYGROUND_PASSWORD",
+      "trustServerCertificate": true
+    },
+    "uat-sql": {
+      "platform": "sqlserver",
+      "server": "contoso-uat.database.windows.net",
+      "auth": "ad-default"
+    },
+    "uat-pg": {
+      "platform": "postgres",
+      "server": "pg.contoso.example,5432",
+      "auth": "sql",
+      "sqlUser": "sqlharness_reader",
+      "passwordEnvVar": "SQLHARNESS_UAT_PG_PASSWORD",
+      "sslMode": "verify-full"
+    },
+    "prod-sql": {
+      "platform": "sqlserver",
+      "server": "contoso-prod.database.windows.net",
+      "auth": "azure-cli"
+    },
+    "prod-fabric": {
+      "platform": "fabric",
+      "server": "contoso.datawarehouse.fabric.microsoft.com",
+      "auth": "ad-default"
+    }
   },
-  "local-pg": {
-    "engine": "postgres",
-    "server": "localhost,5433",
-    "database": "pagila",
-    "vars": {},
-    "auth": "sql",
-    "sqlUser": "postgres",
-    "passwordEnvVar": "SQLHARNESS_PG_PLAYGROUND_PASSWORD",
-    "trustServerCertificate": true
+  "environments": {
+    "local": { "protection": "open" },
+    "uat": { "protection": "open", "policy": { "maxConcurrency": 4 } },
+    "prod": { "protection": "guarded" }
   },
-  "remote-pg": {
-    "engine": "postgres",
-    "server": "db.example.test,5432",
-    "database": "appdb",
-    "vars": {},
-    "auth": "sql",
-    "sqlUser": "sqlharness",
-    "passwordEnvVar": "SQLHARNESS_PG_PASSWORD",
-    "trustServerCertificate": false,
-    "sslMode": "verify-full"
+  "targets": {
+    "local/adventure": {
+      "connection": "local-sql",
+      "database": "AdventureWorks2022",
+      "policy": { "mutations": { "mode": "operator", "writer": { "sameAsReader": true } } }
+    },
+    "local/pg": { "connection": "local-pg", "database": "pagila" },
+    "uat/tenant/{country}/{tenant}": {
+      "connection": "uat-sql",
+      "database": "contoso-{country}-{tenant}",
+      "vars": { "country": "pl|ro|bg", "tenant": "[a-z0-9]{3,20}" }
+    },
+    "uat/reports": { "connection": "uat-pg", "database": "reports" },
+    "prod/logs": {
+      "connection": "prod-sql",
+      "database": "contoso-logs",
+      "policy": { "maxQueryTimeoutSeconds": 15 }
+    },
+    "prod/warehouse": { "connection": "prod-fabric", "database": "sales" }
   }
 }

@@ -351,7 +351,7 @@ Describe 'setup-local-postgres.ps1' {
         $callText | Should Match 'postgres:16'
         $result.Output | Should Not Match ([regex]::Escape($script:FixturePassword))
         $result.Output | Should Match 'local-pg'
-        $result.Output | Should Match '"engine": "postgres"'
+        $result.Output | Should Match '"platform": "postgres"'
     }
 
     It 'reuses a compatible running container' {

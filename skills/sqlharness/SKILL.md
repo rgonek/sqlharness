@@ -7,14 +7,16 @@ description: "Use when collecting SQL Server, Azure SQL or PostgreSQL query and 
 
 ## Prepare
 
-Keep the requested profile and variables; request-scoped MCP's allowlist permits profile switches, but changing variables needs a new request. Discover arguments and limits through installed tool schemas or CLI help. Read capabilities when the connection's configuration is unknown; reuse it until reconnect or restart. Capabilities also reports mutation policy; CLI `capabilities <profile> --json` (`engineGuidance`) and MCP tool descriptions carry the engine's setup and safety rules; follow them instead of assuming another engine's.
+Every call names one complete target address such as `uat/tenant/pl/acme`; its first segment is the environment. List targets before the first use with MCP `sqlharness_capabilities` or CLI `sqlharness targets list --json`, fill in every `{variable}`, and use only an operation listed in the target's `can`. Keep the requested environment and variable values; changing either needs a new user request. After an unknown-target error, correct the address within the same environment or ask.
+
+Read `engineGuidance` before writing platform-specific SQL or setup: pass `target` to MCP capabilities, or the address to the CLI command below. Discover arguments through installed tool schemas or CLI help.
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness capabilities <profile> --json
+sqlharness capabilities <target> --json
 ```
 
-Execute once the target and required inputs are resolved, using parameters and query shapes that match the application. Pass application TVPs and lists as typed parameters instead of filling inline table variables in the measured batch; check capabilities and tool schemas for supported kinds and limits.
+Execute once the target and required inputs are resolved, check that the `target` echoed in the MCP result is the one you meant, using parameters and query shapes that match the application. Pass application TVPs and lists as typed parameters instead of filling inline table variables in the measured batch; check capabilities and tool schemas for supported kinds and limits.
 
 ## Read evidence
 
@@ -42,7 +44,7 @@ Answer the user's question with the target, covered cases, verdict and relevant 
 
 ## Boundaries
 
-Stop and report tool unavailability, authentication/access failure, target mismatch or SQL safety rejection. Read error details; retry only a clear SQL/argument error corrected within the same read-only scope. Ambiguous rejections, timeouts and cancellations require a report before further execution. Keep rejected work stopped rather than switching transports or creating persistent helpers.
+Stop and report tool unavailability, authentication/access failure, target mismatch, `target_changed`, `target_policy_denied`, invalid operator files or SQL safety rejection. On `busy` for a read or benchmark, wait for running work and retry. Read error details; retry only a clear SQL/argument error corrected within the same read-only scope. Ambiguous rejections, timeouts and cancellations require a report before further execution. Keep rejected work stopped rather than switching transports or creating persistent helpers.
 
 For persistent writes, use `mutation` in the CLI or `sqlharness_mutation` in MCP. The dashboard broker's policy decides whether to reject, request operator approval, or run eligible DML. When approval is required, a form-capable MCP client prompts the operator; otherwise use the dashboard prompt. Only the operator supplies the decision. If the mutation result is anything other than `success`, stop and report its status; do not retry it or switch transports. Session-local preparation needs no persistent-write approval.
 

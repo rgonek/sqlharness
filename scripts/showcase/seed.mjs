@@ -53,7 +53,7 @@ db.exec('BEGIN');
 for (const attempt of comparisons) {
   insert('operations', { id: attempt.id, session_id: 1, operation: 'compare', host_pid: process.pid,
     started_at: stamp(attempt.minutes), updated_at: stamp(attempt.minutes), finished_at: stamp(attempt.minutes), status: 'succeeded', exit_code: 0,
-    duration_ms: (versions[attempt.before].elapsed + versions[attempt.after].elapsed) * 8, profile: 'demo', engine: 'sqlserver', server: 'demo.invalid', database: 'NorthwindDemo',
+    duration_ms: (versions[attempt.before].elapsed + versions[attempt.after].elapsed) * 8, profile: 'dev/demo', engine: 'sqlserver', server: 'demo.invalid', database: 'NorthwindDemo',
     result_sets: 1, rows_returned: 120, sql_hash: hash(attempt.before), candidate_sql_hash: hash(attempt.after), sql_text: sql[attempt.before], candidate_sql_text: sql[attempt.after],
     compare_subject: 'annual-sales', compare_scope: 'whole', conditions_json: JSON.stringify(conditions), conditions_fingerprint: conditions.fingerprint, measurement_fingerprint: conditions.measurementFingerprint,
     summary_json: JSON.stringify({ kind: 'compare', comparison: 'Ordered', resultsEquivalent: true, regression: { verdict: 'pass', reasons: [] }, cases: [{ caseId: '0', caseLabel: cases[0].label, equivalence: { mode: 'Ordered', equivalent: true }, regression: { verdict: 'pass', reasons: [] } }] }) });
@@ -80,7 +80,7 @@ for (const attempt of comparisons) {
   }
 }
 insert('operations', { id: 2, session_id: 1, operation: 'compare', host_pid: process.pid, started_at: stamp(17), updated_at: stamp(16.5), finished_at: stamp(16.5), status: 'failed', exit_code: 1,
-  duration_ms: 30000, profile: 'demo', engine: 'sqlserver', server: 'demo.invalid', database: 'NorthwindDemo', sql_hash: hash(1), candidate_sql_hash: 'sha256:demo-discarded-attempt',
+  duration_ms: 30000, profile: 'dev/demo', engine: 'sqlserver', server: 'demo.invalid', database: 'NorthwindDemo', sql_hash: hash(1), candidate_sql_hash: 'sha256:demo-discarded-attempt',
   sql_text: sql[1], candidate_sql_text: '-- Demo: discarded join experiment', compare_subject: 'annual-sales', compare_scope: 'whole', error_kind: 'timeout', error_message: 'Demo data: discarded join experiment exceeded the 30-second timeout.' });
 insert('operation_annotations', { operation_id: 2, agent_label_initial: 'Join experiment timed out', agent_label: 'Join experiment timed out', agent_keep: 0, updated_at: stamp(16.5) });
 db.exec('COMMIT');
@@ -88,6 +88,6 @@ const integrity = db.prepare('PRAGMA integrity_check').get().integrity_check;
 if (integrity !== 'ok' || db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('Demo journal integrity check failed.');
 db.close();
 fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ journal: { enabled: true, storeSensitive: true, operationAnnotations: true, retention: { enabled: false } }, dashboard: { port, autoStart: false, agentTranscripts: { enabled: false } }, mutations: { defaultMode: 'never' } }, null, 2));
-fs.writeFileSync(path.join(home, 'targets.json'), JSON.stringify({ demo: { server: 'demo.invalid', database: 'NorthwindDemo', auth: 'integrated', engine: 'sqlserver', vars: {}, environment: 'dev' } }, null, 2));
+fs.writeFileSync(path.join(home, 'targets.json'), JSON.stringify({ connections: { demo: { platform: 'sqlserver', server: 'demo.invalid', auth: 'integrated' } }, environments: { dev: { protection: 'open' } }, targets: { 'dev/demo': { connection: 'demo', database: 'NorthwindDemo' } } }, null, 2));
 fs.writeFileSync(path.join(home, 'seed-evidence.json'), JSON.stringify({ source: 'synthetic showcase; no SQL executed', schemaVersion, sessions: 1, operations: 4, measuredVersions: 3, cases: 1, runs: 7 }, null, 2));
 console.log(JSON.stringify({ home, port, integrity, sessions: 1, operations: 4 }));

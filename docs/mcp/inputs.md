@@ -4,7 +4,7 @@
 
 Inline input works without filesystem access. File input requires an absolute path lexically under an `--input-root` directory frozen at startup. UNC and network paths are rejected, and each file is opened once with a bounded read. The reader does not resolve links or reparse points, reject alternate data streams, or detect same-user replacement while reading: the roots scope caller-supplied paths, while the same OS user can read or change filesystem entries directly.
 
-`sqlharness_capabilities` discloses the configured input roots in both modes, so a caller can find a permitted location without reading client configuration:
+`sqlharness_capabilities` discloses the configured input roots, so a caller can find a permitted location without reading client configuration:
 
 - `inputRoots`: a page of the normalized absolute roots, in configured order. An empty array means file inputs are disabled (no `--input-root` was configured); pass content inline instead.
 - `inputRootCount`: the total number of configured roots.

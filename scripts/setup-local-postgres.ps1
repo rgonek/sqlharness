@@ -335,19 +335,21 @@ function Restore-Pagila {
 
 function Write-ManualProfileHint {
     Write-SetupInfo ''
-    Write-SetupInfo 'Merge this profile into ~/.sqlharness/targets.json manually (the script never writes that file):'
+    Write-SetupInfo 'Merge these entries into ~/.sqlharness/targets.json manually (the script never writes that file):'
     Write-SetupInfo @'
 {
-  "local-pg": {
-    "engine": "postgres",
-    "server": "localhost,5433",
-    "database": "pagila",
-    "vars": {},
-    "auth": "sql",
-    "sqlUser": "postgres",
-    "passwordEnvVar": "SQLHARNESS_PG_PLAYGROUND_PASSWORD",
-    "trustServerCertificate": true
-  }
+  "connections": {
+    "local-pg": {
+      "platform": "postgres",
+      "server": "localhost,5433",
+      "auth": "sql",
+      "sqlUser": "postgres",
+      "passwordEnvVar": "SQLHARNESS_PG_PLAYGROUND_PASSWORD",
+      "trustServerCertificate": true
+    }
+  },
+  "environments": { "local": { "protection": "open" } },
+  "targets": { "local/pg": { "connection": "local-pg", "database": "pagila" } }
 }
 '@
 }

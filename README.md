@@ -19,7 +19,7 @@ SQLHarness helps engineers and coding agents compare query performance, check re
 
 Free and open source under the [MIT license](LICENSE). Release binaries include the .NET runtime. The dashboard runs locally.
 
-[Install](#install-a-release-binary) · [Quick start](#quick-start) · [MCP](#mcp-over-local-stdio) · [Commands](#commands) · [Safety](#safety-contract) · [Dashboard](#dashboard) · [Development](#development)
+[Install](#install-a-release-binary) · [Quick start](#quick-start) · [Targets](#targets) · [MCP](#mcp-over-local-stdio) · [Commands](#commands) · [Safety](#safety-contract) · [Dashboard](#dashboard) · [Development](#development)
 
 ## See an optimization from start to finish
 
@@ -35,14 +35,14 @@ To explore this same synthetic session locally without a database connection, fo
 
 ## Try one comparison
 
-After [installing SQLHarness](#install-a-release-binary) and creating your target profile from [the example](docs/example-targets.json), compare two files containing read-only SQL:
+After [installing SQLHarness](#install-a-release-binary) and describing your databases in `targets.json` from [the example](docs/example-targets.json), compare two files containing read-only SQL:
 
 ```powershell
-sqlharness compare local --subject annual-sales --scope whole --baseline before.sql --candidate after.sql --compare-results multiset --repeat 7 --json-summary
+sqlharness compare local/adventure --subject annual-sales --scope whole --baseline before.sql --candidate after.sql --compare-results multiset --repeat 7 --json-summary
 sqlharness dashboard
 ```
 
-Replace `local` with your configured profile name and supply any variables required by that profile. SQLHarness measures both versions and checks result equivalence for the tested inputs. Review the measurements, result checks, and policy outcome together in the output or dashboard; equivalence for tested inputs is not a proof for every possible input.
+Replace `local/adventure` with the address of a configured [target](#targets). SQLHarness measures both versions and checks result equivalence for the tested inputs. Review the measurements, result checks, and policy outcome together in the output or dashboard; equivalence for tested inputs is not a proof for every possible input.
 
 Using a coding agent? See [MCP setup](#mcp-over-local-stdio) and the bundled [SQLHarness skill](skills/sqlharness/SKILL.md).
 
@@ -70,17 +70,17 @@ For Linux/macOS, verify the downloaded archive with the checksum utility availab
 
 ## Quick start
 
-Create `~/.sqlharness/targets.json` from [docs/example-targets.json](docs/example-targets.json), replacing the example server and database template with your own closed target definition. The example uses the `prod-eu` profile with required `tenant` and `env` variables.
+Create `~/.sqlharness/targets.json` from [docs/example-targets.json](docs/example-targets.json), replacing the example servers and databases with your own ([Targets](#targets) explains the format). The commands below use the target `uat/tenant/{country}/{tenant}` from that file.
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness watch prod-eu --var tenant=acme --var env=uat --file .\queries\progress.sql --param target:int=1000 --until "Imported >= 1000" --interval 30 --max-duration 45m --json
-sqlharness snapshot prod-eu --var tenant=acme --var env=uat --file .\queries\coverage.sql --name before-import --json
-sqlharness snapshot prod-eu --var tenant=acme --var env=uat --file .\queries\coverage.sql --name before-import --diff --json
-sqlharness query prod-eu --var tenant=acme --var env=uat --file .\queries\orders.sql --param customerId:int=42 --json
-sqlharness measure prod-eu --var tenant=acme --var env=uat --query .\queries\orders.sql --repeat 5 --json
-sqlharness compare prod-eu --var tenant=acme --var env=uat --subject orders-report --scope whole --baseline .\queries\before.sql --candidate .\queries\after.sql --repeat 5 --json
-sqlharness compare prod-eu --var tenant=acme --var env=uat --subject orders-report --scope whole --baseline .\queries\before.sql --candidate .\queries\after.sql --compare-results multiset --repeat 5 --json-summary
+sqlharness watch uat/tenant/pl/acme --file .\queries\progress.sql --param target:int=1000 --until "Imported >= 1000" --interval 30 --max-duration 45m --json
+sqlharness snapshot uat/tenant/pl/acme --file .\queries\coverage.sql --name before-import --json
+sqlharness snapshot uat/tenant/pl/acme --file .\queries\coverage.sql --name before-import --diff --json
+sqlharness query uat/tenant/pl/acme --file .\queries\orders.sql --param customerId:int=42 --json
+sqlharness measure uat/tenant/pl/acme --query .\queries\orders.sql --repeat 5 --json
+sqlharness compare uat/tenant/pl/acme --subject orders-report --scope whole --baseline .\queries\before.sql --candidate .\queries\after.sql --repeat 5 --json
+sqlharness compare uat/tenant/pl/acme --subject orders-report --scope whole --baseline .\queries\before.sql --candidate .\queries\after.sql --compare-results multiset --repeat 5 --json-summary
 sqlharness plan .\artifacts\orders.sqlplan --json
 ```
 
@@ -92,7 +92,7 @@ Compare context identifies the optimization target (`--subject`) and the tested 
 
 `measure` also accepts optional `--subject` and `--scope` labels (and the matching optional MCP fields), even when `compare.requireContext` is enabled. Supply them when that observation belongs to an optimization subject; they are validated like compare context and identify the measured SQL version. A measure without a subject remains a benchmark operation but is not assigned a version in Optimization.
 
-When `compare.requireContext` is disabled, MCP hides and rejects the compare tool's textual `subject` and `scope` fields; a request-scoped `target` remains required to select the database. The measure tool keeps its optional context fields available independently of that compare policy.
+When `compare.requireContext` is disabled, MCP hides and rejects the compare tool's textual `subject` and `scope` fields. The measure tool keeps its optional context fields available independently of that compare policy.
 
 The dashboard assigns `v0`, `v1`, and later labels to distinct SQL hashes within one `(sessionId, subject, scope)` group, in first-seen order, counting both measured SQL and compare baseline/candidate SQL. Only successful attempts with usable recorded measurements introduce versions; failed attempts remain inspectable without supplying comparison evidence. The labels identify SQL content within that group, and reserved or retained labels can leave numbering gaps. Choosing a winning version or proving that a fragment is equivalent to the whole query requires separate evidence. Numbering uses the full retained journal history before filtering or paging. Journal retention can remove earlier observations, so version numbers may change after history expires; the dashboard shows retained history only.
 
@@ -100,8 +100,7 @@ The dashboard assigns `v0`, `v1`, and later labels to distinct SQL hashes within
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness compare prod-eu `
-  --var tenant=acme --var env=uat `
+sqlharness compare uat/tenant/pl/acme `
   --subject orders-report --scope whole `
   --baseline .\before.sql `
   --candidate .\after.sql `
@@ -137,7 +136,7 @@ Split work into separate invocations; for `measure` and `compare`, put preparati
 <details>
 <summary>Parameter types and binding details</summary>
 
-Supported `--param` types (culture-invariant; date/time values use ISO 8601; `sqlharness capabilities <profile> --json` lists the set for that profile's engine):
+Supported `--param` types (culture-invariant; date/time values use ISO 8601; `sqlharness capabilities <target> --json` lists the set for that target's platform):
 
 `nvarchar`, `nvarchar(max)`, `nvarchar(n)`, `varchar`, `varchar(max)`, `varchar(n)`, `char`, `char(n)`, `nchar`, `nchar(n)`, `int`, `bigint`, `smallint`, `tinyint`, `bit`, `decimal`, `decimal(p,s)`, `numeric`, `numeric(p,s)`, `float`, `real`, `money`, `smallmoney`, `date`, `time`, `datetime`, `datetime2`, `smalldatetime`, `datetimeoffset`, `uniqueidentifier`, `varbinary`, `varbinary(max)`, `varbinary(n)`, `binary(n)`, `hierarchyid`, `geography`, `geometry`
 
@@ -158,7 +157,7 @@ Notes:
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness measure prod-eu --var tenant=acme --var env=uat `
+sqlharness measure uat/tenant/pl/acme `
   --query .\queries\orders.sql `
   --param asOf:datetime2=2026-07-29T12:00:00 `
   --param amount:decimal(19,4)=1234.5600 `
@@ -167,72 +166,114 @@ sqlharness measure prod-eu --var tenant=acme --var env=uat `
 
 </details>
 
+### Targets
+
+A target is one database, addressed as `<environment>/<name>` with optional variables. `~/.sqlharness/targets.json` has three parts:
+
+```json
+{
+  "connections": {
+    "uat-sql": { "platform": "sqlserver", "server": "contoso-uat.database.windows.net", "auth": "ad-default" },
+    "prod-sql": { "platform": "sqlserver", "server": "contoso-prod.database.windows.net", "auth": "azure-cli" }
+  },
+  "environments": {
+    "uat": { "protection": "open" },
+    "prod": { "protection": "guarded" }
+  },
+  "targets": {
+    "uat/tenant/{country}/{tenant}": {
+      "connection": "uat-sql",
+      "database": "contoso-{country}-{tenant}",
+      "vars": { "country": "pl|ro|bg", "tenant": "[a-z0-9]{3,20}" }
+    },
+    "prod/logs": { "connection": "prod-sql", "database": "contoso-logs", "policy": { "maxQueryTimeoutSeconds": 15 } }
+  }
+}
+```
+
+- `connections` hold `platform` (`sqlserver`, `fabric` or `postgres`), `server`, `auth`, and the optional `sqlUser`, `passwordEnvVar`, `trustServerCertificate`, `sslMode` and `rootCertificate`.
+- `environments` hold `protection` and an optional default `policy`. The first segment of every target address must be one of these names, written literally. It can never be a variable, so no variable value can move a call to another environment.
+- `targets` name a connection and a database template. Each `{variable}` in the address needs a regular expression in `vars`; it must match the whole value.
+
+Commands take the complete address with values filled in, for example `uat/tenant/pl/acme`. There is no `--var` option. An unknown address suggests close matches from the same environment only.
+
+`policy` sets what a target may do. A value on the target wins over the same value on its environment:
+
+| Field | Meaning |
+| --- | --- |
+| `mutations` | `"never"`, or an object with `mode` (`never`, `operator`, `yolo`), `writer` and `acknowledgeProductionYolo` ([Mutations](#mutations)). |
+| `maxQueryTimeoutSeconds`, `maxOperationSeconds` | Upper limits for one SQL command and for the whole operation. |
+| `maxConcurrency` | Operations that may run at once on the connection, 1 to 64. Replaces `concurrency.maxPerConnection` from `config.json`. |
+| `allowedOperations` | Replaces the inherited list of `query`, `snapshot`, `watch`, `measure`, `compare`, `mutation`. |
+| `deniedOperations` | Removes operations from the list. |
+
+A `guarded` environment starts without `measure` and `compare`, with mutations set to `never`, a 30-second query limit and a 120-second operation limit. Set a `policy` to loosen it. An operation also needs platform support: Fabric has no `measure` or `compare`. A refused operation exits `2` with `target_policy_denied` before connecting.
+
+List the targets, or convert a file written by an earlier version:
+
+<!-- docs-sync:example -->
+```powershell
+sqlharness targets list
+sqlharness targets migrate --dry-run
+sqlharness targets migrate --environment sales-db=uat
+```
+
+`targets migrate` converts the profile format once and keeps the original as `targets.json.legacy.bak`. It refuses, and writes nothing, when a profile has a variable that selects an environment: split that profile into one profile per environment first. Pass `--environment <profile>=<environment>` for a profile that does not declare one. Names such as `prod` and `staging` become `guarded`; the command lists what that changes. Older formats are not read by any other command.
+
 ### PostgreSQL engine notes
 
-- Profiles may set `"engine": "postgres"`. Omitted `engine` means SQL Server. Use `--engine postgres` only with `--unsafe-direct`.
+- Set `"platform": "postgres"` on the connection. Use `--engine postgres` only with `--unsafe-direct`.
 - Postgres auth is `sql` only (`sqlUser` + `passwordEnvVar`). `ad-default` / `azure-cli` / `integrated` are rejected (exit 2). Password values stay in the environment variable.
 - Every non-approved PostgreSQL command runs in its own `READ ONLY` transaction. PostgreSQL rejects persistent table and sequence writes there (SQLSTATE `25006`, reported as safety exit `2`); this includes writes reached through user functions. PostgreSQL `TEMP` setup is the exception: it runs outside that wrapper under the existing static visible-effects and temp-target checks, so `nextval` and `setval` remain denied in setup. That does not inspect a user-defined function body: a setup `SELECT` can execute a persistent-writing function. Review setup SQL and use a least-privilege setup role; this is not a guarantee that every setup effect is rejected. Query and measured commands use the per-command read-only transaction. The transaction does not contain every administrative or external effect. SQLHarness explicitly denies known residual calls such as statistics resets, promotion and backup operations, but cannot prove arbitrary user functions harmless; use a least-privilege database role to limit their other effects. PostgreSQL `measure` / `compare` timings use server `EXPLAIN` planning plus execution time, so they do not include the client-side transaction-wrapper cost.
-- A session is refused before any classified SQL runs when the server does not report `standard_conforming_strings = on`: `on` in any casing is the only accepted value, and a missing parameter is refused as well. The rejection is a safety exit `2` with the fixed message `PostgreSQL standard_conforming_strings must be on; SQLHarness classifies SQL under standard string rules.` The offline classifier parses SQL under standard string rules (a backslash inside `'...'` is an ordinary character), so a server configured with the parameter off could read one accepted statement as a different statement sequence, past the `READ ONLY` transaction above. The setting is reported by the server on every connection, so the check costs no round trip. There is no profile field that relaxes it; change the role or database default on the server.
-- Omitted `sslMode` and `rootCertificate` keep the historical mapping, and a successful report sets `target.transportPolicy` to `legacy`: `trustServerCertificate: true` maps to Npgsql `SslMode=Disable`, `false` maps to `SslMode=Require`. An explicit `sslMode` of `verify-full`, `verify-ca`, `require`, or `disable` is authoritative. A mode that contradicts `trustServerCertificate` is rejected (`true` agrees only with `disable`; `false` agrees with `require` and the verifying modes). `rootCertificate` is accepted only with `verify-full` or `verify-ca` and must be a readable certificate file. SQL Server profiles that set either field are rejected. `--ssl-mode` and `--root-certificate` are direct options (`--unsafe-direct` only). New remote examples use `verify-full`, and a remote server should do so as well: authentication happens during the handshake, before the identity reported below is known, so `require` and `disable` expose the credential and the result data to a man-in-the-middle; `verify-ca` is the fallback when the endpoint name cannot be matched against the certificate. Details: `docs/superpowers/specs/2026-09-26-postgres-transport-policy.md`.
-- Both engines report the server identity observed on the connected session (`SERVERPROPERTY('ServerName')` for SQL Server and `inet_server_addr()` for Postgres). That value is informational; it is not compared with the profile host. TLS certificate validation authenticates the endpoint: use `trustServerCertificate: false` for SQL Server and `sslMode: verify-full` for Postgres when hostname verification is required. Both engines still require the observed database name to equal the resolved database with exact ordinal comparison; this is the only connected-target mismatch that returns exit 4.
+- A session is refused before any classified SQL runs when the server does not report `standard_conforming_strings = on`: `on` in any casing is the only accepted value, and a missing parameter is refused as well. The rejection is a safety exit `2` with the fixed message `PostgreSQL standard_conforming_strings must be on; SQLHarness classifies SQL under standard string rules.` The offline classifier parses SQL under standard string rules (a backslash inside `'...'` is an ordinary character), so a server configured with the parameter off could read one accepted statement as a different statement sequence, past the `READ ONLY` transaction above. The setting is reported by the server on every connection, so the check costs no round trip. There is no connection field that relaxes it; change the role or database default on the server.
+- Omitted `sslMode` and `rootCertificate` keep the historical mapping, and a successful report sets `target.transportPolicy` to `legacy`: `trustServerCertificate: true` maps to Npgsql `SslMode=Disable`, `false` maps to `SslMode=Require`. An explicit `sslMode` of `verify-full`, `verify-ca`, `require`, or `disable` is authoritative. A mode that contradicts `trustServerCertificate` is rejected (`true` agrees only with `disable`; `false` agrees with `require` and the verifying modes). `rootCertificate` is accepted only with `verify-full` or `verify-ca` and must be a readable certificate file. SQL Server connections that set either field are rejected. `--ssl-mode` and `--root-certificate` are direct options (`--unsafe-direct` only). New remote examples use `verify-full`, and a remote server should do so as well: authentication happens during the handshake, before the identity reported below is known, so `require` and `disable` expose the credential and the result data to a man-in-the-middle; `verify-ca` is the fallback when the endpoint name cannot be matched against the certificate. Details: `docs/superpowers/specs/2026-09-26-postgres-transport-policy.md`.
+- Both engines report the server identity observed on the connected session (`SERVERPROPERTY('ServerName')` for SQL Server and `inet_server_addr()` for Postgres). That value is informational; it is not compared with the configured host. TLS certificate validation authenticates the endpoint: use `trustServerCertificate: false` for SQL Server and `sslMode: verify-full` for Postgres when hostname verification is required. Both engines still require the observed database name to equal the resolved database with exact ordinal comparison; this is the only connected-target mismatch that returns exit 4.
 - `measure` / `compare` time a single EXPLAIN-able statement via `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`. Result equivalence uses an unmeasured sidecar SELECT. `CpuTimeMs` is `0`; `logicalReads` are shared/local buffer hits+reads; `missingIndexes` is empty.
 
 ```json
 {
   "local-pg": {
-    "engine": "postgres",
+    "platform": "postgres",
     "server": "localhost,5433",
-    "database": "pagila",
-    "vars": {},
     "auth": "sql",
     "sqlUser": "postgres",
     "passwordEnvVar": "SQLHARNESS_PG_PLAYGROUND_PASSWORD",
     "trustServerCertificate": true
   },
   "remote-pg": {
-    "engine": "postgres",
+    "platform": "postgres",
     "server": "db.example.test,5432",
-    "database": "appdb",
-    "vars": {},
     "auth": "sql",
     "sqlUser": "sqlharness",
     "passwordEnvVar": "SQLHARNESS_PG_PASSWORD",
-    "trustServerCertificate": false,
     "sslMode": "verify-full"
   }
 }
 ```
 
-`local-pg` leaves the new fields absent, so it stays on the legacy `Disable` mapping. `remote-pg` uses `verify-full` and omits `rootCertificate`, so the example file loads without a certificate on disk and Npgsql uses its default trust store. Add `rootCertificate` only when that file exists; a missing path rejects the whole profile file.
+These are two `connections` entries. `local-pg` leaves `sslMode` absent, so it stays on the legacy `Disable` mapping. `remote-pg` uses `verify-full` and omits `rootCertificate`, so the file loads without a certificate on disk and Npgsql uses its default trust store. Add `rootCertificate` only when that file exists; a missing path rejects the whole targets file.
 
 ### Microsoft Fabric SQL endpoints
 
-- Microsoft Fabric SQL endpoints (`*.datawarehouse.fabric.microsoft.com`, such as `example.datawarehouse.fabric.microsoft.com`) use the default SQL Server engine (`engine` omitted) with `auth: "ad-default"` or `"azure-cli"`. SQLHarness detects Fabric automatically from the target host suffix (including optional `tcp:` prefix and `,port` suffix); lookalike hosts such as `x.datawarehouse.fabric.microsoft.com.example.org` do not match.
+- Microsoft Fabric SQL endpoints (`*.datawarehouse.fabric.microsoft.com`, such as `example.datawarehouse.fabric.microsoft.com`) use `"platform": "fabric"` with `auth: "ad-default"` or `"azure-cli"`. A `sqlserver` connection to such a host is treated as Fabric too: SQLHarness checks the host suffix (including optional `tcp:` prefix and `,port` suffix); lookalike hosts such as `x.datawarehouse.fabric.microsoft.com.example.org` do not match.
 - Supported commands: `query` (including `--param`, `--file`, and row limits), `snapshot`, and `watch`. `mutation` remains subject to the normal mutation policy (note that Lakehouse SQL Analytics Endpoints are read-only on the server).
 - Unsupported on Fabric: `measure`, `compare` (including `--matrix` and parameter sets), and table-valued parameters (`kind: "tvp"`) fail before connecting with a clear error because SQLHarness benchmarking and TVP catalog lookups are not supported on Fabric SQL endpoints.
 - Session cleanup: Fabric rejects SQL Server cursor-cleanup T-SQL (`sys.sp_cursor_list`, `@@FETCH_STATUS`). After each logical batch on Fabric, SQLHarness rolls back any open transaction using `@@TRANCOUNT`; Fabric connections disable client pooling (`Pooling=false`) and clear the pool on disposal so session state cannot leak into later operations.
 
 ## MCP over local stdio
 
-The CLI distribution also includes an MCP server for one local stdio client per process. Fixed-profile mode freezes one profile at startup:
+The CLI distribution also includes an MCP server for one local stdio client per process. Name the targets it may use, as addresses or globs, on any mix of platforms:
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness mcp serve sample-country --var tenant=example --var env=test --input-root C:\work\sqlharness-inputs
+sqlharness mcp serve --targets "uat/**" --targets "prod/logs" --input-root C:\work\sqlharness-inputs
 ```
 
-For SQL Server, you can configure an allowlist of profiles and choose a target for each tool call:
+The nine MCP tools mirror the CLI commands of the same names (`capabilities`, `query`, `mutation`, `measure`, `compare`, `watch`, `snapshot`, `plan`, `artifact`); setting `journal.operationAnnotations: true` adds a tenth MCP tool, `sqlharness_annotate`. MCP `capabilities` returns the exposed targets and the server's runtime configuration, including its active compare-context and mutation policy, while CLI `capabilities` describes commands, engines, limits and those policies. CLI `--dry-run` is MCP `dryRun: true`.
 
-<!-- docs-sync:example -->
-```powershell
-sqlharness mcp serve --request-scope --allow-profile sample-country --allow-profile sample-shared --input-root C:\work\sqlharness-inputs
-```
+`query`, `mutation`, `measure`, `compare`, `watch`, `snapshot`, and `artifact` require one `target` address per call; `plan` takes none. Every result repeats the target it used. The allowlist, input roots and process limits stay fixed while the server runs. `targets.json` and the mutation, connection, execution and concurrency settings are read for every call, so policy edits apply without a restart. If the server, database or authentication behind an address already used changes, calls to it stop with `target_changed` until the client reconnects. Tool calls run concurrently and benchmarks are not serialized ([concurrency](docs/mcp.md#concurrency-deadline-cancellation-and-progress)). SQLHarness does not register or edit client configuration. `sqlharness_capabilities` discloses the configured input roots (`inputRoots`), so callers can find where file inputs are allowed.
 
-The nine MCP tools mirror the CLI commands of the same names (`capabilities`, `query`, `mutation`, `measure`, `compare`, `watch`, `snapshot`, `plan`, `artifact`); setting `journal.operationAnnotations: true` adds a tenth MCP tool, `sqlharness_annotate`. MCP `capabilities` returns the server's runtime configuration, including its active compare-context and mutation policy, while CLI `capabilities` describes commands, engines, limits and those policies. CLI `--dry-run` is MCP `dryRun: true`.
-
-Request mode is SQL Server only: `query`, `measure`, `compare`, `watch`, `snapshot`, and `artifact` require a nested `target` with an allowlisted profile and its variables, while `capabilities` and `plan` remain target-free. The process snapshots profiles, input roots, and budgets at startup. Tool calls run concurrently and benchmarks are not serialized ([concurrency](docs/mcp.md#concurrency-deadline-cancellation-and-progress)). SQLHarness does not register or edit client configuration. `sqlharness_capabilities` discloses the configured input roots (`inputRoots`), so callers can find where file inputs are allowed.
-
-File reads require absolute paths lexically under a configured root, reject UNC paths, and honor byte caps; the reader does not resolve links or guard against changes by the same OS user. See [the MCP contract](docs/mcp.md) for both client-entry shapes, scope behavior, and limits.
+File reads require absolute paths lexically under a configured root, reject UNC paths, and honor byte caps; the reader does not resolve links or guard against changes by the same OS user. See [the MCP contract](docs/mcp.md) for the client entry, scope behavior, and limits.
 
 For output interpretation, the [tool contract](docs/mcp/tools.md) defines comparison verdicts, query and plan row fields, dry-run reports, and artifact/watch continuation behavior. The [runtime contract](docs/mcp/runtime.md) defines response and catalog budgets.
 
@@ -244,15 +285,15 @@ To enable agent labels, keep flags, and returned operation references, turn on *
 
 ## Check your configuration
 
-Check the profile's engine and limits with capabilities. Use doctor to diagnose local configuration problems. Both commands work without a database connection:
+Check a target's platform and limits with capabilities. Use doctor to diagnose local configuration problems. Both commands work without a database connection:
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness capabilities prod-eu --json
+sqlharness capabilities uat/tenant/pl/acme --json
 sqlharness doctor --json
 ```
 
-`capabilities <profile> --json` describes the commands, the output modes each command accepts (`outputModesByCommand`) and the limits, scoped to that profile's engine: its parameter types, session-temp statements, engine-only limits and an `engineGuidance` object (`query`, `setup`; `query` may be empty) with the engine's native safety and setup rules, and the engine's server-identity rule in `limits.targetIdentity.server`. It also reports the effective `limits.connectionTimeoutSeconds` and mutation mode and whether that profile has a writer configured; the global `mutations` object carries default mode, click verification, approval timeout and dashboard reachability. Without a profile it returns engine-neutral discovery and global mutation settings, and command `--help` stays engine-neutral too. Dashboard reachability means the current home has a validated live lock/PID publication; no network probe or database connection is made. Rules that hold for both engines (setup runs once per measured session, setup locals do not carry into measured SQL, comparison semantics, budgets) live in help and tool descriptions; the engine sections below are the complete reference, read only for the engine you use. It never takes `--var`; an unknown or unreadable profile returns a JSON error envelope with exit `2` (`profile_unknown`, `profile_unavailable`). `doctor --json` checks the local installation and omits accounts and environment values.
+`capabilities <target> --json` describes the commands, the output modes each command accepts (`outputModesByCommand`) and the limits, scoped to that target: its `can` list, effective limits, mutation mode and whether it has a writer, its platform's parameter types and session-temp statements, and an `engineGuidance` object (`query`, `setup`, `tableIo`, `mutation`, `rollback`) with the platform's safety and setup rules. `--platform sqlserver|fabric|postgres` gives the same platform detail without a target. The global `mutations` object carries default mode, click verification, approval timeout and dashboard reachability. Without an argument the command returns platform-neutral discovery and global settings, and command `--help` stays platform-neutral too. Dashboard reachability means the current home has a validated live lock/PID publication; no network probe or database connection is made. Rules that hold for every platform (setup runs once per measured session, setup locals do not carry into measured SQL, comparison semantics, budgets) live in help and tool descriptions; the engine sections below are the complete reference, read only for the engine you use. An unknown target or unreadable file returns a JSON error envelope with exit `2` (`unknown_target`, `target_unavailable`). `doctor --json` checks the local installation and omits accounts and environment values.
 
 `--dry-run` on `query`, `mutation`, `measure` and `compare` checks the exact invocation offline; the dry-run rule is in the [Safety contract](#safety-contract).
 
@@ -305,7 +346,7 @@ SQL Server's read-only Query path (`allowMutation=false`) and CompareSetup also 
 
 ### PostgreSQL temp target proof
 
-Session temps are native `CREATE TEMP TABLE` / `TEMPORARY`; no `#temp` translation. Persistent changes use `mutation`; classification and profile policy decide whether operator approval is required or the configured `yolo` DML rule executes immediately.
+Session temps are native `CREATE TEMP TABLE` / `TEMPORARY`; no `#temp` translation. Persistent changes use `mutation`; classification and target policy decide whether operator approval is required or the configured `yolo` DML rule executes immediately.
 
 A `DROP TABLE`, `CREATE INDEX` or `TRUNCATE` target, and every DML target on the approved mutation path, is session-local only when it is a proven current-session temp: an unqualified name recorded from `CREATE TEMP TABLE` / `SELECT INTO TEMP` in this flow, declared without `ON COMMIT DROP`, and spelled quoted or all-ASCII-unquoted in at most 63 UTF-8 bytes both where declared and where used. Any other name is never proven; quote or shorten it.
 
@@ -334,7 +375,7 @@ The CLI `measure --param-set` measures one query across 1 to 32 named parameter 
 The `parameterSets` and `parameterSetFiles` forms contain 1 to 32 sets; a matrix contains 1 to 32 values. Empty explicitly supplied collections are invalid; omitting them keeps ordinary single-query behavior. Every set must bind the same parameter names with the same declared type, size, precision and scale. Unsized declarations such as `nvarchar` may bind values with different inferred sizes. Fixed parameters combine with every set, and a set cannot repeat a fixed parameter.
 
 ```powershell
-sqlharness measure prod-eu --var tenant=acme --var env=uat --query .\queries\orders.sql --param tenant:nvarchar=acme --param-set .\sets\small.sqljson --param-set .\sets\large.sqljson --repeat 5 --json
+sqlharness measure uat/tenant/pl/acme --query .\queries\orders.sql --param tenant:nvarchar=acme --param-set .\sets\small.sqljson --param-set .\sets\large.sqljson --repeat 5 --json
 ```
 
 Each CLI `--param-set` or MCP `parameterSetFiles` file is JSON containing only `name` and `parameters`, at most 16 MiB per file and 32 MiB total raw file bytes per call. CLI `--params-json` uses the same per-file limit and shares the call-wide total with selected set files. A UTF-8 BOM, JSON comments, and trailing commas are accepted. These raw ingress bounds are separate from the unchanged 32 MiB decoded/materialized parameter limit; larger files do not authorize larger SQL parameter materialization. CLI and MCP capabilities report the two raw limits in bytes and keep the materialized limit separate. Those files are locally sensitive. SQLHarness does not copy parameter values or source paths into reports. `.sqlplan` artifacts stay locally sensitive because server plan XML may still embed parameter values; do not publish them without review.
@@ -390,12 +431,12 @@ Artifacts written before this version have no `regression`. Artifacts keep the `
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness compare prod-eu --var tenant=acme --var env=uat `
+sqlharness compare uat/tenant/pl/acme `
   --subject orders-report --scope whole `
   --baseline .\queries\before.sql --candidate .\queries\after.sql `
   --compare-results multiset --repeat 5 --json-summary
 
-sqlharness compare prod-eu --var tenant=acme --var env=uat `
+sqlharness compare uat/tenant/pl/acme `
   --subject orders-report --scope whole `
   --baseline .\queries\before.sql --candidate .\queries\after.sql `
   --compare-results ordered --compare-nullability --repeat 5 --json-summary
@@ -405,8 +446,9 @@ sqlharness compare prod-eu --var tenant=acme --var env=uat `
 
 | Command | Purpose |
 | --- | --- |
-| `capabilities` | Describe commands, engines, limits, output modes, active compare-context policy and mutation settings, offline. Pass a profile for that engine's parameter types, limits and `engineGuidance`. |
-| `doctor` | Check the local installation and profile-file availability, offline. |
+| `capabilities` | Describe commands, platforms, limits, output modes, active compare-context policy and mutation settings, offline. Pass a target or `--platform` for parameter types, limits and `engineGuidance`. |
+| `targets` | `targets list` shows the configured [targets](#targets) and what each may do; `targets migrate` converts a legacy `targets.json`. Offline. |
+| `doctor` | Check the local installation and the targets file, offline. |
 | `watch` | Poll a bounded read-only query until `--until` / `--until-unchanged` or max duration. |
 | `snapshot` | Capture or `--diff` a named canonical result under `~/.sqlharness/snapshots` (`--force` to replace). |
 | `query` | Run one bounded, classified SQL batch. `query`, `mutation`, `measure` and `compare` take `--dry-run`. |
@@ -440,14 +482,14 @@ Query projections retain the resolved database name, use CLR value aliases, omit
 
 <!-- docs-sync:example -->
 ```powershell
-sqlharness artifact 20261012T101500123Z-prod-eu-0f3c2a9d4b6e4f1a8c7d5e3b2a190876 --section summary --json
-sqlharness query prod-eu --var tenant=acme --var env=uat --file .\queries\orders.sql --output agent --max-output-bytes 8192 --max-cell-chars 256
-sqlharness watch prod-eu --var tenant=acme --var env=uat --file .\queries\progress.sql --until-unchanged 3 --output ndjson
+sqlharness artifact 20261012T101500123Z-uat-tenant-pl-acme-0f3c2a9d4b6e4f1a8c7d5e3b2a190876 --section summary --json
+sqlharness query uat/tenant/pl/acme --file .\queries\orders.sql --output agent --max-output-bytes 8192 --max-cell-chars 256
+sqlharness watch uat/tenant/pl/acme --file .\queries\progress.sql --until-unchanged 3 --output ndjson
 ```
 
 ## Safety contract
 
-Use a least-privilege reader account for each profile. The classifier and mutation flags help prevent accidental writes; database permissions enforce the account's access. A CLI agent shares the shell's environment: it can read the profile's password variable, call `az`, and run `--unsafe-direct`, so the principal's database permissions are the real boundary.
+Use a least-privilege reader account for each connection. The classifier and mutation flags help prevent accidental writes; database permissions enforce the account's access. A CLI agent shares the shell's environment: it can read a connection's password variable, call `az`, and run `--unsafe-direct`, so the principal's database permissions are the real boundary.
 
 ### SQL Server read-only session and control flow
 
@@ -478,18 +520,19 @@ Command-line parse errors return `2`. Data commands name an unrecognized option 
 | `6` | Local storage failure. |
 | `7` | `watch` reached its max duration without a stop condition. |
 | `8` | `snapshot --diff` found differences in a valid comparison. |
+| `9` | Busy: the configured concurrency limit was reached for the whole queue time. Nothing ran; retry later. |
 
 ### Closed targets
 
-Profiles in `~/.sqlharness/targets.json` define server, database template, variables, authentication, and optional `engine` (`sqlserver` default, or `postgres`). Missing, extra, or invalid variables are rejected. A different profile or variable set needs a new explicit user request. In request-scope MCP the operator's `--allow-profile` list approves switching to a listed profile for `query` and `mutation`; a different variable set still needs a new explicit user request ([docs/mcp.md](docs/mcp.md#scope-lifetime)).
+Commands reach only the databases described in `~/.sqlharness/targets.json` ([Targets](#targets)). An address with a missing, extra or invalid variable value is rejected. A different environment or different variable values need a new explicit user request; an MCP `--targets` allowlist limits what a server can reach and does not replace that request ([docs/mcp.md](docs/mcp.md#scope-lifetime)).
 
 ### Direct targets
 
-`--unsafe-direct` deliberately bypasses the closed-profile guardrail and requires `--server`, `--database`, and `--auth`. Do not mix it with a profile or `--var`. `--engine` is valid only with `--unsafe-direct` (never with a named profile).
+`--unsafe-direct` deliberately bypasses the closed-target guardrail, including its policy and concurrency limit, and requires `--server`, `--database`, and `--auth`. Do not mix it with a target address. `--engine` is valid only with `--unsafe-direct`.
 
 ### Mutations
 
-Read-only is the default. Persistent changes go through the dedicated `mutation` command or `sqlharness_mutation` MCP tool. The dashboard applies the selected profile's policy and, in `operator` mode or for risk tiers that always require review, requests operator approval for the exact batch and resolved database. MCP clients advertising form elicitation receive the prompt. The dashboard handles CLI requests, MCP clients without form support, and forms declined without a decision. The broker accepts the decision only from the assigned channel, rechecks policy and executes a consumed approval once with the profile's writer credential. A non-success result is terminal: report it and do not retry or switch transports. `never` is the default mode; `yolo` auto-executes only the `dml` tier, while `schema`, `privilege` and `opaque` still require approval. On profiles labeled `prod`, `production` or `staging`, `yolo` requires `mutations.acknowledgeProductionYolo: true`; the dashboard keeps a warning visible and history marks unasked executions. The `environment` label is static: if profile variables select both development and production systems, SQLHarness cannot infer the actual environment and the same label remains in force. This protects against agent accidents; it is not isolation from a same-user adversary. PostgreSQL TEMP setup remains an exception: a setup `SELECT` can invoke an opaque user-defined function that writes persistently without approval; review setup SQL and use least-privilege roles.
+Read-only is the default. Persistent changes go through the dedicated `mutation` command or `sqlharness_mutation` MCP tool. The dashboard applies the selected target's policy and, in `operator` mode or for risk tiers that always require review, requests operator approval for the exact batch and resolved database. MCP clients advertising form elicitation receive the prompt. The dashboard handles CLI requests, MCP clients without form support, and forms declined without a decision. The broker accepts the decision only from the assigned channel, rechecks policy and executes a consumed approval once with the target's writer credential. A non-success result is terminal: report it and do not retry or switch transports. `never` is the default mode; `yolo` auto-executes only the `dml` tier, while `schema`, `privilege` and `opaque` still require approval. On targets of a guarded environment, or of one named `prod`, `production` or `staging`, `yolo` requires `mutations.acknowledgeProductionYolo: true`; the dashboard keeps a warning visible and history marks unasked executions. The environment is the literal first segment of the address, so a variable cannot change it. This protects against agent accidents; it is not isolation from a same-user adversary. PostgreSQL TEMP setup remains an exception: a setup `SELECT` can invoke an opaque user-defined function that writes persistently without approval; review setup SQL and use least-privilege roles.
 
 The configured verification mode is `click`; MCP form decisions are relayed to the broker as operator decisions. Unsupported verification values, including `webauthn`, are rejected; WebAuthn enrollment, assertion, credential storage and recovery are deferred to [plan 078](plans/078-mutation-approval-webauthn.md).
 
@@ -521,13 +564,13 @@ It creates no raw-token emission receipt. It cannot check runtime artifact stora
 
 ### Secrets
 
-Known credentials (the profile's password and the Azure token) are replaced in every output. Other text, including SQL quoted in server errors, is shown as is. Credential-redacted operation errors are stored in the activity journal by default.
+Known credentials (the connection's password and the Azure token) are replaced in every output. Other text, including SQL quoted in server errors, is shown as is. Credential-redacted operation errors are stored in the activity journal by default.
 
 ### Artifacts
 
 Comparison artifacts, `.sqlplan` files, named snapshots under `~/.sqlharness/snapshots`, and runtime parameter material are locally sensitive because they can embed SQL text, parameter values, and result data. `snapshot --diff` never prints cell values.
 
-Keep passwords and tokens out of command-line arguments, configuration output, logs, reports, and artifacts. Store profile passwords in the environment variables named by the profile.
+Keep passwords and tokens out of command-line arguments, configuration output, logs, reports, and artifacts. Store passwords in the environment variables named by the connections. With `auth: "azure-cli"`, a process keeps the token in memory until shortly before it expires, so a long-running MCP server does not start `az` for every query.
 
 A safety rejection is a stop: narrow the operation or obtain explicit approval. A rejected setup stops execution.
 
@@ -563,6 +606,8 @@ Schema v11 adds the dashboard-written derived tables `agent_conversations`, `age
 
 Schema v14 starts a fresh journal. When SQLHarness opens a journal older than v14, it keeps the old database and any WAL/SHM files in a sibling `.v<version>-<utc>.bak` backup and creates a new journal. The old sessions, annotations (titles, notes, stars), and transcript cursors remain in that backup and are not copied into the new journal. An upgrade is refused while the older journal has pending mutation requests or is open in another process; SQLHarness continues without journaling. Older SQLHarness versions refuse to open a v14 journal.
 
+Schema v27 adds `operations.environment`, the environment of the target when the operation started. Rows written before it stay null; operation details in the dashboard show the recorded value, so a later edit of `targets.json` does not change history.
+
 `sqlharness doctor --json` reports whether the config file is present and valid, the effective journal settings, and whether the journal file exists.
 
 ```json
@@ -577,6 +622,7 @@ Schema v14 starts a fresh journal. When SQLHarness opens a journal older than v1
 {
   "connection": { "timeoutSeconds": 30 },
   "execution": { "defaultTimeoutSeconds": 30 },
+  "concurrency": { "maxPerConnection": 0, "queueSeconds": 5 },
   "journal": { "retention": { "enabled": true, "maxAgeDays": 30, "maxSizeMb": 500 } },
   "diagnostics": { "enabled": false },
   "dashboard": { "autoStart": true, "idleShutdownHours": 8 }
@@ -585,7 +631,9 @@ Schema v14 starts a fresh journal. When SQLHarness opens a journal older than v1
 
 `connection.timeoutSeconds` controls SQL Server and PostgreSQL connection establishment in seconds (1..300, default 30). It is independent of query timeouts and MCP operation budgets. The connection includes authentication performed by the database driver; Azure CLI token acquisition retains its separate existing budget. CLI capabilities reports the effective value as `limits.connectionTimeoutSeconds`; MCP capabilities reports `connectionTimeoutSeconds`.
 
-`execution.defaultTimeoutSeconds` sets the fallback SQL execution timeout in seconds (1..300, default 30) for CLI query, mutation, measure, compare, watch, and snapshot commands and their MCP tools. An explicit `--timeout` or MCP `timeout` argument takes precedence. CLI `query`, `measure`, and `compare` accept `--timeout` from 1 to 900 seconds, reported as `limits.queryTimeoutSeconds` by CLI capabilities. CLI commands read the saved setting when they start. MCP processes snapshot configuration at startup; restart `mcp serve`, reconnect its client, and call `sqlharness_capabilities` again after changing it. Capabilities reports the effective fallback as `defaultExecutionTimeoutSeconds` in both fixed and request scope. For MCP query, measure, and compare, the server operator can raise the command timeout ceiling above 300 seconds with `--max-query-timeout-seconds`. The effective ceiling appears in `processLimits.maxQueryTimeoutSeconds` and is limited by the operation budget. See [MCP startup](docs/mcp/startup.md#start) for an example.
+`execution.defaultTimeoutSeconds` sets the fallback SQL execution timeout in seconds (1..300, default 30) for CLI query, mutation, measure, compare, watch, and snapshot commands and their MCP tools. An explicit `--timeout` or MCP `timeout` argument takes precedence. CLI `query`, `measure`, and `compare` accept `--timeout` from 1 to 900 seconds, reported as `limits.queryTimeoutSeconds` by CLI capabilities. CLI commands read the saved setting when they start. MCP reads it for every call. Capabilities reports the effective fallback as `defaultExecutionTimeoutSeconds`. For MCP query, measure, and compare, the server operator can raise the command timeout ceiling above 300 seconds with `--max-query-timeout-seconds`. The effective ceiling appears in `processLimits.maxQueryTimeoutSeconds` and is limited by the operation budget. See [MCP startup](docs/mcp/startup.md#start) for an example.
+
+`concurrency.maxPerConnection` (0..64, default 0 for unlimited) caps the operations that run at once on one entry of `connections`, across all CLI and MCP processes of this home. An environment or target can set its own `policy.maxConcurrency`. A call waits up to `concurrency.queueSeconds` (0..60, default 5) and then ends with `busy` (exit `9`) without running anything. The wait is not part of the SQL timeout.
 
 See [MCP timeout troubleshooting](docs/mcp/runtime.md#troubleshoot-a-timeout) to distinguish SQL command, server operation-budget, client wait, and connection timeouts.
 
@@ -620,7 +668,7 @@ One dashboard runs per SQLHarness home; a second invocation opens the running on
 
 The token persists in an owner-only `dashboard-token` file in the SQLHarness home (delete it to rotate), so the URL is bookmarkable; open tabs show a reconnect banner and recover after a restart. The browser is opened through an owner-only `dashboard-open.html` redirect page in the SQLHarness home, so the token never appears in process arguments; the page is deleted when the dashboard stops.
 
-Activity keeps its filters in the address so you can share the selected view. Returning from a detail restores the search, expanded sessions and scroll position. Session history, Usage and profile selection retain their display settings in the current browser tab.
+Activity keeps its filters in the address so you can share the selected view. Returning from a detail restores the search, expanded sessions and scroll position. Session history, Usage and target selection retain their display settings in the current browser tab.
 
 Optimization separates result equivalence, observed IO and the recorded policy outcome. Fewer reads can still accompany a timing regression; open IO or Policy for case details. Timing labels state whether you are viewing one case median, a sum of case medians or their mean. Unknown and approximate evidence remain explicitly identified.
 
@@ -638,7 +686,7 @@ Browsers do not isolate cookies by port, so the session cookie is also sent to o
 
 Snap-confined browsers (for example Firefox or Chromium from a snap on Ubuntu) may not be allowed to open the redirect page under the hidden SQLHarness home directory; open the printed URL instead.
 
-Settings retains the optional model-price reference refresh (`POST /api/prices/refresh`); it is separate from workflow output measurements and does not produce savings estimates. The Settings page edits the operator settings in `config.json` (journal, retention, connection timeout, default SQL execution timeout and diagnostics, dashboard auto-start and idle shutdown, and agent transcript matching) and autosaves (there is no Save button; numbers apply on blur or Enter); `dashboard.port` is not editable, and enabling `journal.storeSensitive`, enabling retention, or lowering retention limits while retention is on asks for confirmation first.
+Settings retains the optional model-price reference refresh (`POST /api/prices/refresh`); it is separate from workflow output measurements and does not produce savings estimates. The Settings page edits the operator settings in `config.json` (journal, retention, connection timeout, default SQL execution timeout, concurrency limit and diagnostics, dashboard auto-start and idle shutdown, and agent transcript matching) and autosaves (there is no Save button; numbers apply on blur or Enter); `dashboard.port` is not editable, and enabling `journal.storeSensitive`, enabling retention, or lowering retention limits while retention is on asks for confirmation first.
 
 Agent transcript matching is off by default. Enable `dashboard.agentTranscripts.enabled` in `~/.sqlharness/config.json` to let the dashboard read local Claude Code and Codex metadata. A journal change is noticed through SQLite `data_version` polling while matching is enabled; matching waits for a 1.5-second debounce, then runs a targeted cycle. A full sweep still runs every 60 seconds, and each cycle reads at most 32 MiB. Claude files are read from `CLAUDE_CONFIG_DIR` (or `~/.claude`), under `projects/<encoded cwd>/`, including subagent JSONL files. Codex titles are read from `$CODEX_HOME/session_index.jsonl` (default `~/.codex/session_index.jsonl`). Codex and OpenCode operations link directly by `operations.agent_session_id`; Claude operations link when a transcript tool-use id matches the operation's `client_call_id`. No time or working-directory guesses are used to create exact links.
 
@@ -650,7 +698,7 @@ Agent Optimization combines exact members across MCP child sessions and assigns 
 
 Connection diagnostics records bounded connection and artifact metadata in the journal; it excludes credentials and target names and never stores SQL, parameter values, or tokens.
 
-Saved settings apply to new processes, so restart running `mcp serve` sessions. The Mutations settings show the global default mode, click-only verification and approval timeout. The three built-in sounds can be previewed, notifications enabled through the browser permission prompt, and sound muted or replaced by a local MP3/WAV/OGG file up to 2 MiB. Sound and custom audio stay in browser IndexedDB. Autoplay may wait for a user interaction with the page. A dashboard-channel request appears as a toast and approval view; MCP-channel requests are presented by the client and recorded in dashboard history. For dashboard requests, browser notifications and toast titles omit SQL, names and values. The approval view renders SQL and parameters as text. The Profiles page shows existing `targets.json` profiles and allows editing them on Windows; on other platforms editing is unavailable. It shows password variable names, never values. A profile can inherit the global mutation mode or override it; writer selection is independent, and an enabled mode without a writer cannot execute. Production or staging YOLO requires explicit acknowledgement, and bypasses approval only for DML. Saving changes does not activate them in already-running MCP processes: restart those servers and reconnect their clients. The dashboard reloads and rechecks target and policy before mutation execution. A failed, rejected or cancelled operation shows its reason in the operation details and status badge; legacy rows without a message show that no message is available. Error messages may quote SQL and data values.
+Running `mcp serve` sessions use saved mutation, connection, execution and concurrency settings from the next call; restart them after changing journal or compare settings. The Mutations settings show the global default mode, click-only verification and approval timeout. The three built-in sounds can be previewed, notifications enabled through the browser permission prompt, and sound muted or replaced by a local MP3/WAV/OGG file up to 2 MiB. Sound and custom audio stay in browser IndexedDB. Autoplay may wait for a user interaction with the page. A dashboard-channel request appears as a toast and approval view; MCP-channel requests are presented by the client and recorded in dashboard history. For dashboard requests, browser notifications and toast titles omit SQL, names and values. The approval view renders SQL and parameters as text. The Targets page shows the entries of `targets.json` with their environment, protection and allowed operations, and edits a target's database, variable rules and policy on Windows; on other platforms editing is unavailable. Edit connections and environments in the file. The page shows password variable names, never values. A target can inherit the mutation mode or override it; writer selection is independent, and an enabled mode without a writer cannot execute. YOLO in a protected environment requires explicit acknowledgement, and bypasses approval only for DML. Running MCP servers use a saved policy from the next call. The dashboard reloads and rechecks target and policy before mutation execution. A failed, rejected or cancelled operation shows its reason in the operation details and status badge; legacy rows without a message show that no message is available. Error messages may quote SQL and data values.
 
 The theme menu switches between system, light, and dark and is remembered per browser.
 
@@ -689,7 +737,8 @@ Examples of measured raw and emitted bytes are planned for this section, using r
 
 ## Local data
 
-- Target profiles: `~/.sqlharness/targets.json`
+- Targets: `~/.sqlharness/targets.json`
+- Concurrency slots: `~/.sqlharness/slots/` (empty lock files, created only when a limit is set)
 - Activity journal: `~/.sqlharness/data/activity.db` (locally sensitive)
 - Comparison artifacts: `~/.sqlharness/compare/`
 - Named snapshots: `~/.sqlharness/snapshots/` (sensitive result data; replace only with `snapshot --force`)
@@ -775,27 +824,30 @@ $env:SQLHARNESS_PLAYGROUND_PASSWORD = Read-Host 'Local playground password'
 
 The script creates or reuses fixed local Docker resources (`sqlharness-sql` on host port `14335`, volume `sqlharness-sql-data`) and restores `AdventureWorks2022` when that database is absent. It never edits `~/.sqlharness/targets.json`.
 
-#### Profile merge (manual CLI)
+#### Target entries (manual)
 
-Add this entry to the existing profiles in `~/.sqlharness/targets.json`:
+Add these entries to `~/.sqlharness/targets.json`:
 
 ```json
 {
-  "local-playground": {
-    "server": "localhost,14335",
-    "database": "AdventureWorks2022",
-    "vars": {},
-    "auth": "sql",
-    "sqlUser": "sa",
-    "passwordEnvVar": "SQLHARNESS_PLAYGROUND_PASSWORD",
-    "trustServerCertificate": true
-  }
+  "connections": {
+    "local-playground": {
+      "platform": "sqlserver",
+      "server": "localhost,14335",
+      "auth": "sql",
+      "sqlUser": "sa",
+      "passwordEnvVar": "SQLHARNESS_PLAYGROUND_PASSWORD",
+      "trustServerCertificate": true
+    }
+  },
+  "environments": { "local": { "protection": "open" } },
+  "targets": { "local/playground": { "connection": "local-playground", "database": "AdventureWorks2022" } }
 }
 ```
 
 If an existing `local-playground` entry has different values, review it manually before changing anything. The bootstrap script never writes this file.
 
-Keep `SQLHARNESS_PLAYGROUND_PASSWORD` set in the process that runs `sqlharness` against this profile.
+Keep `SQLHARNESS_PLAYGROUND_PASSWORD` set in the process that runs `sqlharness` against this target.
 
 #### Read-only CLI smoke checks
 
@@ -810,9 +862,9 @@ WHERE p.ListPrice > @minimumPrice
 ORDER BY p.ListPrice DESC;
 '@ | Set-Content $smokeQuery -Encoding utf8
 
-sqlharness query local-playground --file $smokeQuery --param minimumPrice:decimal=100 --json
+sqlharness query local/playground --file $smokeQuery --param minimumPrice:decimal=100 --json
 
-sqlharness measure local-playground `
+sqlharness measure local/playground `
     --query $smokeQuery `
     --param minimumPrice:decimal=100 `
     --repeat 2 `
@@ -867,9 +919,9 @@ $env:SQLHARNESS_PG_PLAYGROUND_PASSWORD = Read-Host 'Local Postgres playground pa
 .\scripts\setup-local-postgres.ps1
 ```
 
-The script creates or reuses `sqlharness-pg` on host port `5433` (volume `sqlharness-pg-data`, image `postgres:16`) and restores Pagila into database `pagila` when absent. It prints a `local-pg` profile JSON block for manual merge and never prints the password.
+The script creates or reuses `sqlharness-pg` on host port `5433` (volume `sqlharness-pg-data`, image `postgres:16`) and restores Pagila into database `pagila` when absent. It prints the `local-pg` connection and `local/pg` target for manual merge and never prints the password.
 
-Keep `SQLHARNESS_PG_PLAYGROUND_PASSWORD` set when running against `local-pg`.
+Keep `SQLHARNESS_PG_PLAYGROUND_PASSWORD` set when running against `local/pg`.
 
 #### Opt-in Postgres integration tests
 
