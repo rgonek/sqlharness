@@ -467,35 +467,35 @@ public class ResultEquivalenceTests
     }
 
     [Fact]
-    public async Task Compare_observes_cancellation_started_mid_flight()
+    public void Compare_observes_cancellation_started_mid_flight()
     {
-        // 90 baseline + 2 candidate runs x 20000 rows drawn from 10 distinct fingerprints:
-        // runs differ, so the registry holds ~1.84M row references (~15 MB) while only
-        // 10 unique fingerprints exist, leaving the 2M default budget untouched — only
-        // timing scales, never the budget. Row/run counts (not unique fingerprints) were
-        // calibrated up until a 1 ms CancelAfter is observed reliably. The test asserts
-        // only OperationCanceledException, never timing.
-        var random = new Random(1234);
-        var baseline = RandomWideRuns(random, 90);
-        var candidate = RandomWideRuns(random, 2);
+        using var source = new CancellationTokenSource();
+        var rows = new RowsCancellingOnFirstRead(source, count: 20_000);
 
-        for (var attempt = 0; attempt < 10; attempt++)
+        Assert.Throws<OperationCanceledException>(() => ResultComparer.Compare(
+            ResultComparisonMode.Multiset, [new CanonicalComparisonResult("schema", rows)], [Capture("A")], source.Token));
+
+        Assert.InRange(rows.ReadCount, 1, rows.Count - 1);
+    }
+
+    private sealed class RowsCancellingOnFirstRead(CancellationTokenSource source, int count) : IReadOnlyList<string>
+    {
+        public int Count => count;
+        public int ReadCount { get; private set; }
+
+        public string this[int index]
         {
-            using var source = new CancellationTokenSource();
-            source.CancelAfter(TimeSpan.FromMilliseconds(1));
-            try
+            get
             {
-                await Task.Run(() => ResultComparer.Compare(
-                    ResultComparisonMode.Multiset, baseline, candidate, source.Token),
-                    CancellationToken.None);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
+                ReadCount++;
+                source.Cancel();
+                return "A";
             }
         }
 
-        Assert.Fail("Compare did not observe mid-flight cancellation within 10 attempts.");
+        public IEnumerator<string> GetEnumerator() => Enumerable.Range(0, count).Select(index => this[index]).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Fact]
@@ -550,22 +550,6 @@ public class ResultEquivalenceTests
                 rows[row] = alphabet[random.Next(alphabet.Length)];
             var schema = random.Next(10) == 0 ? "other-schema" : "schema";
             runs.Add(new CanonicalComparisonResult(schema, rows));
-        }
-
-        return runs;
-    }
-
-    private static List<CanonicalComparisonResult> RandomWideRuns(Random random, int runCount)
-    {
-        const int RowsPerRun = 20000;
-        const int UniqueFingerprints = 10;
-        var runs = new List<CanonicalComparisonResult>(runCount);
-        for (var index = 0; index < runCount; index++)
-        {
-            var rows = new string[RowsPerRun];
-            for (var row = 0; row < RowsPerRun; row++)
-                rows[row] = "fp-" + random.Next(UniqueFingerprints);
-            runs.Add(new CanonicalComparisonResult("schema", rows));
         }
 
         return runs;
