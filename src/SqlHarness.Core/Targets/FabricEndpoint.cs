@@ -53,8 +53,14 @@ internal static class FabricEndpoint
     internal static bool IsFabricSqlEndpoint(ResolvedTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        return target.Engine == SqlEngine.SqlServer && IsFabricSqlEndpoint(target.Server);
+        return target.Platform == TargetPlatform.Fabric;
     }
+
+    /// <summary>Platform implied by an endpoint, for targets that name none or name plain SQL Server.</summary>
+    internal static TargetPlatform PlatformOf(SqlEngine engine, string? server) =>
+        engine == SqlEngine.Postgres ? TargetPlatform.Postgres
+        : IsFabricSqlEndpoint(server) ? TargetPlatform.Fabric
+        : TargetPlatform.SqlServer;
 
     internal static void RejectBenchmarkCommand(ResolvedTarget target, string commandName)
     {

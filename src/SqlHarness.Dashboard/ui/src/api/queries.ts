@@ -444,7 +444,7 @@ export function useClearTranscripts() {
 export function useUpdateProfile() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (request: { name: string; expectedRevision: string; profile: import("./types").TargetProfile }) => updateProfile(request),
+    mutationFn: (request: { name: string; expectedRevision: string; target: import("./types").TargetDefinition }) => updateProfile(request),
     onSuccess: data => { client.setQueryData(queryKeys.profiles(), data); void client.invalidateQueries({ queryKey: queryKeys.profiles() }) },
   })
 }

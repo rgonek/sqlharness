@@ -117,7 +117,8 @@ public static class McpResultAdapter
         var status = StatusFor(outcome, error);
         var operationRef = outcome.OperationRefEligible && outcome.Journaled && IsAnnotatableCommand(command) && !string.IsNullOrWhiteSpace(outcome.OperationRef)
             ? outcome.OperationRef : null;
-        return TryEnvelopeBytes(status, report, error, null, operationRef, out var bytes) &&
+        var target = BoundedEcho(outcome.Target);
+        return TryEnvelopeBytes(status, report, error, null, operationRef, target, out var bytes) &&
             TryBuildWithinBudget(bytes, outcome.ExitCode is not (SqlHarnessExitCode.Success or SqlHarnessExitCode.WatchMaxDuration or SqlHarnessExitCode.SnapshotDifferences), budget.MaximumBytes, out _);
     }
 
@@ -143,6 +144,7 @@ public static class McpResultAdapter
         var operationRef = outcome.OperationRefEligible && outcome.Journaled && IsAnnotatableCommand(command) && !string.IsNullOrWhiteSpace(outcome.OperationRef)
             ? outcome.OperationRef
             : null;
+        var target = BoundedEcho(outcome.Target);
 
         var redactedError = RedactError(outcome.MachineError, secrets, maximumCellCharacters, out var errorClippedFields);
         var errorOmitted = errorClippedFields.Count;
@@ -179,7 +181,7 @@ public static class McpResultAdapter
             // validation) travel raw when they fit, instead of degrading to a
             // bounded placeholder while bytes remain.
             if (projected is AgentBoundedOutput && report is not null &&
-                TryEnvelopeBytes(status, report, error, null, operationRef, out var rawBytes) &&
+                TryEnvelopeBytes(status, report, error, null, operationRef, target, out var rawBytes) &&
                 TryBuildWithinBudget(rawBytes, isError, maximumBytes, out var rawResult))
                 return rawResult;
 
@@ -189,10 +191,10 @@ public static class McpResultAdapter
             var nextCall = ArtifactNextCall(command, projected, arguments);
             var help = nextCall is null ? RecoveryHelp(command, projected, omitted) : null;
             if ((nextCall is not null || help is not null) &&
-                TryEnvelopeBytes(status, projected, error, truncation, operationRef, out var advisedBytes, help, nextCall) &&
+                TryEnvelopeBytes(status, projected, error, truncation, operationRef, target, out var advisedBytes, help, nextCall) &&
                 TryBuildWithinBudget(advisedBytes, isError, maximumBytes, out var advised))
                 return advised;
-            if (TryEnvelopeBytes(status, projected, error, truncation, operationRef, out var envelopeBytes) &&
+            if (TryEnvelopeBytes(status, projected, error, truncation, operationRef, target, out var envelopeBytes) &&
                 TryBuildWithinBudget(envelopeBytes, isError, maximumBytes, out var built))
                 return built;
         }
@@ -223,7 +225,7 @@ public static class McpResultAdapter
                 var truncation = omittedItems > 0
                     ? new McpTruncationInfo(omittedItems, maximumCellCharacters)
                     : null;
-                TryEnvelopeBytes("error", null, budgetedError, truncation, operationRef, out var candidateBytes);
+                TryEnvelopeBytes("error", null, budgetedError, truncation, operationRef, target, out var candidateBytes);
                 if (candidateBytes.Length <= maximumBytes)
                 {
                     bestErrorBytes = candidateBytes;
@@ -250,7 +252,7 @@ public static class McpResultAdapter
             var minimumTruncation = minimumOmittedItems > 0
                 ? new McpTruncationInfo(minimumOmittedItems, maximumCellCharacters)
                 : null;
-            TryEnvelopeBytes("error", null, minimumError, minimumTruncation, operationRef, out var minimumErrorBytes);
+            TryEnvelopeBytes("error", null, minimumError, minimumTruncation, operationRef, target, out var minimumErrorBytes);
             if (TryBuildWithinBudget(minimumErrorBytes, isError, maximumBytes, out var preservedErrorResult))
                 return preservedErrorResult;
         }
@@ -264,7 +266,8 @@ public static class McpResultAdapter
                 "render",
                 "The minimum agent response does not fit the configured byte budget."),
             new McpTruncationInfo(1, maximumCellCharacters),
-            operationRef);
+            operationRef)
+        { Target = target };
         var minimalBytes = JsonSerializer.SerializeToUtf8Bytes(minimal, Json);
         if (TryBuildWithinBudget(minimalBytes, isError: true, maximumBytes, out var minimalResult))
             return minimalResult;
@@ -274,7 +277,8 @@ public static class McpResultAdapter
         var fallback = JsonSerializer.SerializeToUtf8Bytes(new McpAgentEnvelope(
             SchemaVersion, "error", null,
             new McpAgentError("output_budget_too_small", "render", "Agent output unavailable."),
-            OperationRef: operationRef), Json);
+            OperationRef: operationRef)
+        { Target = target }, Json);
         return Build(fallback, isError: true);
     }
 
@@ -296,7 +300,7 @@ public static class McpResultAdapter
     internal static bool FitsRawSuccess(object report, string command, int maximumBytes)
     {
         ArgumentNullException.ThrowIfNull(report);
-        TryEnvelopeBytes("success", report, null, null, null, out var bytes);
+        TryEnvelopeBytes("success", report, null, null, null, null, out var bytes);
         return TryBuildWithinBudget(bytes, isError: false, maximumBytes, out _);
     }
 
@@ -413,6 +417,17 @@ public static class McpResultAdapter
                 violations.Add($"property '{name}' must be {kind}");
         }
     }
+
+    /// <summary>
+    /// Real database names have at most 128 characters. Clipping a longer configured value keeps the
+    /// echo inside the 4096-byte minimum budget, where it is never dropped.
+    /// </summary>
+    private static SqlHarnessTargetEcho? BoundedEcho(SqlHarnessTargetEcho? target) =>
+        target is { Database.Length: > MaximumEchoedDatabaseCharacters }
+            ? target with { Database = target.Database[..MaximumEchoedDatabaseCharacters] }
+            : target;
+
+    private const int MaximumEchoedDatabaseCharacters = 128;
 
     private static string StatusFor(SqlHarnessOutcome outcome, McpAgentError? error)
     {
@@ -564,11 +579,12 @@ public static class McpResultAdapter
         object? error,
         McpTruncationInfo? truncation,
         string? operationRef,
+        SqlHarnessTargetEcho? target,
         out byte[] bytes,
         string? help = null,
         McpNextCall? nextCall = null)
     {
-        var envelope = new McpAgentEnvelope(SchemaVersion, status, result, error, truncation, operationRef, help, nextCall);
+        var envelope = new McpAgentEnvelope(SchemaVersion, status, result, error, truncation, operationRef, help, nextCall) { Target = target };
         bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, Json);
         return true;
     }

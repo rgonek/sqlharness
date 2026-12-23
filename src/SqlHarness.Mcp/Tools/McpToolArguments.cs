@@ -54,6 +54,20 @@ public sealed record McpParameterArgument
     public string? ValuesFrom { get; init; }
 }
 
+/// <summary>One scalar mutation parameter. Table-valued and list inputs do not exist for mutations.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record McpScalarParameterArgument
+{
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+}
+
 /// <summary>One named set of typed parameter values for measure or compare.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record McpParameterSetArgument

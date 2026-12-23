@@ -59,7 +59,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
         var broker = new SyntheticFormBroker();
-        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" },
+        var host = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t3"] },
             clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), new StringWriter(),
             McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
         await using (var client = await McpClient.CreateAsync(
@@ -78,7 +78,7 @@ public sealed class McpStdioSeamTests : IDisposable
                 },
             }, NullLoggerFactory.Instance, cts.Token))
         {
-            var result = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["sql"] = "INSERT INTO dbo.T VALUES (1)" }, cancellationToken: cts.Token);
+            var result = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["target"] = "test/mcp-t3", ["sql"] = "INSERT INTO dbo.T VALUES (1)" }, cancellationToken: cts.Token);
             using var envelope = JsonDocument.Parse(Assert.Single(result.Content.OfType<TextContentBlock>()).Text);
             Assert.Equal("success", envelope.RootElement.GetProperty("status").GetString());
             Assert.Equal(1, broker.BeginCount);
@@ -96,7 +96,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var input = new Pipe();
         var output = new Pipe();
         var broker = new SyntheticFormBroker();
-        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        var host = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t3"] }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
         await using (var client = await McpClient.CreateAsync(
             new StreamClientTransport(input.Writer.AsStream(), output.Reader.AsStream(), NullLoggerFactory.Instance),
             new McpClientOptions
@@ -113,7 +113,7 @@ public sealed class McpStdioSeamTests : IDisposable
                 },
             }, NullLoggerFactory.Instance, cts.Token))
         {
-            var response = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["sql"] = "INSERT INTO dbo.T VALUES (1)", ["maxOperationSeconds"] = 1 }, cancellationToken: cts.Token);
+            var response = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["target"] = "test/mcp-t3", ["sql"] = "INSERT INTO dbo.T VALUES (1)", ["maxOperationSeconds"] = 1 }, cancellationToken: cts.Token);
             Assert.True(response.IsError == true);
             Assert.Equal(1, broker.BeginCount);
             Assert.Equal(0, broker.ExecutionCount);
@@ -132,7 +132,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var input = new Pipe();
         var output = new Pipe();
         var broker = new SyntheticFormBroker();
-        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3", InputRoots = [_home] }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        var host = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t3"], InputRoots = [_home] }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
         await using (var client = await McpClient.CreateAsync(
             new StreamClientTransport(input.Writer.AsStream(), output.Reader.AsStream(), NullLoggerFactory.Instance),
             new McpClientOptions
@@ -149,7 +149,7 @@ public sealed class McpStdioSeamTests : IDisposable
                 },
             }, NullLoggerFactory.Instance, cts.Token))
         {
-            var response = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["file"] = file }, cancellationToken: cts.Token);
+            var response = await client.CallToolAsync("sqlharness_mutation", new Dictionary<string, object?> { ["target"] = "test/mcp-t3", ["file"] = file }, cancellationToken: cts.Token);
             Assert.False(response.IsError == true);
             Assert.Equal("INSERT INTO dbo.T VALUES (1)", broker.Request?.Sql);
             Assert.Equal(1, broker.ExecutionCount);
@@ -165,12 +165,12 @@ public sealed class McpStdioSeamTests : IDisposable
         var input = new Pipe();
         var output = new Pipe();
         var broker = new SyntheticFormBroker();
-        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        var host = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t3"] }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
         using var writer = new StreamWriter(input.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
         using var reader = new StreamReader(output.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
         static async Task Send(StreamWriter destination, int id, string sql, string? state = null)
         {
-            var args = new JsonObject { ["sql"] = sql };
+            var args = new JsonObject { ["target"] = "test/mcp-t3", ["sql"] = sql };
             var parameters = new JsonObject
             {
                 ["name"] = "sqlharness_mutation",
@@ -202,7 +202,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var otherInput = new Pipe();
         var otherOutput = new Pipe();
         var otherBroker = new SyntheticFormBroker();
-        var otherHost = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, otherInput.Reader.AsStream(), otherOutput.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: otherBroker);
+        var otherHost = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t3"] }, otherInput.Reader.AsStream(), otherOutput.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: otherBroker);
         using var otherWriter = new StreamWriter(otherInput.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
         using var otherReader = new StreamReader(otherOutput.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
         await Send(otherWriter, 9, sql, state);
@@ -245,7 +245,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var output = new Pipe();
         var log = new StringWriter();
         var broker = new SyntheticFormBroker();
-        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), log, McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        var host = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t3"] }, input.Reader.AsStream(), output.Writer.AsStream(), log, McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
         using var writer = new StreamWriter(input.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
         using var reader = new StreamReader(output.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
 
@@ -253,7 +253,7 @@ public sealed class McpStdioSeamTests : IDisposable
         static JsonObject BaseParams(string sqlText) => new()
         {
             ["name"] = "sqlharness_mutation",
-            ["arguments"] = new JsonObject { ["sql"] = sqlText },
+            ["arguments"] = new JsonObject { ["target"] = "test/mcp-t3", ["sql"] = sqlText },
             ["_meta"] = new JsonObject
             {
                 ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
@@ -304,7 +304,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var input = new Pipe();
         var output = new Pipe();
         var broker = new SyntheticFormBroker { ApprovalWindow = TimeSpan.FromMilliseconds(200) };
-        var host = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t3" }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
+        var host = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t3"] }, input.Reader.AsStream(), output.Writer.AsStream(), new StringWriter(), McpStdioProcessTests.SeamProfiles, cts.Token, mutationBroker: broker);
         using var writer = new StreamWriter(input.Writer.AsStream(), new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
         using var reader = new StreamReader(output.Reader.AsStream(), Encoding.UTF8, leaveOpen: true);
 
@@ -313,7 +313,7 @@ public sealed class McpStdioSeamTests : IDisposable
             var parameters = new JsonObject
             {
                 ["name"] = "sqlharness_mutation",
-                ["arguments"] = new JsonObject { ["sql"] = sql },
+                ["arguments"] = new JsonObject { ["target"] = "test/mcp-t3", ["sql"] = sql },
                 ["_meta"] = new JsonObject
                 {
                     ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
@@ -410,7 +410,7 @@ public sealed class McpStdioSeamTests : IDisposable
         var log = new StringWriter();
 
         Task<int> hostTask = McpHost.RunAsync(
-            new McpServerOptions { Profile = "mcp-t3" },
+            new McpServerOptions { Targets = ["test/mcp-t3"] },
             clientToServer.Reader.AsStream(),
             serverToClient.Writer.AsStream(),
             log,
@@ -433,7 +433,7 @@ public sealed class McpStdioSeamTests : IDisposable
             Assert.Equal(McpStdioProcessHarness.DefaultProtocolVersion, client.NegotiatedProtocolVersion);
             var validate = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" },
+                new Dictionary<string, object?> { ["target"] = "test/mcp-t3", ["dryRun"] = true, ["sql"] = "SELECT 1" },
                 cancellationToken: ct);
             McpStdioProcessTests.AssertValidateSuccess(validate, "sqlharness_query");
             await clientToServer.Writer.CompleteAsync();

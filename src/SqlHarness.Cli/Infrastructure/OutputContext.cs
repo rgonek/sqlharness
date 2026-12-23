@@ -20,7 +20,7 @@ public sealed class OutputContext(TextWriter writer)
     {
         var position = 0;
         var afterSeparator = false;
-        for (var index = 1; index < Arguments.Length; index++)
+        for (var index = CommandPath.Split(' ').Length; index < Arguments.Length; index++)
         {
             var argument = Arguments[index];
             if (!afterSeparator && argument == "--")
@@ -77,7 +77,9 @@ public sealed class OutputContext(TextWriter writer)
             ReadIntegerOption(values, "--max-output-bytes", 65_536),
             ReadIntegerOption(values, "--max-cell-chars", AgentOutputLimits.DefaultCellCharacters));
         Command = values.FirstOrDefault(value => !value.StartsWith("-", StringComparison.Ordinal))?.ToLowerInvariant() ?? "unknown";
-        CommandPath = Command == "mcp" && values.Length > 1 && values[1].Equals("serve", StringComparison.OrdinalIgnoreCase) ? "mcp serve" : Command;
+        CommandPath = values.Length > 1 && (Command, values[1].ToLowerInvariant()) is (("mcp", "serve") or ("targets", "list" or "migrate"))
+            ? $"{Command} {values[1].ToLowerInvariant()}"
+            : Command;
         if (TryReadOption(values, "--output", out var format))
             Mode = format?.ToLowerInvariant() switch
             {

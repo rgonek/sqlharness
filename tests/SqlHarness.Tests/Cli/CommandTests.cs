@@ -86,19 +86,18 @@ public sealed class CommandTests
     }
 
     [Fact]
-    public async Task Query_parses_profile_vars_and_emits_json_report()
+    public async Task Query_passes_the_target_address_and_emits_json_report()
     {
         var module = new FakeModule(Success(QueryReport()));
         var output = new StringWriter();
         var app = SqlHarnessCli.Create(module, output, new StringReader("select 1"), stdinRedirected: true);
 
-        var exit = await app.RunAsync(["query", "dev", "--var", "region=eu", "--var", "slot=blue", "--json"]);
+        var exit = await app.RunAsync(["query", "dev/orders/eu", "--json"]);
 
         Assert.Equal(0, exit);
         var operation = Assert.IsType<SqlHarnessQueryOperation>(Assert.Single(module.Operations));
-        Assert.Equal("dev", operation.Target.Profile);
-        Assert.Equal("eu", operation.Target.Vars["region"]);
-        Assert.Equal("blue", operation.Target.Vars["slot"]);
+        Assert.Equal("dev/orders/eu", operation.Target.Profile);
+        Assert.Empty(operation.Target.Vars);
         Assert.False(operation.Target.UnsafeDirect);
         using var json = JsonDocument.Parse(output.ToString());
         Assert.Equal("profile", json.RootElement.GetProperty("target").GetProperty("mode").GetString());
@@ -280,33 +279,17 @@ public sealed class CommandTests
     }
 
     [Fact]
-    public async Task Query_rejects_var_without_equals_before_module_dispatch()
+    public async Task Removed_var_option_explains_the_address_form()
     {
         var module = new FakeModule(Success(QueryReport()));
         var output = new StringWriter();
         var app = SqlHarnessCli.Create(module, output, new StringReader("select 1"), true);
 
-        var exit = await app.RunAsync(["query", "dev", "--var", "region"]);
+        var exit = await app.RunAsync(["query", "dev/orders", "--var", "region=eu"]);
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
         Assert.Empty(module.Operations);
-        Assert.Contains("key=value", output.ToString(), StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Theory]
-    [InlineData("region=eu", "region=us")]
-    [InlineData("Region=eu", "region=us")]
-    public async Task Query_rejects_duplicate_var_keys_case_insensitively_before_dispatch(string first, string second)
-    {
-        var module = new FakeModule(Success(QueryReport()));
-        var output = new StringWriter();
-        var app = SqlHarnessCli.Create(module, output, new StringReader("select 1"), true);
-
-        var exit = await app.RunAsync(["query", "dev", "--var", first, "--var", second]);
-
-        Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
-        Assert.Empty(module.Operations);
-        Assert.Equal($"Duplicate --var key 'region'.{Environment.NewLine}", output.ToString(), ignoreCase: true);
+        Assert.Contains("Variable values are part of the target address", output.ToString(), StringComparison.Ordinal);
     }
 
     public static TheoryData<string[]> InvalidTargets => new()

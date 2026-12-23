@@ -40,17 +40,13 @@ public sealed class McpStderrLeakRegressionTests
             // to every one of these tests and prove nothing extra.
             home = McpStdioProcessHarness.CreateSyntheticHome(
                 McpStdioProcessHarness.ProfileName,
-                """{"mcp-stdio": {"server": "mcp-unreachable.invalid", "database": "mcp-stdio-db", "vars": {"tenant": "^steno-scope-var-7745$"}, "auth": "integrated"}}""");
+                """{"test/mcp-stdio/{tenant}": {"server": "mcp-unreachable.invalid", "database": "mcp-stdio-db", "vars": {"tenant": "^steno-scope-var-7745$"}, "auth": "integrated"}}""");
             child = McpStdioProcessHarness.StartDotnetDllServer(
-                McpStdioProcessHarness.BuiltCliDll(), home, "mcp serve --request-scope --allow-profile mcp-stdio");
+                McpStdioProcessHarness.BuiltCliDll(), home, "mcp serve --targets test/mcp-stdio/**");
             var stdin = child.Process.StandardInput.BaseStream;
             await using var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, ct);
 
-            static Dictionary<string, object?> RequestScope() => new()
-            {
-                ["profile"] = "mcp-stdio",
-                ["vars"] = new Dictionary<string, string> { ["tenant"] = ScopeVarMarker },
-            };
+            const string target = "test/mcp-stdio/" + ScopeVarMarker;
 
             // Handshake oracle: pinned protocol revision and server identity.
             Assert.Equal(McpStdioProcessHarness.DefaultProtocolVersion, client.NegotiatedProtocolVersion);
@@ -62,7 +58,7 @@ public sealed class McpStderrLeakRegressionTests
                 "sqlharness_query",
                 new Dictionary<string, object?>
                 {
-                    ["target"] = RequestScope(),
+                    ["target"] = target,
                     ["dryRun"] = true,
                     ["sql"] = $"SELECT @stenoparam, '{SqlMarker}'",
                     ["parameters"] = new object[]
@@ -80,7 +76,7 @@ public sealed class McpStderrLeakRegressionTests
             var validEnvelope = McpStdioProcessHarness.Envelope(valid);
             Assert.Equal("success", validEnvelope.GetProperty("status").GetString());
             Assert.False(validEnvelope.TryGetProperty("exitCode", out _));
-            Assert.DoesNotContain(ScopeVarMarker, validEnvelope.ToString(), StringComparison.Ordinal);
+            Assert.Equal(target, validEnvelope.GetProperty("target").GetProperty("address").GetString());
 
             // Rejected file path carrying the path marker. This server has no
             // input roots, so the path is refused with a constant message that
@@ -89,7 +85,7 @@ public sealed class McpStderrLeakRegressionTests
                 "sqlharness_query",
                 new Dictionary<string, object?>
                 {
-                    ["target"] = RequestScope(),
+                    ["target"] = target,
                     ["dryRun"] = true,
                     ["file"] = $"{PathMarker}/missing.sql",
                 },
@@ -108,7 +104,7 @@ public sealed class McpStderrLeakRegressionTests
                 "sqlharness_query",
                 new Dictionary<string, object?>
                 {
-                    ["target"] = RequestScope(),
+                    ["target"] = target,
                     ["dryRun"] = true,
                     ["sql"] = "SELECT 1",
                     ["bogusArgument"] = ParamMarker,
@@ -127,7 +123,7 @@ public sealed class McpStderrLeakRegressionTests
                 "sqlharness_compare",
                 new Dictionary<string, object?>
                 {
-                    ["target"] = RequestScope(),
+                    ["target"] = target,
                     ["subject"] = "stderr-policy",
                     ["scope"] = "whole",
                     ["dryRun"] = true,
@@ -142,7 +138,7 @@ public sealed class McpStderrLeakRegressionTests
             Assert.False(child.Process.HasExited, "The published server died on rejected arguments.");
             var afterRejection = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["target"] = RequestScope(), ["dryRun"] = true, ["sql"] = "SELECT 2" },
+                new Dictionary<string, object?> { ["target"] = target, ["dryRun"] = true, ["sql"] = "SELECT 2" },
                 cancellationToken: ct);
             Assert.False(afterRejection.IsError == true, McpStdioProcessHarness.Envelope(afterRejection).ToString());
 
@@ -153,14 +149,14 @@ public sealed class McpStderrLeakRegressionTests
             await stdin.FlushAsync(ct);
             var afterGarbage = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["target"] = RequestScope(), ["dryRun"] = true, ["sql"] = "SELECT 3" },
+                new Dictionary<string, object?> { ["target"] = target, ["dryRun"] = true, ["sql"] = "SELECT 3" },
                 cancellationToken: ct);
             Assert.False(afterGarbage.IsError == true, McpStdioProcessHarness.Envelope(afterGarbage).ToString());
 
             // Duplicate raw target fields are stopped before SDK parsing; the
             // secret value in the second occurrence must stay out of frames and stderr.
             var duplicate = Encoding.UTF8.GetBytes(
-                "{\"jsonrpc\":\"2.0\",\"id\":\"duplicate-target\",\"method\":\"tools/call\",\"params\":{\"name\":\"sqlharness_query\",\"arguments\":{\"target\":{\"profile\":\"mcp-stdio\",\"vars\":{\"tenant\":\"" + ScopeVarMarker + "\"}},\"target\":{\"profile\":\"mcp-stdio\",\"vars\":{\"tenant\":\"" + DuplicateScopeMarker + "\"}},\"dryRun\":true,\"sql\":\"SELECT 1\"}}}\n");
+                "{\"jsonrpc\":\"2.0\",\"id\":\"duplicate-target\",\"method\":\"tools/call\",\"params\":{\"name\":\"sqlharness_query\",\"arguments\":{\"target\":\"" + target + "\",\"target\":\"test/mcp-stdio/" + DuplicateScopeMarker + "\",\"dryRun\":true,\"sql\":\"SELECT 1\"}}}\n");
             await stdin.WriteAsync(duplicate, ct);
             await stdin.FlushAsync(ct);
             var afterDuplicate = await client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: ct);
@@ -178,7 +174,6 @@ public sealed class McpStderrLeakRegressionTests
             var stdout = Encoding.UTF8.GetString(child.StdoutTee.Recorded);
             Assert.DoesNotContain(SqlMarker, stdout, StringComparison.Ordinal);
             Assert.DoesNotContain(ParamMarker, stdout, StringComparison.Ordinal);
-            Assert.DoesNotContain(ScopeVarMarker, stdout, StringComparison.Ordinal);
             Assert.DoesNotContain(DuplicateScopeMarker, stdout, StringComparison.Ordinal);
             Assert.DoesNotContain(ExceptionMarker, stdout, StringComparison.Ordinal);
 

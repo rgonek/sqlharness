@@ -11,6 +11,17 @@ using SqlHarness.Core.Dialect;
 namespace SqlHarness.Core;
 
 
+/// <summary>A rejection with its own machine code and a recovery hint for the caller.</summary>
+internal class DescribedSafetyException(string code, string message, string hint) : SqlHarnessSafetyException(message)
+{
+    internal string Code { get; } = code;
+    internal string Hint { get; } = hint;
+}
+
+/// <summary>The offline check refused a statement. The per-engine rules are long, so the hint points at them.</summary>
+internal sealed class StatementRejectedException(string message) : DescribedSafetyException(
+    "safety_rejected", message, "Admitted statements: engineGuidance.query in the capabilities of this target.");
+
 // ParameterName marks a value-validation failure. The public message is redacted at the operation boundary.
 internal class SqlHarnessSafetyException(string message, Exception? innerException = null) : Exception(message, innerException)
 {

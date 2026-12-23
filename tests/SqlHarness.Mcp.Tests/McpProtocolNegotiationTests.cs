@@ -91,15 +91,15 @@ public sealed class McpProtocolNegotiationTests
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
         var options = McpHost.CreateServerOptions();
-        var scope = McpScope.Create(
-            new McpServerOptions { Profile = "mcp-t5" },
+        var scope = McpTest.Scope(
+            new McpServerOptions { Targets = ["test/mcp-t5"] },
             new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["mcp-t5"] = new("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
+                ["test/mcp-t5"] = new("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
             });
-        McpToolCatalog.Wire(options, scope, scope.CreateModule());
+        McpTest.Wire(options, scope, McpTest.Module(scope));
         using var log = new StringWriter();
-        using var serverLogger = new McpHost.McpStderrLoggerFactory(TextWriter.Synchronized(log), []);
+        using var serverLogger = new McpHost.McpStderrLoggerFactory(TextWriter.Synchronized(log), () => []);
         await using var server = McpServer.Create(
             new StreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "caps", serverLogger),
             options, serverLogger, serviceProvider: null);

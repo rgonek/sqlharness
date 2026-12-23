@@ -229,7 +229,7 @@ test("clearing transcript data removes stale titles and models from the live cac
       journal: { enabled: true, storeSensitive: false, operationAnnotations: false, retention: { enabled: false, maxAgeDays: 30, maxSizeMb: 500 } },
       dashboard: { autoStart: false, port: 47800, idleShutdownHours: 8, safetyNotifications: false, agentTranscripts: { enabled: false } }, compare: { requireContext: true },
       connection: { timeoutSeconds: 30 },
-      execution: { defaultTimeoutSeconds: 30 },
+      execution: { defaultTimeoutSeconds: 30 }, concurrency: { maxPerConnection: 0, queueSeconds: 5 },
       diagnostics: { enabled: false },
       mutations: { defaultMode: "never", verification: "click", approvalTimeoutSeconds: 120 },
     } },

@@ -16,14 +16,12 @@ public class SnapshotScopeTests
 
     private static ArtifactOwner ScopeOwner() => new(
         "test",
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["env"] = "a" },
         "sqlserver",
         "test-server",
         "testdb-a");
 
     private static ArtifactOwner ForeignOwner() => new(
         "other-scope",
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "other" },
         "sqlserver",
         "foreign-server",
         "foreigndb");
@@ -40,8 +38,8 @@ public class SnapshotScopeTests
         Assert.Equal(SqlHarnessExitCode.Success, outcome.ExitCode);
         var saved = Assert.Single(store.Saves);
         Assert.True(owner.Matches(saved.Document.Owner));
-        Assert.Equal("test", saved.Document.Owner!.Profile);
-        Assert.Equal("sqlserver", saved.Document.Owner.Engine);
+        Assert.Equal("test", saved.Document.Owner!.Target);
+        Assert.Equal("sqlserver", saved.Document.Owner.Platform);
         Assert.Equal("test-server", saved.Document.Owner.Server);
         Assert.Equal("testdb-a", saved.Document.Owner.Database);
         Assert.Equal(1, session.ConnectCount);
@@ -204,8 +202,8 @@ public class SnapshotScopeTests
 
         var json = File.ReadAllText(Path.Combine(temp.Path, "owned-shape.json"));
         Assert.Contains("\"owner\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"profile\": \"test\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"engine\": \"sqlserver\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"target\": \"test\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"platform\": \"sqlserver\"", json, StringComparison.Ordinal);
         var loaded = store.Load("owned-shape");
         Assert.True(owner.Matches(loaded.Owner));
     }

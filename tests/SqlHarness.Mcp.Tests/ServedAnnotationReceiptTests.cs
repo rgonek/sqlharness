@@ -20,7 +20,8 @@ namespace SqlHarness.Mcp.Tests;
 [Collection("McpScopeHome")]
 public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
 {
-    private const string ProfileName = "annotation-receipt-test";
+    private const string ProfileName = "test/annotation-receipt-test/{tenant}";
+    private const string Target = "test/annotation-receipt-test/frozen";
     private const string CallerKey = "mcp:annotation-test-caller";
     private readonly string? _savedHome = Environment.GetEnvironmentVariable("SQLHARNESS_HOME");
     private readonly string _home = Path.Combine(Path.GetTempPath(), "sqlharness-annotate-receipts-" + Guid.NewGuid().ToString("N"));
@@ -43,12 +44,10 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Served_receipt_fits_minimum_budget_and_persists_twenty_multibyte_labels(bool requestScope)
+    [Fact]
+    public async Task Served_receipt_fits_minimum_budget_and_persists_twenty_multibyte_labels()
     {
-        await using var fixture = await Fixture.CreateAsync(requestScope, 4096);
+        await using var fixture = await Fixture.CreateAsync(4096);
         Seed(fixture.Process.MutationSessionKey, 20, "snapshot");
         var items = Enumerable.Range(1, 20).Select(index => Item(Ref(index), new string('界', 120), true)).ToArray();
 
@@ -83,7 +82,7 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         var legacyInputBytes = fullRequestBytes;
         var legacyOutputBytes = 0;
         string error;
-        await using (var legacy = await Fixture.CreateAsync(requestScope: false, maxResultBytes: 4096))
+        await using (var legacy = await Fixture.CreateAsync(maxResultBytes: 4096))
         {
             Seed(legacy.Process.MutationSessionKey, 20, "snapshot");
             var rejected = await legacy.AnnotateAsync(items, new Dictionary<string, object?> { ["responseDetail"] = "full" });
@@ -106,7 +105,7 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         Assert.Equal(20, ReadLabelCount());
 
         ResetSchema();
-        await using var receipt = await Fixture.CreateAsync(requestScope: false, maxResultBytes: 4096);
+        await using var receipt = await Fixture.CreateAsync(maxResultBytes: 4096);
         Seed(receipt.Process.MutationSessionKey, 20, "snapshot");
         var receiptResponse = await receipt.AnnotateAsync(items, new Dictionary<string, object?>());
         Assert.False(receiptResponse.IsError == true, Text(receiptResponse));
@@ -120,12 +119,10 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         Assert.True(legacyOutputBytes > receiptOutputBytes);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Served_full_detail_returns_resulting_labels_at_adequate_budget(bool requestScope)
+    [Fact]
+    public async Task Served_full_detail_returns_resulting_labels_at_adequate_budget()
     {
-        await using var fixture = await Fixture.CreateAsync(requestScope, 65536);
+        await using var fixture = await Fixture.CreateAsync(65536);
         Seed(fixture.Process.MutationSessionKey, 20, "snapshot");
         var label = new string('界', 120);
         var items = Enumerable.Range(1, 20).Select(index => Item(Ref(index), label, true)).ToArray();
@@ -143,12 +140,10 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         Assert.Equal(20, ReadLabelCount());
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Served_full_detail_at_minimum_budget_rejects_and_preserves_prior_values(bool requestScope)
+    [Fact]
+    public async Task Served_full_detail_at_minimum_budget_rejects_and_preserves_prior_values()
     {
-        await using var fixture = await Fixture.CreateAsync(requestScope, 4096);
+        await using var fixture = await Fixture.CreateAsync(4096);
         Seed(fixture.Process.MutationSessionKey, 20, "query", priorValues: true);
         var items = Enumerable.Range(1, 20).Select(index => Item(Ref(index), new string('界', 120), false)).ToArray();
 
@@ -161,12 +156,10 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         Assert.Contains("receipt", Text(response), StringComparison.OrdinalIgnoreCase);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Served_receipt_preserves_repeats_and_uniform_unavailable_results(bool requestScope)
+    [Fact]
+    public async Task Served_receipt_preserves_repeats_and_uniform_unavailable_results()
     {
-        await using var fixture = await Fixture.CreateAsync(requestScope, 4096);
+        await using var fixture = await Fixture.CreateAsync(4096);
         Seed(fixture.Process.MutationSessionKey, 1, "snapshot");
         SeedForeign(2);
         SeedCallerOperation(3, "query");
@@ -205,12 +198,10 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         Assert.Equal("second", ReadLabel(1));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Served_unsupported_options_fail_before_any_annotation_write(bool requestScope)
+    [Fact]
+    public async Task Served_unsupported_options_fail_before_any_annotation_write()
     {
-        await using var fixture = await Fixture.CreateAsync(requestScope, 65536);
+        await using var fixture = await Fixture.CreateAsync(65536);
         Seed(fixture.Process.MutationSessionKey, 1, "query", priorValues: true);
         var cases = new[]
         {
@@ -384,15 +375,13 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         public McpProcessContext Process { get; }
         public McpClient Client { get; private set; } = null!;
 
-        public static async Task<Fixture> CreateAsync(bool requestScope, int maxResultBytes)
+        public static async Task<Fixture> CreateAsync(int maxResultBytes)
         {
             var profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                [ProfileName] = new("server.invalid", "db", new Dictionary<string, string>(), "integrated"),
+                [ProfileName] = new("server.invalid", "db", new Dictionary<string, string> { ["tenant"] = "^frozen$" }, "integrated"),
             };
-            var options = requestScope
-                ? new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName], MaxResultBytes = maxResultBytes }
-                : new McpServerOptions { Profile = ProfileName, MaxResultBytes = maxResultBytes };
+            var options = new McpServerOptions { Targets = [Target], MaxResultBytes = maxResultBytes };
             var config = new SqlHarnessConfig { Journal = new JournalConfig { Enabled = true, OperationAnnotations = true } };
             var process = McpProcessContext.Create(options, () => profiles, config: config);
             var fixture = new Fixture(process);
@@ -415,8 +404,6 @@ public sealed class ServedAnnotationReceiptTests : IAsyncLifetime
         {
             var arguments = new Dictionary<string, object?> { ["items"] = items };
             foreach (var pair in extra) arguments[pair.Key] = pair.Value;
-            if (Process.RequestScope)
-                arguments["target"] = new { profile = ProfileName, vars = new Dictionary<string, string>() };
             try
             {
                 return await Client.CallToolAsync("sqlharness_annotate", arguments, cancellationToken: CancellationToken.None);

@@ -1,5 +1,5 @@
 import { connection } from "./connection"
-import type { FieldError, ProfilesResponse, TargetProfile } from "./types"
+import type { FieldError, ProfilesResponse, TargetDefinition } from "./types"
 
 export class NetworkError extends Error {
   constructor(message: string) {
@@ -171,6 +171,6 @@ export async function patchJson<T>(path: string, body: unknown): Promise<T> {
   return (await response.json()) as T
 }
 
-export function updateProfile(request: { name: string; expectedRevision: string; profile: TargetProfile }): Promise<ProfilesResponse> {
+export function updateProfile(request: { name: string; expectedRevision: string; target: TargetDefinition }): Promise<ProfilesResponse> {
   return putJson<ProfilesResponse>("/api/profiles", request)
 }

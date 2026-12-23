@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <Compile Include="..\SqlHarness.Tests\QueryShapeFixtures.cs" Link="QueryShapeFixtures.cs" />
+    <Compile Include="..\SqlHarness.Tests\TestTargets.cs" Link="TestTargets.cs" />
   </ItemGroup>
 
   <ItemGroup>

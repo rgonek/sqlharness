@@ -181,11 +181,10 @@ internal sealed class SnapshotRunner(ISqlSessionFactory sessions, ISnapshotStore
             if (raw is not null)
                 rawFootprint = raw.SnapshotFootprint();
             var secrets = knownSecrets as IReadOnlyList<string> ?? knownSecrets.ToArray();
+            var message = SecretRedactor.Redact(exception, secrets);
             return (
-                new SqlHarnessOutcome(
-                    MapException(exception, phase),
-                    null,
-                    SecretRedactor.Redact(exception, secrets))
+                new SqlHarnessOutcome(MapException(exception, phase), null, message,
+                    Error: OperationFailureMapper.Describe(exception, message, secrets))
                 {
                     SessionWarnings = SqlSessionWarningProjection.For(exception),
                 },

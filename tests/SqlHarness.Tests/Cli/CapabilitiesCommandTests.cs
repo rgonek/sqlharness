@@ -24,7 +24,7 @@ public sealed class CapabilitiesCommandTests
         Assert.Empty(module.Operations);
         using var document = JsonDocument.Parse(output.ToString());
         var root = document.RootElement;
-        Assert.Equal(9, root.GetProperty("contractVersion").GetInt32());
+        Assert.Equal(10, root.GetProperty("contractVersion").GetInt32());
         Assert.False(root.TryGetProperty("operationAnnotations", out _));
         var mutations = root.GetProperty("mutations");
         Assert.Equal("never", mutations.GetProperty("defaultMode").GetString());
@@ -38,9 +38,9 @@ public sealed class CapabilitiesCommandTests
         Assert.Contains(root.GetProperty("commands").EnumerateArray(), command => command.GetProperty("name").GetString() == "query");
         Assert.DoesNotContain(root.GetProperty("commands").EnumerateArray(), command => command.GetProperty("name").GetString() is "validate" or "ping" or "schema" or "counts" or "space" or "qstop" or "indexes");
         var engines = root.GetProperty("engines").EnumerateArray().ToArray();
-        Assert.Equal(["postgres", "sqlserver"], engines.Select(engine => engine.GetProperty("name").GetString()!).Order(StringComparer.Ordinal));
+        Assert.Equal(["fabric", "postgres", "sqlserver"], engines.Select(engine => engine.GetProperty("name").GetString()!).Order(StringComparer.Ordinal));
         Assert.All(engines, engine => Assert.Equal(["name", "summary"], engine.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)));
-        Assert.False(root.TryGetProperty("profile", out _));
+        Assert.False(root.TryGetProperty("target", out _));
         Assert.False(root.TryGetProperty("parameterTypes", out _));
         Assert.Contains("agentOutputBytes", root.GetProperty("limits").EnumerateObject().Select(property => property.Name));
         var limits = root.GetProperty("limits");
@@ -72,8 +72,8 @@ public sealed class CapabilitiesCommandTests
     [Fact]
     public void Contract_version_is_pinned()
     {
-        Assert.Equal(9, SqlHarnessCapabilitiesProvider.ContractVersion);
-        Assert.Equal(9, SqlHarnessCapabilitiesProvider.Get().ContractVersion);
+        Assert.Equal(10, SqlHarnessCapabilitiesProvider.ContractVersion);
+        Assert.Equal(10, SqlHarnessCapabilitiesProvider.Get().ContractVersion);
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public sealed class CapabilitiesCommandTests
     {
         using var disabled = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get()));
         using var enabled = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get(
-            journalConfig: new JournalConfig { StoreSensitive = true })));
+            new SqlHarnessConfig { Journal = new JournalConfig { StoreSensitive = true } })));
 
         Assert.Equal("plans not stored", disabled.RootElement.GetProperty("limits").GetProperty("activityJournalStorage")
             .GetProperty("planStorage").GetProperty("state").GetString());
@@ -89,7 +89,7 @@ public sealed class CapabilitiesCommandTests
             .GetProperty("planStorage").GetProperty("state").GetString());
 
         using var annotated = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get(
-            journalConfig: new JournalConfig { OperationAnnotations = true })));
+            new SqlHarnessConfig { Journal = new JournalConfig { OperationAnnotations = true } })));
         Assert.True(annotated.RootElement.GetProperty("operationAnnotations").GetBoolean());
     }
 
@@ -109,23 +109,28 @@ public sealed class CapabilitiesCommandTests
     }
 
     [Theory]
-    [InlineData("sqlserver-profile", "sqlserver", "postgres", true)]
-    [InlineData("pg-profile", "postgres", "sqlserver", false)]
-    public async Task Capabilities_with_a_profile_carries_only_that_engines_details(string profile, string engine, string other, bool sqlServer)
+    [InlineData("dev/sql", "sqlserver", "postgres", true)]
+    [InlineData("dev/pg", "postgres", "sqlserver", false)]
+    public async Task Capabilities_with_a_target_carries_only_that_platforms_details(string target, string engine, string other, bool sqlServer)
     {
         using var home = new TempProfiles();
         var module = new RecordingModule();
         var output = new StringWriter();
-        var exitCode = await SqlHarnessCli.Create(module, output).RunAsync(["capabilities", profile, "--json"]);
+        var exitCode = await SqlHarnessCli.Create(module, output).RunAsync(["capabilities", target, "--json"]);
 
         Assert.Equal(0, exitCode);
         Assert.Empty(module.Operations);
         using var document = JsonDocument.Parse(output.ToString());
         var root = document.RootElement;
-        Assert.Equal(profile, root.GetProperty("profile").GetProperty("name").GetString());
-        Assert.Equal(engine, root.GetProperty("profile").GetProperty("engine").GetString());
-        Assert.Equal("never", root.GetProperty("profile").GetProperty("mutationMode").GetString());
-        Assert.False(root.GetProperty("profile").GetProperty("writerConfigured").GetBoolean());
+        var described = root.GetProperty("target");
+        Assert.Equal(target, described.GetProperty("address").GetString());
+        Assert.Equal(engine, described.GetProperty("platform").GetString());
+        Assert.Equal("dev", described.GetProperty("environment").GetString());
+        Assert.Equal("open", described.GetProperty("protection").GetString());
+        Assert.Equal("never", described.GetProperty("mutationMode").GetString());
+        Assert.False(described.GetProperty("writerConfigured").GetBoolean());
+        Assert.DoesNotContain("mutation", described.GetProperty("can").EnumerateArray().Select(item => item.GetString()));
+        Assert.DoesNotContain("offline.invalid", output.ToString(), StringComparison.Ordinal);
         Assert.Equal([engine], root.GetProperty("engines").EnumerateArray().Select(e => e.GetProperty("name").GetString()!));
         var types = root.GetProperty("parameterTypes").EnumerateArray().Select(t => t.GetString()!).ToArray();
         Assert.Contains("nvarchar(n)", types);
@@ -144,25 +149,46 @@ public sealed class CapabilitiesCommandTests
         var profile = new TargetProfile("host", "db", new Dictionary<string, string>(), "integrated");
         var enabledProfile = profile with { Mutations = new ProfileMutations("yolo", new MutationWriter(SameAsReader: true)) };
 
-        using var global = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get(mutationsConfig: config.Mutations, dashboardReachable: true)));
+        using var global = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get(config, dashboardReachable: true)));
         var globalPolicy = global.RootElement.GetProperty("mutations");
         Assert.Equal("operator", globalPolicy.GetProperty("defaultMode").GetString());
         Assert.Equal(180, globalPolicy.GetProperty("approvalTimeoutSeconds").GetInt32());
         Assert.True(globalPolicy.GetProperty("dashboardReachable").GetBoolean());
 
-        using var scoped = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get(SqlEngine.SqlServer, "p", targetProfile: profile, mutationsConfig: config.Mutations)));
-        Assert.Equal("operator", scoped.RootElement.GetProperty("profile").GetProperty("mutationMode").GetString());
-        Assert.False(scoped.RootElement.GetProperty("profile").GetProperty("writerConfigured").GetBoolean());
-
         var inherited = profile with { Mutations = new ProfileMutations(null, new MutationWriter(SameAsReader: true)) };
-        using var inheritedDocument = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get(SqlEngine.SqlServer, "p", targetProfile: inherited, mutationsConfig: config.Mutations)));
-        Assert.Equal("operator", inheritedDocument.RootElement.GetProperty("profile").GetProperty("mutationMode").GetString());
-        Assert.True(inheritedDocument.RootElement.GetProperty("profile").GetProperty("writerConfigured").GetBoolean());
+        foreach (var (candidate, mode, writer) in new[] { (profile, "operator", false), (inherited, "operator", true), (enabledProfile, "yolo", true) })
+        {
+            var described = SqlHarnessCapabilitiesProvider.DescribeTarget("dev/p", candidate, config);
+            Assert.Equal(mode, described.MutationMode);
+            Assert.Equal(writer, described.WriterConfigured);
+            Assert.DoesNotContain("sameAsReader", Serialize(SqlHarnessCapabilitiesProvider.Get(TargetPlatform.SqlServer, described, config)), StringComparison.Ordinal);
+        }
+    }
 
-        using var enabled = JsonDocument.Parse(Serialize(SqlHarnessCapabilitiesProvider.Get(SqlEngine.SqlServer, "p", targetProfile: enabledProfile, mutationsConfig: config.Mutations)));
-        Assert.Equal("yolo", enabled.RootElement.GetProperty("profile").GetProperty("mutationMode").GetString());
-        Assert.True(enabled.RootElement.GetProperty("profile").GetProperty("writerConfigured").GetBoolean());
-        Assert.DoesNotContain("sameAsReader", enabled.RootElement.GetRawText(), StringComparison.Ordinal);
+    [Fact]
+    public void Target_description_names_variables_and_narrows_limits_to_the_process()
+    {
+        var profile = new TargetProfile("host", "db-{country}", new Dictionary<string, string> { ["country"] = "secret-rule" }, "integrated", Environment: "uat")
+        {
+            Protection = TargetProtection.Guarded,
+            Policy = new EffectiveTargetPolicy(["query"], 30, 120, null),
+        };
+        var config = new SqlHarnessConfig { Concurrency = new ConcurrencyConfig { MaxPerConnection = 3 } };
+
+        var template = SqlHarnessCapabilitiesProvider.DescribeTarget("uat/{country}", profile, config, processQueryTimeoutSeconds: 10, processOperationSeconds: 300);
+
+        Assert.Null(template.Address);
+        Assert.Equal("uat/{country}", template.Template);
+        Assert.Equal(["country"], template.Vars);
+        Assert.Equal(new SqlHarnessTargetLimits(10, 120, 3), template.Limits);
+        Assert.Equal("guarded", template.Protection);
+        Assert.DoesNotContain("secret-rule", JsonSerializer.Serialize(template), StringComparison.Ordinal);
+        Assert.DoesNotContain("host", JsonSerializer.Serialize(template), StringComparison.Ordinal);
+
+        var bound = SqlHarnessCapabilitiesProvider.DescribeTarget("uat/{country}", profile, config, "uat/pl");
+        Assert.Equal("uat/pl", bound.Address);
+        Assert.Null(bound.Template);
+        Assert.Null(bound.Vars);
     }
 
     [Fact]
@@ -182,28 +208,26 @@ public sealed class CapabilitiesCommandTests
     }
 
     [Fact]
-    public async Task Capabilities_with_an_unknown_profile_exits_2_naming_it()
+    public async Task Capabilities_with_an_unknown_target_exits_2_and_suggests_the_same_environment()
     {
         using var home = new TempProfiles();
         var output = new StringWriter();
-        var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", "nope-profile", "--json"]);
+        var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", "dev/sqk", "--json"]);
 
-        AssertProfileError(exitCode, output, "profile_unknown", "nope-profile");
-        Assert.Contains("Configured profiles: pg-profile, sqlserver-profile.", ErrorMessage(output), StringComparison.Ordinal);
+        AssertTargetError(exitCode, output, "unknown_target", "dev/sqk");
+        Assert.Contains("dev/sql", ErrorMessage(output), StringComparison.Ordinal);
+        Assert.DoesNotContain("prod/", ErrorMessage(output), StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Capabilities_with_a_missing_profiles_file_is_an_unknown_profile_json_error()
+    public async Task Capabilities_with_a_missing_targets_file_is_an_unknown_target_json_error()
     {
         using var home = new TempProfiles();
         File.Delete(Path.Combine(Environment.GetEnvironmentVariable("SQLHARNESS_HOME")!, "targets.json"));
         var output = new StringWriter();
-        var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", "any-profile", "--json"]);
+        var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", "dev/any", "--json"]);
 
-        AssertProfileError(exitCode, output, "profile_unknown", "any-profile");
-        var message = ErrorMessage(output);
-        Assert.Contains("No profiles are configured in", message, StringComparison.Ordinal);
-        Assert.Contains("targets.json", message, StringComparison.Ordinal);
+        AssertTargetError(exitCode, output, "unknown_target", "dev/any");
     }
 
     private static string ErrorMessage(StringWriter output)
@@ -212,26 +236,24 @@ public sealed class CapabilitiesCommandTests
         return document.RootElement.GetProperty("error").GetProperty("message").GetString()!;
     }
 
-    private static void AssertProfileError(int exitCode, StringWriter output, string code, string profile)
+    private static void AssertTargetError(int exitCode, StringWriter output, string code, string detail)
     {
         Assert.Equal((int)SqlHarnessExitCode.Safety, exitCode);
         using var document = JsonDocument.Parse(output.ToString());
         Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("result").ValueKind);
         var error = document.RootElement.GetProperty("error");
         Assert.Equal(code, error.GetProperty("code").GetString());
-        Assert.Contains(profile, error.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains(detail, error.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Capabilities_with_an_unreadable_profiles_file_exits_2_naming_the_profile_and_reason()
+    public async Task Capabilities_with_an_unreadable_targets_file_exits_2_naming_the_file()
     {
         using var home = new TempProfiles("{ not json");
         var output = new StringWriter();
-        var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", "any-profile", "--json"]);
+        var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", "dev/any", "--json"]);
 
-        AssertProfileError(exitCode, output, "profile_unavailable", "any-profile");
-        using var document = JsonDocument.Parse(output.ToString());
-        Assert.Contains("could not be resolved", document.RootElement.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+        AssertTargetError(exitCode, output, "target_unavailable", "targets.json");
     }
 
     [Fact]
@@ -285,8 +307,8 @@ public sealed class CapabilitiesCommandTests
         var caps = SqlHarnessCapabilitiesProvider.Get();
         Assert.Contains(caps.Commands, c => c.Name == "mcp" && c.Description.Contains("MCP client", StringComparison.Ordinal));
         Assert.DoesNotContain(caps.Commands, c => c.Name == "dashboard");
-        foreach (var engine in new[] { SqlEngine.SqlServer, SqlEngine.Postgres })
-            Assert.All(new[] { "nvarchar(n)", "varchar(n)", "char(n)", "nchar(n)", "varbinary(n)", "binary(n)" }, t => Assert.Contains(t, SqlHarnessCapabilitiesProvider.Get(engine, "p").ParameterTypes!));
+        foreach (var engine in Enum.GetValues<TargetPlatform>())
+            Assert.All(new[] { "nvarchar(n)", "varchar(n)", "char(n)", "nchar(n)", "varbinary(n)", "binary(n)" }, t => Assert.Contains(t, SqlHarnessCapabilitiesProvider.Get(engine).ParameterTypes!));
     }
 
     // Distinctive tokens only: the wording belongs to the registry entry, the facts to these tests.
@@ -307,7 +329,7 @@ public sealed class CapabilitiesCommandTests
             Assert.DoesNotContain(token, commands, StringComparison.Ordinal);
             Assert.DoesNotContain(token, targetIdentity, StringComparison.Ordinal);
         }
-        Assert.Null(caps.Profile);
+        Assert.Null(caps.Target);
         Assert.Null(caps.EngineGuidance);
         Assert.DoesNotContain("\"engineGuidance\":", Serialize(caps), StringComparison.Ordinal);
     }
@@ -315,7 +337,7 @@ public sealed class CapabilitiesCommandTests
     [Fact]
     public void Postgres_scope_carries_postgres_guidance_and_no_sqlserver_setup_rule()
     {
-        var caps = SqlHarnessCapabilitiesProvider.Get(SqlEngine.Postgres, "pg-profile");
+        var caps = SqlHarnessCapabilitiesProvider.Get(TargetPlatform.Postgres);
         var guidance = Assert.IsType<SqlHarnessEngineGuidance>(caps.EngineGuidance);
         var all = Serialize(caps);
 
@@ -332,7 +354,7 @@ public sealed class CapabilitiesCommandTests
     [Fact]
     public void SqlServer_scope_carries_sqlserver_guidance_and_no_postgres_facts()
     {
-        var caps = SqlHarnessCapabilitiesProvider.Get(SqlEngine.SqlServer, "sql-profile");
+        var caps = SqlHarnessCapabilitiesProvider.Get(TargetPlatform.SqlServer);
         var guidance = Assert.IsType<SqlHarnessEngineGuidance>(caps.EngineGuidance);
         var all = Serialize(caps);
 
@@ -350,14 +372,14 @@ public sealed class CapabilitiesCommandTests
     public void Scoped_documents_keep_commands_and_parameter_types_and_limits_of_the_neutral_document()
     {
         var neutral = SqlHarnessCapabilitiesProvider.Get();
-        foreach (var engine in Enum.GetValues<SqlEngine>())
+        foreach (var engine in Enum.GetValues<TargetPlatform>())
         {
-            var scoped = SqlHarnessCapabilitiesProvider.Get(engine, "any-profile");
+            var scoped = SqlHarnessCapabilitiesProvider.Get(engine);
             Assert.Equal(neutral.Commands, scoped.Commands);
             // The selected engine's server-identity fact replaces the generic one in place; no second home.
             var targetIdentity = scoped.Limits["targetIdentity"].ToString()!;
-            Assert.Equal(engine == SqlEngine.Postgres, targetIdentity.Contains("sslMode", StringComparison.Ordinal));
-            if (engine == SqlEngine.SqlServer)
+            Assert.Equal(engine == TargetPlatform.Postgres, targetIdentity.Contains("sslMode", StringComparison.Ordinal));
+            if (engine != TargetPlatform.Postgres)
                 Assert.Equal(neutral.Limits["targetIdentity"].ToString(), targetIdentity);
             Assert.DoesNotContain("targetServer", Serialize(scoped), StringComparison.OrdinalIgnoreCase);
             Assert.Equal(neutral.Limits["queryMaxRows"], scoped.Limits["queryMaxRows"]);
@@ -366,25 +388,29 @@ public sealed class CapabilitiesCommandTests
     }
 
     [Fact]
-    public void Every_registered_engine_has_one_guidance_entry()
+    public void Every_platform_has_one_guidance_entry()
     {
-        foreach (var engine in Enum.GetValues<SqlEngine>())
+        foreach (var engine in Enum.GetValues<TargetPlatform>())
         {
             var guidance = SqlHarnessCapabilitiesProvider.GuidanceFor(engine);
             Assert.NotNull(guidance.Query);
             Assert.False(string.IsNullOrWhiteSpace(guidance.Setup), engine.ToString());
         }
-        Assert.Throws<InvalidOperationException>(() => SqlHarnessCapabilitiesProvider.GuidanceFor((SqlEngine)999));
-        Assert.Throws<InvalidOperationException>(() => SqlHarnessCapabilitiesProvider.Get((SqlEngine)999, "p"));
+        Assert.Throws<InvalidOperationException>(() => SqlHarnessCapabilitiesProvider.GuidanceFor((TargetPlatform)999));
+        Assert.Throws<InvalidOperationException>(() => SqlHarnessCapabilitiesProvider.Get((TargetPlatform)999));
     }
 
     [Fact]
-    public void Profile_without_engine_defaults_to_sqlserver_and_unknown_engine_is_rejected()
+    public async Task Capabilities_platform_option_scopes_the_document_and_excludes_a_target()
     {
-        Assert.Equal("sqlserver", SqlHarnessCapabilitiesProvider.Get("p", null).Profile!.Engine);
-        Assert.Equal("sqlserver", SqlHarnessCapabilitiesProvider.Get("p", "").Profile!.Engine);
-        Assert.Equal("postgres", SqlHarnessCapabilitiesProvider.Get("p", "Postgres").Profile!.Engine);
-        Assert.Throws<SqlHarnessSafetyException>(() => SqlHarnessCapabilitiesProvider.Get("p", "oracle"));
+        var output = new StringWriter();
+        Assert.Equal(0, await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", "--platform", "fabric", "--json"]));
+        using var document = JsonDocument.Parse(output.ToString());
+        Assert.Equal("fabric", Assert.Single(document.RootElement.GetProperty("engines").EnumerateArray()).GetProperty("name").GetString());
+        Assert.False(document.RootElement.TryGetProperty("target", out _));
+
+        foreach (var arguments in new string[][] { ["capabilities", "--platform", "oracle", "--json"], ["capabilities", "dev/a", "--platform", "fabric", "--json"] })
+            Assert.Equal((int)SqlHarnessExitCode.Safety, await SqlHarnessCli.Create(new RecordingModule(), new StringWriter()).RunAsync(arguments));
     }
 
     [Fact]
@@ -453,7 +479,7 @@ public sealed class CapabilitiesCommandTests
         var bound = SqlDialects.For(SqlEngine.SqlServer).BindParameters([new SqlHarnessParameterInput("x", declared, value)]);
 
         Assert.Equal(expected, Assert.Single(bound).Type);
-        Assert.Contains(advertised, SqlHarnessCapabilitiesProvider.Get(SqlEngine.SqlServer, "p").ParameterTypes!);
+        Assert.Contains(advertised, SqlHarnessCapabilitiesProvider.Get(TargetPlatform.SqlServer).ParameterTypes!);
     }
 
     [Fact]
@@ -504,8 +530,8 @@ public sealed class CapabilitiesCommandTests
     // 63 ASCII letters: the longest name that still has a known stored name.
     private static readonly string A63 = new('a', 63);
 
-    private static IReadOnlyList<string> SessionTempStatements(SqlEngine engine) =>
-        (IReadOnlyList<string>)SqlHarnessCapabilitiesProvider.Get(engine, "p").Limits["sessionTempStatements"];
+    private static IReadOnlyList<string> SessionTempStatements(TargetPlatform engine) =>
+        (IReadOnlyList<string>)SqlHarnessCapabilitiesProvider.Get(engine).Limits["sessionTempStatements"];
 
     private static string ExpandNames(string sql) => sql.Replace("{A63}", A63, StringComparison.Ordinal);
 
@@ -524,7 +550,7 @@ public sealed class CapabilitiesCommandTests
                 "TRUNCATE TABLE #temp (unambiguous local temp only)",
                 "ALTER TABLE #temp ADD/DROP COLUMN and local CHECK/DEFAULT/NULL/UNIQUE constraints",
             ],
-            SessionTempStatements(SqlEngine.SqlServer));
+            SessionTempStatements(TargetPlatform.SqlServer));
         Assert.Equal(
             [
                 "EXPLAIN over a safe SELECT (plan-only, read-only)",
@@ -532,15 +558,15 @@ public sealed class CapabilitiesCommandTests
                 "SELECT INTO TEMP TABLE with unambiguous single-part name, in --setup only",
                 CapabilityPostgresTruncateEntry,
             ],
-            SessionTempStatements(SqlEngine.Postgres).Where(entry => !IsPostgresProofEntry(entry)));
-        Assert.Single(SessionTempStatements(SqlEngine.Postgres), IsPostgresProofEntry);
+            SessionTempStatements(TargetPlatform.Postgres).Where(entry => !IsPostgresProofEntry(entry)));
+        Assert.Single(SessionTempStatements(TargetPlatform.Postgres), IsPostgresProofEntry);
     }
 
     [Fact]
     public void Capabilities_describe_sqlserver_control_flow_without_changing_postgres_summary()
     {
-        var sqlServerSummary = SqlHarnessCapabilitiesProvider.Get(SqlEngine.SqlServer, "p").Engines.Single().Summary;
-        var postgresSummary = SqlHarnessCapabilitiesProvider.Get(SqlEngine.Postgres, "p").Engines.Single().Summary;
+        var sqlServerSummary = SqlHarnessCapabilitiesProvider.Get(TargetPlatform.SqlServer).Engines.Single().Summary;
+        var postgresSummary = SqlHarnessCapabilitiesProvider.Get(TargetPlatform.Postgres).Engines.Single().Summary;
 
         Assert.Contains("Read-only Query (allowMutation=false) and CompareSetup", sqlServerSummary, StringComparison.Ordinal);
         Assert.Contains("scan every branch regardless of predicate", sqlServerSummary, StringComparison.Ordinal);
@@ -554,14 +580,14 @@ public sealed class CapabilitiesCommandTests
     public async Task SessionTempStatements_serialize_without_json_escapes()
     {
         using var home = new TempProfiles();
-        foreach (var (profile, entries) in new[]
+        foreach (var (target, entries) in new[]
         {
-            ("sqlserver-profile", new[] { CapabilitySetEntry, CapabilityTableVariableEntry }),
-            ("pg-profile", new[] { CapabilityPostgresTruncateEntry, SessionTempStatements(SqlEngine.Postgres).Single(IsPostgresProofEntry) }),
+            ("dev/sql", new[] { CapabilitySetEntry, CapabilityTableVariableEntry }),
+            ("dev/pg", new[] { CapabilityPostgresTruncateEntry, SessionTempStatements(TargetPlatform.Postgres).Single(IsPostgresProofEntry) }),
         })
         {
             var output = new StringWriter();
-            var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", profile, "--json"]);
+            var exitCode = await SqlHarnessCli.Create(new RecordingModule(), output).RunAsync(["capabilities", target, "--json"]);
             Assert.Equal(0, exitCode);
 
             using var document = JsonDocument.Parse(output.ToString());
@@ -582,7 +608,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("DECLARE @m int; SET @m = (SELECT MAX(Id) FROM dbo.Clients); SELECT @m")]
     public void SessionTempStatements_sqlserver_SET_entry_allows_what_it_claims(string sql)
     {
-        Assert.Contains(CapabilitySetEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilitySetEntry, SessionTempStatements(TargetPlatform.SqlServer));
 
         var decision = new SqlSafetyClassifier().Classify(sql, SqlUsage.Query, "db", allowMutation: false);
         Assert.True(decision.Allowed, decision.RejectionDescription);
@@ -601,7 +627,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("DECLARE @cur int; SET @cur = CURSOR FOR SELECT Id FROM dbo.Clients; SELECT @cur", "UnsupportedStatement")]
     public void SessionTempStatements_sqlserver_SET_entry_denies_what_it_names(string sql, string expected)
     {
-        Assert.Contains(CapabilitySetEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilitySetEntry, SessionTempStatements(TargetPlatform.SqlServer));
 
         var decision = new SqlSafetyClassifier().Classify(sql, SqlUsage.Query, "db", allowMutation: false);
         Assert.False(decision.Allowed);
@@ -623,7 +649,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("DECLARE @n int; SET @n = 5; CREATE TABLE #t (Id int)")]
     public void SessionTempStatements_sqlserver_SET_entry_is_allowed_in_setup_as_it_says(string sql)
     {
-        Assert.Contains(CapabilitySetEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilitySetEntry, SessionTempStatements(TargetPlatform.SqlServer));
 
         var decision = new SqlSafetyClassifier().Classify(sql, SqlUsage.CompareSetup, "db", allowMutation: false);
         Assert.True(decision.Allowed);
@@ -632,7 +658,7 @@ public sealed class CapabilitiesCommandTests
     [Fact]
     public void SessionTempStatements_sqlserver_table_variable_entry_also_holds_in_setup()
     {
-        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(TargetPlatform.SqlServer));
 
         var decision = new SqlSafetyClassifier().Classify("DECLARE @t TABLE (Id int); INSERT @t (Id) VALUES (1)", SqlUsage.CompareSetup, "db", allowMutation: false);
         Assert.True(decision.Allowed, decision.RejectionDescription);
@@ -644,7 +670,7 @@ public sealed class CapabilitiesCommandTests
     {
         // 011/final (M7): setup and measured SQL are separate batches, and a
         // table variable lives in its declaring batch. #temp carries the data.
-        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(TargetPlatform.SqlServer));
         var classifier = new SqlSafetyClassifier();
 
         const string setup = "DECLARE @t TABLE (Id int); INSERT @t (Id) VALUES (1); SELECT Id INTO #ids FROM @t";
@@ -670,7 +696,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("DECLARE @log TABLE (Id int); CREATE TABLE #t (Id int); DELETE #t OUTPUT deleted.Id INTO @log (Id)")]
     public void SessionTempStatements_sqlserver_table_variable_entry_allows_what_it_claims(string sql)
     {
-        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(TargetPlatform.SqlServer));
 
         var decision = new SqlSafetyClassifier().Classify(sql, SqlUsage.Query, "db", allowMutation: false);
         Assert.True(decision.Allowed, decision.RejectionDescription);
@@ -681,7 +707,7 @@ public sealed class CapabilitiesCommandTests
     [Fact]
     public void SessionTempStatements_sqlserver_table_variable_entry_allows_SELECT_from_the_variable()
     {
-        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(TargetPlatform.SqlServer));
 
         var decision = new SqlSafetyClassifier().Classify("DECLARE @t TABLE (Id int); SELECT Id FROM @t", SqlUsage.Query, "db", allowMutation: false);
         Assert.True(decision.Allowed, decision.RejectionDescription);
@@ -700,7 +726,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("DECLARE @t TABLE (Id int); DELETE x FROM @t AS x", "UnsupportedStatement")]
     public void SessionTempStatements_sqlserver_table_variable_entry_denies_what_it_names(string sql, string expected)
     {
-        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(SqlEngine.SqlServer));
+        Assert.Contains(CapabilityTableVariableEntry, SessionTempStatements(TargetPlatform.SqlServer));
 
         var decision = new SqlSafetyClassifier().Classify(sql, SqlUsage.Query, "db", allowMutation: false);
         Assert.False(decision.Allowed);
@@ -716,7 +742,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("CREATE TEMP TABLE t (id int); TRUNCATE ONLY pg_temp.t")]
     public void SessionTempStatements_postgres_TRUNCATE_entry_allows_what_it_claims(string sql)
     {
-        Assert.Contains(CapabilityPostgresTruncateEntry, SessionTempStatements(SqlEngine.Postgres));
+        Assert.Contains(CapabilityPostgresTruncateEntry, SessionTempStatements(TargetPlatform.Postgres));
 
         var decision = new PostgresSafetyClassifier().Classify(sql, SqlUsage.Query, "appdb", allowMutation: false, confirmDatabase: null, NoCarriedTemps);
         Assert.True(decision.Allowed, decision.RejectionDescription);
@@ -738,7 +764,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("CREATE TEMP TABLE t (id int); TRUNCATE t RESTART IDENTITY", "UnsupportedStatement")]
     public void SessionTempStatements_postgres_TRUNCATE_entry_denies_what_it_names(string sql, string expected)
     {
-        Assert.Contains(CapabilityPostgresTruncateEntry, SessionTempStatements(SqlEngine.Postgres));
+        Assert.Contains(CapabilityPostgresTruncateEntry, SessionTempStatements(TargetPlatform.Postgres));
 
         // Mutation approval unlocks none of these.
         var classifier = new PostgresSafetyClassifier();
@@ -762,7 +788,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("CREATE TEMP TABLE items (id int); DELETE FROM pg_temp.items; TRUNCATE pg_temp.items")]
     public void SessionTempStatements_postgres_proof_entry_allows_what_it_claims(string sql)
     {
-        Assert.Contains(SessionTempStatements(SqlEngine.Postgres), IsPostgresProofEntry);
+        Assert.Contains(SessionTempStatements(TargetPlatform.Postgres), IsPostgresProofEntry);
 
         var decision = new PostgresSafetyClassifier().Classify(ExpandNames(sql), SqlUsage.Query, "appdb", allowMutation: false, confirmDatabase: null, NoCarriedTemps);
         Assert.True(decision.Allowed, decision.RejectionDescription);
@@ -783,7 +809,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("CREATE TEMP TABLE items (id int); DROP TABLE pg_temp.{A63}y; TRUNCATE items", "NonTemporaryWrite")]
     public void SessionTempStatements_postgres_proof_entry_denies_what_it_names(string sql, string expected)
     {
-        Assert.Contains(SessionTempStatements(SqlEngine.Postgres), IsPostgresProofEntry);
+        Assert.Contains(SessionTempStatements(TargetPlatform.Postgres), IsPostgresProofEntry);
 
         var decision = new PostgresSafetyClassifier().Classify(ExpandNames(sql), SqlUsage.Query, "appdb", allowMutation: false, confirmDatabase: null, NoCarriedTemps);
         Assert.False(decision.Allowed);
@@ -800,7 +826,7 @@ public sealed class CapabilitiesCommandTests
     [InlineData("CREATE TEMP TABLE items (id int); DROP TABLE IF EXISTS pg_temp.É; INSERT INTO items VALUES (1)")]
     public void SessionTempStatements_postgres_proof_entry_defers_temp_dml_to_the_read_only_server(string sql)
     {
-        Assert.Contains(SessionTempStatements(SqlEngine.Postgres), IsPostgresProofEntry);
+        Assert.Contains(SessionTempStatements(TargetPlatform.Postgres), IsPostgresProofEntry);
 
         var classifier = new PostgresSafetyClassifier();
         var decision = classifier.Classify(ExpandNames(sql), SqlUsage.Query, "appdb", allowMutation: false, confirmDatabase: null, NoCarriedTemps);
@@ -825,7 +851,7 @@ public sealed class CapabilitiesCommandTests
         // the proof: setup DDL and the approved mutation path are read-write, so a
         // recorded name is all the proof there is. A read-only DML target is
         // decided by the server instead.
-        Assert.Contains(SessionTempStatements(SqlEngine.Postgres), IsPostgresProofEntry);
+        Assert.Contains(SessionTempStatements(TargetPlatform.Postgres), IsPostgresProofEntry);
 
         var classifier = new PostgresSafetyClassifier();
         var setup = classifier.Classify("CREATE TEMP TABLE t (id int)", SqlUsage.CompareSetup, "appdb", allowMutation: false, confirmDatabase: null, NoCarriedTemps);
@@ -855,8 +881,13 @@ public sealed class CapabilitiesCommandTests
         {
             Directory.CreateDirectory(_path);
             File.WriteAllText(Path.Combine(_path, "targets.json"), targetsJson ??
-                "{\"sqlserver-profile\":{\"server\":\"offline.invalid\",\"database\":\"unused\",\"vars\":{},\"auth\":\"sql\",\"sqlUser\":\"u\",\"passwordEnvVar\":\"UNUSED_SQLHARNESS_PASSWORD\"}," +
-                "\"pg-profile\":{\"server\":\"offline.invalid\",\"database\":\"unused\",\"vars\":{},\"auth\":\"sql\",\"sqlUser\":\"u\",\"passwordEnvVar\":\"UNUSED_SQLHARNESS_PASSWORD\",\"engine\":\"postgres\",\"sslMode\":\"verify-full\"}}");
+                TestTargets.Document("""
+                    {
+                      "dev/sql": { "server": "offline.invalid", "database": "unused", "auth": "sql", "sqlUser": "u", "passwordEnvVar": "UNUSED_SQLHARNESS_PASSWORD" },
+                      "dev/pg": { "server": "offline.invalid", "database": "unused", "auth": "sql", "sqlUser": "u", "passwordEnvVar": "UNUSED_SQLHARNESS_PASSWORD", "engine": "postgres", "sslMode": "verify-full" },
+                      "prod/sql": { "server": "offline.invalid", "database": "unused", "auth": "integrated", "protection": "guarded" }
+                    }
+                    """));
             Environment.SetEnvironmentVariable("SQLHARNESS_HOME", _path);
         }
 

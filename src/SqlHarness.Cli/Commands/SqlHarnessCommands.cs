@@ -25,8 +25,9 @@ internal sealed class CliUsageException(string message) : Exception(message);
 
 public abstract class TargetSettings : CommandSettings
 {
-    [CommandArgument(0, "[profile]")] public string? Profile { get; set; }
-    [CommandOption("--var <KEY=VALUE>")] public string[] Vars { get; set; } = [];
+    [CommandArgument(0, "[target]")]
+    [Description("Target address with every variable filled in, for example uat/orders/pl. List them with: sqlharness targets list.")]
+    public string? Target { get; set; }
     [CommandOption("--unsafe-direct")] public bool UnsafeDirect { get; set; }
     [CommandOption("--server <SERVER>")] public string? Server { get; set; }
     [CommandOption("--database <DATABASE>")] public string? Database { get; set; }
@@ -50,31 +51,15 @@ public abstract class TargetSettings : CommandSettings
             Server, Database, Auth, SqlUser, PasswordEnvVar, TrustServerCertificate, Engine, SslMode, RootCertificate);
         if (UnsafeDirect)
         {
-            if (!string.IsNullOrWhiteSpace(Profile)) { error = "Choose either a profile or --unsafe-direct, not both."; return false; }
-            if (Vars.Length > 0) { error = "--var is valid only with a profile."; return false; }
+            if (!string.IsNullOrWhiteSpace(Target)) { error = "Choose either a target address or --unsafe-direct, not both."; return false; }
             if (string.IsNullOrWhiteSpace(Server) || string.IsNullOrWhiteSpace(Database) || string.IsNullOrWhiteSpace(Auth)) { error = "Direct mode requires --server, --database, and --auth."; return false; }
         }
         else
         {
-            if (string.IsNullOrWhiteSpace(Profile)) { error = "Provide a profile or use --unsafe-direct."; return false; }
+            if (string.IsNullOrWhiteSpace(Target)) { error = "Provide a target address or use --unsafe-direct."; return false; }
             if (directValues) { error = "Direct SQL options are valid only with --unsafe-direct."; return false; }
         }
-        var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in Vars)
-        {
-            var separator = item.IndexOf('=');
-            if (separator < 1) { error = "Each --var must use key=value format."; return false; }
-            var key = item[..separator];
-            if (!vars.TryAdd(key, item[(separator + 1)..]))
-            {
-                var safeKey = key.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-' or '.');
-                error = safeKey
-                    ? $"Duplicate --var key '{key.ToLowerInvariant()}'."
-                    : "Duplicate --var key.";
-                return false;
-            }
-        }
-        target = new(Profile, vars, Server, Database, Auth, UnsafeDirect, SqlUser, PasswordEnvVar, TrustServerCertificate, Engine, SslMode, RootCertificate);
+        target = new(Target, new Dictionary<string, string>(), Server, Database, Auth, UnsafeDirect, SqlUser, PasswordEnvVar, TrustServerCertificate, Engine, SslMode, RootCertificate);
         return true;
     }
 }
@@ -294,7 +279,7 @@ public sealed class QueryCommand(ISqlHarnessModule module, OutputContext output,
             var timeout = settings.Timeout ?? DefaultExecutionTimeoutSeconds;
             if (!OperationLimits.IsQueryTimeoutSeconds(timeout, OperationLimits.CliQueryTimeoutSecondsMax))
                 return Invalid($"--timeout must be 1..{OperationLimits.CliQueryTimeoutSecondsMax}.");
-            return await Dispatch(new SqlHarnessQueryOperation(target, sql, settings.Parameters, timeout, settings.MaxRows, false, null) { TypedParameters = typedParameters, DryRun = settings.DryRun }, ResolveOutputMode(settings.Json, output: settings.Output), ct, new AgentOutputOptions(settings.MaxOutputBytes, settings.MaxCellChars));
+            return await Dispatch(new SqlHarnessQueryOperation(target, sql, settings.Parameters, timeout, settings.MaxRows, false, null) { TypedParameters = typedParameters, DryRun = settings.DryRun, UsesDefaultTimeout = settings.Timeout is null }, ResolveOutputMode(settings.Json, output: settings.Output), ct, new AgentOutputOptions(settings.MaxOutputBytes, settings.MaxCellChars));
         }
         catch (OperationCanceledException) { throw; }
         catch (ParameterSetFileException exception) { return Invalid(exception.Message); }
@@ -308,7 +293,7 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
     public sealed class Settings : TargetSettings
     {
         [CommandOption("--query <PATH>")] public string? Query { get; set; }
-        [Description("Setup once on the measured session; setup locals do not carry into measured SQL. Native temp syntax and parameterized-setup rules: capabilities <profile> --json.")]
+        [Description("Setup once on the measured session; setup locals do not carry into measured SQL. Native temp syntax and parameterized-setup rules: capabilities <target> --json.")]
         [CommandOption("--setup <PATH>")] public string? Setup { get; set; }
         [Description("Optional optimization subject; provide together with --scope.")]
         [CommandOption("--subject <LABEL>")] public string? Subject { get; set; }
@@ -326,7 +311,7 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--repeat <COUNT>")][DefaultValue(5)] public int Repeat { get; set; } = 5;
         [Description("SQL execution timeout in seconds (1..900); defaults to execution.defaultTimeoutSeconds from config.json.")][CommandOption("--timeout <SECONDS>")] public int? Timeout { get; set; }
         [CommandOption("--json-summary")] public bool JsonSummary { get; set; }
-        [Description(RollbackBenchmarkPolicy.Guidance)]
+        [Description("Measure approved SQL Server DML and roll back every execution. Requires --expect-database. Rules: engineGuidance.rollback in capabilities --platform sqlserver --json.")]
         [CommandOption("--rollback-dml")]
         public bool RollbackDml { get; set; }
         [Description("Exact name of the database to confirm for --rollback-dml.")]
@@ -364,7 +349,7 @@ public sealed class MeasureCommand(ISqlHarnessModule module, OutputContext outpu
             var typedParameters = await ParameterInputCliReader.ReadAsync(s.ParametersJson, s.Parameters, ct, ingressBudget);
             var parameterSets = setPaths.Length == 0 ? null : await ReadParameterSetsAsync(setPaths, ingressBudget, ct);
             return await Dispatch(
-                new SqlHarnessMeasureOperation(target, await Read(s.Setup, ct), (await Read(s.Query, ct))!, s.Parameters, timeout, s.Repeat, parameterSets) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = measureContext, RollbackDml = s.RollbackDml ? new(s.ExpectDatabase, broker, sessionKey) : null },
+                new SqlHarnessMeasureOperation(target, await Read(s.Setup, ct), (await Read(s.Query, ct))!, s.Parameters, timeout, s.Repeat, parameterSets) { TypedParameters = typedParameters, DryRun = s.DryRun, UsesDefaultTimeout = s.Timeout is null, Context = measureContext, RollbackDml = s.RollbackDml ? new(s.ExpectDatabase, broker, sessionKey) : null },
                 ResolveOutputMode(s.Json, s.JsonSummary, s.Output),
                 ct,
                 new AgentOutputOptions(s.MaxOutputBytes, s.MaxCellChars));
@@ -407,7 +392,7 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--candidate <PATH>")] public string? Candidate { get; set; }
         [CommandOption("--subject <LABEL>")] public string? Subject { get; set; }
         [CommandOption("--scope <LABEL>")] public string? Scope { get; set; }
-        [Description("Setup once per case's session; setup locals do not carry into measured SQL. Native temp syntax and parameterized-setup rules: capabilities <profile> --json.")]
+        [Description("Setup once per case's session; setup locals do not carry into measured SQL. Native temp syntax and parameterized-setup rules: capabilities <target> --json.")]
         [CommandOption("--setup <PATH>")] public string? Setup { get; set; }
         [Description("Bind name[[:type]]=value. Types: nvarchar, nvarchar(max), varchar, varchar(max), char, nchar, int, bigint, smallint, tinyint, bit, decimal, decimal(p,s), numeric, numeric(p,s), float, real, date, time, datetime, datetime2, datetimeoffset, uniqueidentifier, varbinary, varbinary(max), varbinary(n), binary(n). SQL Server only: money, smallmoney, smalldatetime, hierarchyid, geography, geometry. Null: name:null or name:type:null.")]
         [CommandOption("--param <VALUE>")]
@@ -427,7 +412,7 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
         [CommandOption("--compare-nullability")]
         public bool CompareNullability { get; set; }
         [CommandOption("--json-summary")] public bool JsonSummary { get; set; }
-        [Description(RollbackBenchmarkPolicy.Guidance)]
+        [Description("Measure approved SQL Server DML and roll back every execution. Requires --expect-database. Rules: engineGuidance.rollback in capabilities --platform sqlserver --json.")]
         [CommandOption("--rollback-dml")]
         public bool RollbackDml { get; set; }
         [Description("Exact name of the database to confirm for --rollback-dml.")]
@@ -476,8 +461,8 @@ public sealed class CompareCommand(ISqlHarnessModule module, OutputContext outpu
             var baseline = (await Read(s.Baseline, ct))!;
             var candidate = (await Read(s.Candidate, ct))!;
             SqlHarnessOperation operation = matrix.Length == 1
-                ? new SqlHarnessCompareMatrixOperation(target, setup, baseline, candidate, s.Parameters, timeout, s.Repeat, matrix[0], compareResults, s.CompareNullability) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = compareContext }
-                : new SqlHarnessCompareOperation(target, setup, baseline, candidate, s.Parameters, timeout, s.Repeat, compareResults, s.CompareNullability) { TypedParameters = typedParameters, DryRun = s.DryRun, Context = compareContext, RollbackDml = s.RollbackDml ? new(s.ExpectDatabase, broker, sessionKey) : null };
+                ? new SqlHarnessCompareMatrixOperation(target, setup, baseline, candidate, s.Parameters, timeout, s.Repeat, matrix[0], compareResults, s.CompareNullability) { TypedParameters = typedParameters, DryRun = s.DryRun, UsesDefaultTimeout = s.Timeout is null, Context = compareContext }
+                : new SqlHarnessCompareOperation(target, setup, baseline, candidate, s.Parameters, timeout, s.Repeat, compareResults, s.CompareNullability) { TypedParameters = typedParameters, DryRun = s.DryRun, UsesDefaultTimeout = s.Timeout is null, Context = compareContext, RollbackDml = s.RollbackDml ? new(s.ExpectDatabase, broker, sessionKey) : null };
             return await Dispatch(operation, ResolveOutputMode(s.Json, s.JsonSummary, s.Output), ct, new AgentOutputOptions(s.MaxOutputBytes, s.MaxCellChars));
         }
         catch (OperationCanceledException) { throw; }

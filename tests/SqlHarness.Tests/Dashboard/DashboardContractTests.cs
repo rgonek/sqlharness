@@ -59,7 +59,7 @@ public sealed class DashboardContractTests
              "rowsReturned", "logicalReadsMedian", "hasSpill", "coldCache", "overGranted", "progress", "errorMessage", "cancelReason", "agentModel", "agentReasoningEffort",
              "operationRef", "parentOperationRef", "dryRun", "agentModelSource", "subject", "versionPair", "readsBefore", "readsAfter", "safetyNotices",
              "agentLabelInitial", "agentLabel", "agentKeep", "ownerStarred", "ownerNote",
-             "dashboardEvidenceVersion", "recordsAffected", "sqlPreview", "sqlPreviewTruncated"],
+             "dashboardEvidenceVersion", "recordsAffected", "sqlPreview", "sqlPreviewTruncated", "environment"],
             Names(summary));
         AssertTypescriptFieldsMatch("OperationSummary", summary);
     }

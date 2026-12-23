@@ -7,7 +7,6 @@ public sealed record WorkflowScenario(
     string Id,
     string Family,
     int Seed,
-    bool RequestScope,
     string Engine,
     string BaselineSql,
     string CandidateSql,
@@ -15,19 +14,18 @@ public sealed record WorkflowScenario(
     string? MatrixType,
     IReadOnlyList<string>? MatrixValues)
 {
-    public string ProfileName => Engine == "postgres" ? "workflow-fixture-pg" : WorkflowScenarios.SqlServerProfile;
+    public string ProfileName => Engine == "postgres" ? WorkflowScenarios.PostgresProfile : WorkflowScenarios.SqlServerProfile;
 }
 
 public static class WorkflowScenarios
 {
-    public const string SqlServerProfile = "workflow-fixture";
-    public const string PostgresProfile = "workflow-fixture-pg";
+    public const string SqlServerProfile = "fixture/workflow";
+    public const string PostgresProfile = "fixture/workflow-pg";
 
     public const string NoImprovementId = "no-improvement";
     public const string PartialMatrixId = "partial-matrix-32";
     public const string CollidingOperatorsId = "colliding-operators";
     public const string UnavailableMetricsId = "unavailable-metrics";
-    public const string RequestScopeId = "request-scope-mapping";
     public const string PlanPagingId = "plan-paging";
     public const int PlanPagingNodeCount = 7;
     public const string ArtifactReviewStudyId = "artifact-review-study";
@@ -63,24 +61,22 @@ public static class WorkflowScenarios
 
     public static readonly IReadOnlyList<WorkflowScenario> All =
     [
-        new(NoImprovementId, "no-improvement-invalid-comparison", 7701, false, "sqlserver",
+        new(NoImprovementId, "no-improvement-invalid-comparison", 7701, "sqlserver",
             NoImprovementBaselineSql, NoImprovementCandidateSql, null, null, null),
-        new(PartialMatrixId, "partial-32-case-matrix", 7702, false, "sqlserver",
+        new(PartialMatrixId, "partial-32-case-matrix", 7702, "sqlserver",
             PartialMatrixBaselineSql, PartialMatrixCandidateSql, "BatchSize", "int",
             Enumerable.Range(1, 32).Select(value => value.ToString()).ToArray()),
-        new(CollidingOperatorsId, "colliding-operator-ids", 7703, false, "sqlserver",
+        new(CollidingOperatorsId, "colliding-operator-ids", 7703, "sqlserver",
             CollidingBaselineSql, CollidingCandidateSql, null, null, null),
-        new(UnavailableMetricsId, "unavailable-metrics", 7704, false, "postgres",
+        new(UnavailableMetricsId, "unavailable-metrics", 7704, "postgres",
             UnavailableBaselineSql, UnavailableCandidateSql, null, null, null),
-        new(RequestScopeId, "request-scope-mapping", 7705, true, "sqlserver",
-            NoImprovementBaselineSql, NoImprovementCandidateSql, null, null, null),
-        new(PlanPagingId, "saved-plan-paging", 7706, false, "sqlserver",
+        new(PlanPagingId, "saved-plan-paging", 7706, "sqlserver",
             "SELECT Id FROM dbo.Orders;", "SELECT Id FROM dbo.Orders;", null, null, null),
-        new(ArtifactReviewStudyId, "artifact-review-study", 7707, false, "sqlserver",
+        new(ArtifactReviewStudyId, "artifact-review-study", 7707, "sqlserver",
             ArtifactReviewBaselineSql, ArtifactReviewCandidateV1Sql, null, null, null),
-        new(ArtifactReviewStudyV2Id, "artifact-review-study", 7708, false, "sqlserver",
+        new(ArtifactReviewStudyV2Id, "artifact-review-study", 7708, "sqlserver",
             ArtifactReviewBaselineSql, ArtifactReviewCandidateV2Sql, null, null, null),
-        new(ArtifactDiagnosticEvidenceId, "artifact-diagnostic-evidence", 7709, false, "sqlserver",
+        new(ArtifactDiagnosticEvidenceId, "artifact-diagnostic-evidence", 7709, "sqlserver",
             ArtifactReviewBaselineSql, ArtifactReviewCandidateV1Sql, null, null, null),
     ];
 

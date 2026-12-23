@@ -3,25 +3,13 @@ using SqlHarness.Core;
 namespace SqlHarness.Mcp;
 
 /// <summary>
-/// Startup configuration for one MCP server process. Fixed mode freezes one
-/// closed profile and its vars. Request-scoped mode freezes an explicit
-/// profile allowlist and resolves each target-dependent call into a fresh
-/// immutable scope; calls cannot mutate a selected target or credentials.
+/// Startup configuration for one MCP server process. The target allowlist and every process limit are
+/// frozen here; target definitions and operator policy are read again for each call.
 /// </summary>
 public sealed class McpServerOptions
 {
-    /// <summary>Resolve a target from each target-dependent tool request.</summary>
-    public bool RequestScope { get; init; }
-
-    /// <summary>Profiles permitted for request-scoped mode.</summary>
-    public IReadOnlyList<string> AllowedProfiles { get; init; } = [];
-
-    /// <summary>Closed target profile selected by the operator at startup.</summary>
-    public string Profile { get; init; } = string.Empty;
-
-    /// <summary>Fixed profile variables (key=value pairs from --var).</summary>
-    public IReadOnlyDictionary<string, string> Vars { get; init; } =
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Target addresses or globs this process may serve (<c>--targets</c>), for example <c>uat/**</c>.</summary>
+    public IReadOnlyList<string> Targets { get; init; } = [];
 
     /// <summary>
     /// Absolute input roots that allow file inputs. Empty by default, which

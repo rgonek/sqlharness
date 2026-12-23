@@ -13,6 +13,7 @@ using SqlHarness.Core;
 using SqlHarness.Core.Targets;
 using SqlHarness.Mcp;
 using SqlHarness.Mcp.Tools;
+using SqlHarness.Tests;
 
 namespace SqlHarness.Mcp.Tests;
 
@@ -41,7 +42,7 @@ public sealed class McpStdioProcessCollection : IDisposable
 internal static class McpStdioProcessHarness
 {
     internal const string DefaultProtocolVersion = "2025-11-25";
-    internal const string ProfileName = "mcp-stdio";
+    internal const string ProfileName = "test/mcp-stdio/{tenant}";
 
     internal static string CurrentRid =>
         OperatingSystem.IsWindows() ? "win-x64" :
@@ -294,7 +295,7 @@ internal static class McpStdioProcessHarness
     {
         var home = Path.Combine(Path.GetTempPath(), "sqlharness-mcp-stdio-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(home);
-        File.WriteAllText(Path.Combine(home, "targets.json"), targetsJson);
+        File.WriteAllText(Path.Combine(home, "targets.json"), TestTargets.Document(targetsJson));
         return home;
     }
 
@@ -560,7 +561,7 @@ public sealed class McpStdioProcessTests
     internal static IReadOnlyDictionary<string, TargetProfile> SeamProfiles() =>
         new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t3"] = new TargetProfile(
+            ["test/mcp-t3"] = new TargetProfile(
                 "mcp-unreachable.invalid", "reportdb",
                 new Dictionary<string, string>(), "integrated"),
         };
@@ -593,11 +594,11 @@ public sealed class McpStdioProcessTests
             exe = await McpStdioProcessHarness.PublishAsync(McpStdioProcessHarness.CurrentRid, ct);
             home = McpStdioProcessHarness.CreateSyntheticHome(
                 "sample-country",
-                """{"sample-country":{"server":"country.invalid","database":"countrydb","vars":{"tenant":"^example$","env":"^test$"},"auth":"integrated"},"sample-shared":{"server":"shared.invalid","database":"shareddb","vars":{"tenant":"^example$","env":"^test$"},"auth":"integrated"}}""");
+                """{"test/sample-country/{tenant}/{env}":{"server":"country.invalid","database":"countrydb","vars":{"tenant":"^example$","env":"^test$"},"auth":"integrated"},"test/sample-shared/{tenant}/{env}":{"server":"shared.invalid","database":"shareddb","vars":{"tenant":"^example$","env":"^test$"},"auth":"integrated"}}""");
             child = McpStdioProcessHarness.StartServer(
                 exe,
                 home,
-                "mcp serve --request-scope --allow-profile sample-country --allow-profile sample-shared");
+                "mcp serve --targets test/sample-country/** --targets test/sample-shared/**");
             var stdin = child.Process.StandardInput.BaseStream;
             await using var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, ct);
 
@@ -616,11 +617,7 @@ public sealed class McpStdioProcessTests
                 "target",
                 querySchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
 
-            static Dictionary<string, object?> Scope(string profile) => new()
-            {
-                ["profile"] = profile,
-                ["vars"] = new Dictionary<string, string> { ["tenant"] = "example", ["env"] = "test" },
-            };
+            static string Scope(string name) => $"test/{name}/example/test";
 
             foreach (var profile in new[] { "sample-country", "sample-shared" })
             {
@@ -642,7 +639,7 @@ public sealed class McpStdioProcessTests
                 cancellationToken: ct);
             Assert.True(missingScope.IsError == true);
             var missingScopeMessage = string.Concat(missingScope.Content.OfType<TextContentBlock>().Select(block => block.Text));
-            Assert.Contains("sqlharness_query", missingScopeMessage, StringComparison.Ordinal);
+            Assert.Contains("The target argument is required", missingScopeMessage, StringComparison.Ordinal);
 
             var unsafeArguments = await client.CallToolAsync(
                 "sqlharness_query",
@@ -759,11 +756,7 @@ public sealed class McpStdioProcessTests
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var cliDll = McpStdioProcessHarness.BuiltCliDll();
 
-        static Dictionary<string, object?> Target() => new()
-        {
-            ["profile"] = "stdio-policy",
-            ["vars"] = new Dictionary<string, string> { ["tenant"] = "example" },
-        };
+        const string target = "test/stdio-policy/example";
 
         string? home = null;
         McpStdioProcessHarness.StdioChild? child = null;
@@ -771,7 +764,7 @@ public sealed class McpStdioProcessTests
         {
             home = McpStdioProcessHarness.CreateSyntheticHome(
                 "stdio-policy",
-                "{\"stdio-policy\":{\"server\":\"unreachable.invalid\",\"database\":\"stdio-db\",\"vars\":{\"tenant\":\"^example$\"},\"auth\":\"integrated\"}}");
+                "{\"test/stdio-policy/{tenant}\":{\"server\":\"unreachable.invalid\",\"database\":\"stdio-db\",\"vars\":{\"tenant\":\"^example$\"},\"auth\":\"integrated\"}}");
             SqlHarnessConfigWriter.Write(Path.Combine(home, "config.json"), new SqlHarnessConfig
             {
                 Compare = new CompareConfig { RequireContext = false },
@@ -779,7 +772,7 @@ public sealed class McpStdioProcessTests
             child = McpStdioProcessHarness.StartDotnetDllServer(
                 cliDll,
                 home,
-                "mcp serve --request-scope --allow-profile stdio-policy");
+                "mcp serve --targets test/stdio-policy/**");
             var stdin = child.Process.StandardInput.BaseStream;
             await using var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, cts.Token);
 
@@ -798,7 +791,7 @@ public sealed class McpStdioProcessTests
 
             var compareArguments = new Dictionary<string, object?>
             {
-                ["target"] = Target(),
+                ["target"] = target,
                 ["baseline"] = new { sql = "SELECT 1" },
                 ["candidate"] = new { sql = "SELECT 1" },
                 ["dryRun"] = true,
@@ -809,7 +802,7 @@ public sealed class McpStdioProcessTests
 
             var legacyQueryTarget = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["target"] = Target(), ["scope"] = Target(), ["sql"] = "SELECT 1", ["dryRun"] = true },
+                new Dictionary<string, object?> { ["target"] = target, ["scope"] = target, ["sql"] = "SELECT 1", ["dryRun"] = true },
                 cancellationToken: cts.Token);
             Assert.True(legacyQueryTarget.IsError == true);
             var legacyEnvelope = McpStdioProcessHarness.Envelope(legacyQueryTarget);
@@ -866,6 +859,7 @@ public sealed class McpStdioProcessTests
     {
         using var cts = new CancellationTokenSource(SmokeBudget);
         var ct = cts.Token;
+        const string target = "test/mcp-stdio/stdio";
         string? exe = null;
         string? home = null;
         McpStdioProcessHarness.StdioChild? child = null;
@@ -874,8 +868,8 @@ public sealed class McpStdioProcessTests
             exe = await McpStdioProcessHarness.PublishAsync(rid, ct);
             home = McpStdioProcessHarness.CreateSyntheticHome(
                 McpStdioProcessHarness.ProfileName,
-                """{"mcp-stdio": {"server": "mcp-unreachable.invalid", "database": "mcp-stdio-db", "vars": {"tenant": "^stdio$"}, "auth": "integrated"}}""");
-            child = McpStdioProcessHarness.StartServer(exe, home, "mcp serve mcp-stdio --var tenant=stdio");
+                """{"test/mcp-stdio/{tenant}": {"server": "mcp-unreachable.invalid", "database": "mcp-stdio-db", "vars": {"tenant": "^stdio$"}, "auth": "integrated"}}""");
+            child = McpStdioProcessHarness.StartServer(exe, home, "mcp serve --targets " + target);
             var stdin = child.Process.StandardInput.BaseStream;
             await using var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, ct);
 
@@ -889,7 +883,7 @@ public sealed class McpStdioProcessTests
 
             var validate = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" },
+                new Dictionary<string, object?> { ["target"] = target, ["dryRun"] = true, ["sql"] = "SELECT 1" },
                 cancellationToken: ct);
             AssertValidateSuccess(validate, "sqlharness_query");
 
@@ -908,7 +902,7 @@ public sealed class McpStdioProcessTests
             await stdin.FlushAsync(ct);
             var afterGarbage = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 2" },
+                new Dictionary<string, object?> { ["target"] = target, ["dryRun"] = true, ["sql"] = "SELECT 2" },
                 cancellationToken: ct);
             AssertValidateSuccess(afterGarbage, "sqlharness_query");
 
@@ -920,7 +914,7 @@ public sealed class McpStdioProcessTests
             Assert.False(child.Process.HasExited, "The published server died after an unknown tool call.");
             var afterUnknown = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 3" },
+                new Dictionary<string, object?> { ["target"] = target, ["dryRun"] = true, ["sql"] = "SELECT 3" },
                 cancellationToken: ct);
             AssertValidateSuccess(afterUnknown, "sqlharness_query");
 
@@ -976,7 +970,7 @@ public sealed class McpStdioProcessTests
         var log = new StringWriter();
 
         Task<int> hostTask = McpHost.RunAsync(
-            new McpServerOptions { Profile = "mcp-t3" },
+            new McpServerOptions { Targets = ["test/mcp-t3"] },
             new MemoryStream(),
             output,
             log,
@@ -1001,7 +995,7 @@ public sealed class McpStdioProcessTests
         var log = new StringWriter();
 
         Task<int> hostTask = McpHost.RunAsync(
-            new McpServerOptions { Profile = "mcp-t3" },
+            new McpServerOptions { Targets = ["test/mcp-t3"] },
             new MemoryStream(),
             output,
             log,
@@ -1054,6 +1048,7 @@ public sealed class McpStdioLiveTests
     {
         using var cts = new CancellationTokenSource(LiveBudget);
         var ct = cts.Token;
+        const string target = "test/mcp-live";
         var profileJson = Environment.GetEnvironmentVariable(variable)
             ?? throw new InvalidOperationException($"{variable} is not configured.");
         using var profile = JsonDocument.Parse(profileJson);
@@ -1065,16 +1060,16 @@ public sealed class McpStdioLiveTests
         try
         {
             home = McpStdioProcessHarness.CreateSyntheticHome(
-                "mcp-live", "{\"mcp-live\": " + profileJson + "}");
+                target, "{\"" + target + "\": " + profileJson + "}");
             exe = await McpStdioProcessHarness.PublishAsync(McpStdioProcessHarness.CurrentRid, ct);
-            child = McpStdioProcessHarness.StartServer(exe, home, "mcp serve mcp-live");
+            child = McpStdioProcessHarness.StartServer(exe, home, "mcp serve --targets " + target);
             var stdin = child.Process.StandardInput.BaseStream;
             await using var client = await McpStdioProcessHarness.ConnectAsync(child, stdin, ct);
             Assert.Equal(McpStdioProcessHarness.DefaultProtocolVersion, client.NegotiatedProtocolVersion);
 
             var query = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["sql"] = "SELECT 1 AS probe" },
+                new Dictionary<string, object?> { ["target"] = target, ["sql"] = "SELECT 1 AS probe" },
                 cancellationToken: ct);
             Assert.False(query.IsError == true, McpStdioProcessHarness.Envelope(query).ToString());
 
@@ -1082,6 +1077,7 @@ public sealed class McpStdioLiveTests
                 "sqlharness_measure",
                 new Dictionary<string, object?>
                 {
+                    ["target"] = target,
                     ["query"] = new Dictionary<string, object?> { ["sql"] = "SELECT 1 AS probe" },
                     ["repeat"] = 2,
                 },
@@ -1092,6 +1088,7 @@ public sealed class McpStdioLiveTests
                 "sqlharness_compare",
                 new Dictionary<string, object?>
                 {
+                    ["target"] = target,
                     ["baseline"] = new Dictionary<string, object?> { ["sql"] = "SELECT 1 AS probe" },
                     ["candidate"] = new Dictionary<string, object?> { ["sql"] = "SELECT 1 AS probe" },
                     ["repeat"] = 2,
@@ -1104,7 +1101,7 @@ public sealed class McpStdioLiveTests
             // arrive as a tool error and leave the process serving.
             var mutation = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["sql"] = "DELETE FROM dbo.McpLiveProbe" },
+                new Dictionary<string, object?> { ["target"] = target, ["sql"] = "DELETE FROM dbo.McpLiveProbe" },
                 cancellationToken: ct);
             Assert.True(mutation.IsError == true, "MCP must refuse the persistent mutation.");
             McpStdioProcessHarness.AssertMutationGateRefusal(McpStdioProcessHarness.Envelope(mutation));
@@ -1116,7 +1113,7 @@ public sealed class McpStdioLiveTests
             // pass for the wrong reason.
             var probeRead = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["sql"] = "SELECT * FROM dbo.McpLiveProbe" },
+                new Dictionary<string, object?> { ["target"] = target, ["sql"] = "SELECT * FROM dbo.McpLiveProbe" },
                 cancellationToken: ct);
             var probeEnvelope = McpStdioProcessHarness.Envelope(probeRead);
             var probeCode = probeEnvelope.TryGetProperty("error", out var probeError) && probeError.ValueKind == JsonValueKind.Object
@@ -1131,6 +1128,7 @@ public sealed class McpStdioLiveTests
                 "sqlharness_watch",
                 new Dictionary<string, object?>
                 {
+                    ["target"] = target,
                     ["sql"] = "SELECT 1 AS probe",
                     ["untilUnchanged"] = 10_000,
                     ["interval"] = "1s",
@@ -1144,7 +1142,7 @@ public sealed class McpStdioLiveTests
 
             var afterCancel = await client.CallToolAsync(
                 "sqlharness_query",
-                new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" },
+                new Dictionary<string, object?> { ["target"] = target, ["dryRun"] = true, ["sql"] = "SELECT 1" },
                 cancellationToken: ct);
             Assert.False(afterCancel.IsError == true, McpStdioProcessHarness.Envelope(afterCancel).ToString());
 
@@ -1187,27 +1185,27 @@ public sealed class McpStdioLiveTests
 [Collection("McpStdioProcess")]
 public sealed class McpMutationGateOracleTests
 {
-    private const string ProfileName = "mcp-gate-oracle";
+    private const string ProfileName = "test/mcp-gate-oracle/{tenant}";
+    private const string Target = "test/mcp-gate-oracle/frozen";
 
     [Fact]
     public async Task Genuine_mutation_gate_refusal_passes_the_oracle_without_a_database()
     {
         var home = McpStdioProcessHarness.CreateSyntheticHome(
             ProfileName,
-            """{"mcp-gate-oracle": {"server": "mcp-unreachable.invalid", "database": "mcp-gate-oracle-db", "vars": {"tenant": "^frozen$"}, "auth": "integrated"}}""");
+            """{"test/mcp-gate-oracle/{tenant}": {"server": "mcp-unreachable.invalid", "database": "mcp-gate-oracle-db", "vars": {"tenant": "^frozen$"}, "auth": "integrated"}}""");
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             var profiles = ProfileStore.Load(Path.Combine(home, "targets.json"));
-            var scope = McpScope.Create(
+            var scope = McpTest.Scope(
                 new McpServerOptions
                 {
-                    Profile = ProfileName,
-                    Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+                    Targets = [Target],
                 },
                 profiles);
-            var handlers = new McpToolHandlers(scope, scope.CreateModule());
-            var mutation = await handlers.QueryAsync(null!, "DELETE FROM dbo.McpLiveProbe", ct: cts.Token);
+            var handlers = McpTest.Handlers(scope, McpTest.Module(scope));
+            var mutation = await handlers.QueryAsync(null!, Target, "DELETE FROM dbo.McpLiveProbe", ct: cts.Token);
             Assert.True(mutation.IsError == true, McpStdioProcessHarness.Envelope(mutation).ToString());
             McpStdioProcessHarness.AssertMutationGateRefusal(McpStdioProcessHarness.Envelope(mutation));
         }

@@ -56,23 +56,15 @@ public static class Program
 
         var options = new McpServerOptions
         {
-            RequestScope = scenario.RequestScope,
-            Profile = scenario.RequestScope ? string.Empty : scenario.ProfileName,
-            AllowedProfiles = scenario.RequestScope ? [scenario.ProfileName] : [],
+            Targets = [scenario.ProfileName],
             InputRoots = [inputs],
             MaxResultBytes = McpLimits.DefaultProcessResultCeilingBytes,
             MaxOperationSeconds = 300,
         };
         var process = McpProcessContext.Create(options, WorkflowScenarios.Profiles);
-        var owner = scenario.RequestScope
-            ? ArtifactOwner.From(
-                new SqlTargetRequest(scenario.ProfileName, new Dictionary<string, string>()),
-                TargetResolver.Resolve(
-                    new SqlTargetRequest(scenario.ProfileName, new Dictionary<string, string>()),
-                    WorkflowScenarios.Profiles()))
-            : process.FixedScope!.Owner;
+        var owner = process.ResolveScope(scenario.ProfileName).Owner;
         var module = new WorkflowModule(scenario, owner, SqlHarnessPaths.CompareDir);
-        ISqlHarnessModule Factory(McpScope scope) => process.Decorate(module);
+        ISqlHarnessModule Factory(McpScope scope) => module;
 
         using var shutdown = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>

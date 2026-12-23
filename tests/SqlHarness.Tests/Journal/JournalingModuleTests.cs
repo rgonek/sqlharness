@@ -64,6 +64,30 @@ public sealed class JournalingModuleTests
     }
 
     [Fact]
+    public async Task A_bound_address_is_recorded_as_template_variables_and_environment()
+    {
+        using var temp = new JournalTempDirectory();
+        var journal = ActivityJournal.Open(temp.DatabasePath, new JournalConfig(), TextWriter.Null, TimeProvider.System);
+        var module = new JournalingModule(
+            new FakeModule((_, _) => Task.FromResult(new SqlHarnessOutcome(SqlHarnessExitCode.Success, null, null))),
+            () => journal,
+            () => JournalTestData.Session(),
+            bindTarget: request => request.Profile == "uat/epic/pl"
+                ? request with { Profile = "uat/epic/{country}", Vars = new Dictionary<string, string> { ["country"] = "pl" } }
+                : throw new UnknownTargetException("Unknown target."));
+
+        await module.ExecuteAsync(Query() with { Target = new SqlTargetRequest("uat/epic/pl", new Dictionary<string, string>()) });
+        await module.ExecuteAsync(Query() with { Target = new SqlTargetRequest("prod/gone", new Dictionary<string, string>()) });
+
+        var rows = JournalDb.Rows(temp.DatabasePath, "SELECT profile, vars_json, environment FROM operations ORDER BY id");
+        Assert.Equal("uat/epic/{country}", rows[0]["profile"]);
+        Assert.Contains("\"country\":\"pl\"", (string)rows[0]["vars_json"]!, StringComparison.Ordinal);
+        Assert.Equal("uat", rows[0]["environment"]);
+        Assert.Equal("prod/gone", rows[1]["profile"]);
+        Assert.Equal("prod", rows[1]["environment"]);
+    }
+
+    [Fact]
     public async Task Call_metadata_provider_receives_the_module_token()
     {
         CancellationToken seen = default;
@@ -282,7 +306,7 @@ public sealed class JournalingModuleTests
 
         var outcome = await module.ExecuteAsync(new SqlHarnessArtifactReadOperation(
             artifacts.Path, "wrong-scope-artifact", "matrix-cells",
-            new ArtifactOwner("other", new Dictionary<string, string>(), "postgres", "s", "d")));
+            new ArtifactOwner("other", "postgres", "s", "d")));
 
         Assert.Equal(SqlHarnessExitCode.Safety, outcome.ExitCode);
         Assert.Null(outcome.ParentOperationRef);

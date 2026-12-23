@@ -38,47 +38,46 @@ public sealed record McpArtifactPageLimits(
     int PlanDefault);
 
 /// <summary>
-/// Runtime configuration for the capabilities tool. <see cref="ConfigurationRef"/>
-/// is random per process and identifies this frozen configuration; it is not
-/// authorization. <see cref="AllowedProfiles"/> exists only in request scope
-/// (fixed scope omits it). <see cref="InputRoots"/> holds the normalized roots
-/// of this page in configured order; <see cref="InputRootCount"/> is the total;
-/// <see cref="InputRootsComplete"/> is true only when this single response
-/// carries the whole inventory; <see cref="InputRootsNextCursor"/> is the
-/// next page offset (null at the end); <see cref="InputRootsOmitted"/> counts
-/// roots on this page's range that cannot fit any page within the budget.
+/// Runtime document of the capabilities tool. <see cref="ConfigurationRef"/> is random per process and
+/// is not authorization. Targets and input roots are paged independently: the count is the total,
+/// complete is true only when this one response carries the whole list, and the cursor names the next
+/// page. <see cref="InputRootsOmitted"/> counts roots of this page that cannot fit any page.
+/// Guidance is present only when the call named a target or a platform.
 /// </summary>
 public sealed record McpCapabilitiesDocument(
     string ConfigurationRef,
-    string ScopeMode,
-    IReadOnlyList<string> Engines,
+    IReadOnlyList<string> TargetPatterns,
     McpProcessLimits ProcessLimits,
     SqlHarnessCompareContextCapability CompareContext,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<string>? AllowedProfiles = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyDictionary<string, string>? Diagnostics = null,
-    IReadOnlyList<string>? InputRoots = null,
-    int InputRootCount = 0,
-    bool InputRootsComplete = true,
-    int? InputRootsNextCursor = null,
-    int InputRootsOmitted = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    SqlHarnessMutationCapability? Mutations = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    SqlHarnessProfileCapability? ProfileMutations = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<AllowedProfileMutationCapability>? AllowedProfileMutations = null,
-    int ConnectionTimeoutSeconds = ConnectionConfig.DefaultTimeoutSeconds,
-    int DefaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? OperationAnnotations = null,
-    McpArtifactPageLimits? ArtifactPages = null,
-    McpParameterFileIngressLimits? ParameterFileIngress = null,
-    int MaterializedParameterBytes = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    SqlHarnessEngineGuidance? EngineGuidance = null);
+    SqlHarnessMutationCapability Mutations,
+    int ConnectionTimeoutSeconds,
+    int DefaultExecutionTimeoutSeconds,
+    McpArtifactPageLimits ArtifactPages,
+    McpParameterFileIngressLimits ParameterFileIngress,
+    int MaterializedParameterBytes)
+{
+    public IReadOnlyList<SqlHarnessTargetCapability> Targets { get; init; } = [];
+    public int TargetCount { get; init; }
+    public bool TargetsComplete { get; init; } = true;
+    public int? TargetsNextCursor { get; init; }
+    public IReadOnlyList<string> InputRoots { get; init; } = [];
+    public int InputRootCount { get; init; }
+    public bool InputRootsComplete { get; init; } = true;
+    public int? InputRootsNextCursor { get; init; }
+    public int InputRootsOmitted { get; init; }
 
-public sealed record AllowedProfileMutationCapability(string Profile, string Mode, bool WriterConfigured);
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SqlHarnessEngineGuidance? EngineGuidance { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? ParameterTypes { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? OperationAnnotations { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, string>? Diagnostics { get; init; }
+}
 
 /// <summary>
 /// Plan text policy for the offline plan tool. The caller supplies the plan
@@ -148,71 +147,69 @@ public static partial class McpOperationMapper
     private const int DefaultQueryMaxRows = 50;
     private const int DefaultRepeat = 5;
 
-    public static McpCapabilitiesDocument BuildCapabilities(McpScope scope, bool includeDiagnostics, int inputRootCursor = 0, CompareConfig? compareConfig = null)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        ThrowIfInvalidInputRootCursor(scope.InputRoots, inputRootCursor);
-        var engine = scope.ResolvedTarget.Engine switch
-        {
-            SqlEngine.SqlServer => "sqlserver",
-            SqlEngine.Postgres => "postgres",
-            _ => throw new McpMappingException("The scoped engine is not supported."),
-        };
-        var document = new McpCapabilitiesDocument(
-            scope.ConfigurationRef,
-            "fixed",
-            [engine],
-            new McpProcessLimits(scope.MaxResultBytes, scope.MaxOperationSeconds, scope.MaxQueryTimeoutSeconds),
-            SqlHarnessCapabilitiesProvider.CompareContextPolicy(compareConfig),
-            Diagnostics: includeDiagnostics ? LocalDiagnostics(scope.InputRoots) : null,
-            Mutations: SqlHarnessCapabilitiesProvider.MutationCapability(null, false),
-            ProfileMutations: ProfileMutation(scope.TargetRequest.Profile, scope.Profiles, null),
-            ArtifactPages: ArtifactPageLimits(),
-            ParameterFileIngress: ParameterFileIngressLimits(),
-            MaterializedParameterBytes: SqlHarnessCapabilitiesProvider.ParameterFileLimits.MaxMaterializedBytes,
-            EngineGuidance: SqlHarnessCapabilitiesProvider.GuidanceFor(scope.ResolvedTarget.Engine));
-        return WithInputRootPage(document, scope.InputRoots, inputRootCursor, scope.MaxResultBytes);
-    }
-
-    public static McpCapabilitiesDocument BuildCapabilities(McpProcessContext context, bool includeDiagnostics, int inputRootCursor = 0)
+    /// <summary>
+    /// Describes the process and its exposed targets. A target narrows the list to that one address and
+    /// adds its platform guidance; a platform narrows it to the targets of that platform.
+    /// </summary>
+    public static McpCapabilitiesDocument BuildCapabilities(
+        McpProcessContext context, bool includeDiagnostics = false, int inputRootCursor = 0,
+        string? target = null, string? platform = null, int targetCursor = 0)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!context.RequestScope)
+        if (target is not null && platform is not null)
+            throw new McpMappingException("Use target or platform, not both.");
+        ThrowIfInvalidCursor(context.InputRoots.Count, inputRootCursor, "input root");
+
+        TargetPlatform? guidance = null;
+        SqlHarnessConfig config;
+        SqlHarnessTargetCapability[] targets;
+        if (target is not null)
         {
-            var fixedDocument = BuildCapabilities(context.FixedScope!, includeDiagnostics, inputRootCursor, context.CompareConfig);
-            return fixedDocument with
-            {
-                Mutations = SqlHarnessCapabilitiesProvider.MutationCapability(context.Config.Mutations, context.IsDashboardReachable()),
-                ProfileMutations = ProfileMutation(context.FixedScope!.TargetRequest.Profile, context.Profiles, context.Config.Mutations),
-                ConnectionTimeoutSeconds = context.Config.Connection.TimeoutSeconds,
-                DefaultExecutionTimeoutSeconds = context.Config.Execution.DefaultTimeoutSeconds,
-                OperationAnnotations = context.Config.Journal.OperationAnnotations ? true : null,
-            };
+            var scope = context.ResolveScope(target);
+            config = scope.Config;
+            guidance = scope.ResolvedTarget.Platform;
+            targets = [Describe(scope.TargetRequest.Profile!, scope.Profiles[scope.TargetRequest.Profile!], scope.ResolvedTarget.Address)];
         }
-        ThrowIfInvalidInputRootCursor(context.InputRoots, inputRootCursor);
+        else
+        {
+            if (platform is not null)
+                guidance = TargetPlatformNames.TryParse(platform, out var parsed)
+                    ? parsed
+                    : throw new McpMappingException("Unknown platform. Supported platforms: sqlserver, fabric, postgres.");
+            var policy = context.LoadPolicy();
+            config = policy.Config;
+            targets = policy.Exposed
+                .Where(entry => guidance is null || entry.Value.Platform == guidance)
+                .Select(entry => Describe(entry.Key, entry.Value, null))
+                .ToArray();
+        }
+        ThrowIfInvalidCursor(targets.Length, targetCursor, "target");
 
         var document = new McpCapabilitiesDocument(
             context.ConfigurationRef,
-            "request",
-            ["sqlserver"],
+            context.TargetPatterns,
             new McpProcessLimits(context.MaxResultBytes, context.MaxOperationSeconds, context.MaxQueryTimeoutSeconds),
             SqlHarnessCapabilitiesProvider.CompareContextPolicy(context.CompareConfig),
-            context.AllowedProfiles,
-            includeDiagnostics ? LocalDiagnostics(context.InputRoots) : null,
-            Mutations: SqlHarnessCapabilitiesProvider.MutationCapability(context.Config.Mutations, context.IsDashboardReachable()),
-            AllowedProfileMutations: context.AllowedProfiles.Select(name =>
-            {
-                var policy = SqlHarnessCapabilitiesProvider.ProfileMutationCapability(context.Profiles[name], context.Config.Mutations);
-                return new AllowedProfileMutationCapability(name, policy.Mode, policy.WriterConfigured);
-            }).ToArray(),
-            ConnectionTimeoutSeconds: context.Config.Connection.TimeoutSeconds,
-            DefaultExecutionTimeoutSeconds: context.Config.Execution.DefaultTimeoutSeconds,
-            OperationAnnotations: context.Config.Journal.OperationAnnotations ? true : null,
-            ArtifactPages: ArtifactPageLimits(),
-            ParameterFileIngress: ParameterFileIngressLimits(),
-            MaterializedParameterBytes: SqlHarnessCapabilitiesProvider.ParameterFileLimits.MaxMaterializedBytes,
-            EngineGuidance: SqlHarnessCapabilitiesProvider.GuidanceFor(SqlEngine.SqlServer));
-        return WithInputRootPage(document, context.InputRoots, inputRootCursor, context.MaxResultBytes);
+            SqlHarnessCapabilitiesProvider.MutationCapability(config.Mutations, context.IsDashboardReachable()),
+            config.Connection.TimeoutSeconds,
+            config.Execution.DefaultTimeoutSeconds,
+            ArtifactPageLimits(),
+            ParameterFileIngressLimits(),
+            SqlHarnessCapabilitiesProvider.ParameterFileLimits.MaxMaterializedBytes)
+        {
+            EngineGuidance = guidance is { } scoped ? SqlHarnessCapabilitiesProvider.GuidanceFor(scoped) : null,
+            ParameterTypes = guidance is { } typed ? SqlHarnessCapabilitiesProvider.ParameterTypesFor(typed) : null,
+            OperationAnnotations = context.OperationAnnotations ? true : null,
+            Diagnostics = includeDiagnostics ? LocalDiagnostics(context.InputRoots) : null,
+        };
+        // The tool has no budget argument, so a page must fit the default call budget as well.
+        var maximumBytes = Math.Min(context.MaxResultBytes, McpLimits.DefaultCallToolResultBudgetBytes);
+        document = WithTargetPage(document, targets, targetCursor, maximumBytes - maximumBytes / 4);
+        return WithInputRootPage(document, context.InputRoots, inputRootCursor, maximumBytes);
+
+        SqlHarnessTargetCapability Describe(string template, TargetProfile profile, string? address) =>
+            SqlHarnessCapabilitiesProvider.DescribeTarget(
+                template, profile, config, address, context.MaxQueryTimeoutSeconds, context.MaxOperationSeconds);
     }
 
     private static McpArtifactPageLimits ArtifactPageLimits() => new(
@@ -223,24 +220,46 @@ public static partial class McpOperationMapper
         ArtifactReader.DefaultStatementsPageSourceItems,
         ArtifactReader.MaxPlanPageSourceNodes);
 
-    private static SqlHarnessProfileCapability? ProfileMutation(string? profileName,
-        IReadOnlyDictionary<string, TargetProfile> profiles, MutationsConfig? config)
-    {
-        if (string.IsNullOrWhiteSpace(profileName) || !profiles.TryGetValue(profileName, out var profile))
-            return null;
-        var policy = SqlHarnessCapabilitiesProvider.ProfileMutationCapability(profile, config);
-        var engine = string.Equals(profile.Engine, "postgres", StringComparison.OrdinalIgnoreCase) ? "postgres" : "sqlserver";
-        return new SqlHarnessProfileCapability(profileName, engine, policy.Mode, policy.WriterConfigured);
-    }
-
     private static McpParameterFileIngressLimits ParameterFileIngressLimits() => new(
         SqlHarnessCapabilitiesProvider.ParameterFileLimits.MaxFileBytes,
         SqlHarnessCapabilitiesProvider.ParameterFileLimits.MaxTotalBytes);
 
-    private static void ThrowIfInvalidInputRootCursor(IReadOnlyList<string> inputRoots, int cursor)
+    private static void ThrowIfInvalidCursor(int count, int cursor, string label)
     {
-        if (cursor < 0 || cursor > inputRoots.Count)
-            throw new McpMappingException("The input root cursor is invalid.");
+        if (cursor < 0 || cursor > count)
+            throw new McpMappingException($"The {label} cursor is invalid.");
+    }
+
+    /// <summary>
+    /// Fills one page of targets and leaves a quarter of the budget for input roots. A descriptor is
+    /// small and bounded, so a page always holds at least one and paging terminates.
+    /// </summary>
+    private static McpCapabilitiesDocument WithTargetPage(
+        McpCapabilitiesDocument document, IReadOnlyList<SqlHarnessTargetCapability> targets, int cursor, int maximumBytes)
+    {
+        var low = Math.Min(1, targets.Count - cursor);
+        var high = targets.Count - cursor;
+        while (low < high)
+        {
+            var middle = low + ((high - low + 1) / 2);
+            if (McpResultAdapter.FitsRawSuccess(Page(middle), McpToolCatalog.ToolNames[0], maximumBytes))
+                low = middle;
+            else
+                high = middle - 1;
+        }
+        return Page(low);
+
+        McpCapabilitiesDocument Page(int count)
+        {
+            var end = cursor + count;
+            return document with
+            {
+                Targets = targets.Skip(cursor).Take(count).ToArray(),
+                TargetCount = targets.Count,
+                TargetsComplete = cursor == 0 && end == targets.Count,
+                TargetsNextCursor = end < targets.Count ? end : null,
+            };
+        }
     }
 
     /// <summary>
@@ -348,6 +367,7 @@ public static partial class McpOperationMapper
             RequireReadOnlyTimeout(scope, timeout, defaultTimeoutSeconds, operationBudgetSeconds), RequireMaxRows(maxRows), AllowMutation: false, ConfirmDatabase: null)
         {
             TypedParameters = MapParameters(parameters),
+            UsesDefaultTimeout = timeout is null,
             DryRun = dryRun,
         };
     }
@@ -356,7 +376,7 @@ public static partial class McpOperationMapper
         McpScope scope,
         string? sql,
         string? file,
-        IReadOnlyList<McpParameterArgument>? parameters,
+        IReadOnlyList<McpScalarParameterArgument>? parameters,
         int? timeout,
         int maxRows,
         string? expectDatabase,
@@ -367,18 +387,17 @@ public static partial class McpOperationMapper
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionKey);
-        if (parameters?.Any(parameter => parameter is not null && parameter.Kind is "tvp" or "list") == true)
-            throw new McpMappingException("table-valued and list parameters are not supported by mutation");
         var sqlText = await McpInputReader.ReadSqlAsync(sql, file, scope, ct);
         return new SqlHarnessMutationOperation(
             scope.TargetRequest,
             sqlText,
-            MapParameters(parameters),
+            MapScalarParameters(parameters),
             RequireTimeout(timeout, defaultTimeoutSeconds),
             RequireMaxRows(maxRows),
             expectDatabase)
         {
             DryRun = dryRun,
+            UsesDefaultTimeout = timeout is null,
             SessionKey = sessionKey,
         };
     }
@@ -420,6 +439,7 @@ public static partial class McpOperationMapper
             RequireReadOnlyTimeout(scope, timeout, defaultTimeoutSeconds, operationBudgetSeconds), RequireRepeat(repeat), sets)
         {
             TypedParameters = MapParameters(parameters),
+            UsesDefaultTimeout = timeout is null,
             TypedMatrix = matrix is null ? null : MapMatrix(matrix),
             DryRun = dryRun,
             Context = context,
@@ -484,6 +504,7 @@ public static partial class McpOperationMapper
                 [], validatedTimeout, validatedRepeat, mode, compareNullability)
             {
                 TypedParameters = typedParameters,
+                UsesDefaultTimeout = timeout is null,
                 DryRun = dryRun,
                 Context = context,
             };
@@ -492,6 +513,7 @@ public static partial class McpOperationMapper
             [], validatedTimeout, validatedRepeat, string.Empty, mode, compareNullability)
         {
             TypedParameters = typedParameters,
+            UsesDefaultTimeout = timeout is null,
             TypedMatrix = matrix is null ? null : MapMatrix(matrix),
             ParameterSets = parameterSetInputs,
             DryRun = dryRun,
@@ -529,6 +551,7 @@ public static partial class McpOperationMapper
             hasUntil ? null : untilUnchanged ?? DefaultWatchUntilUnchanged)
         {
             TypedParameters = MapParameters(parameters),
+            UsesDefaultTimeout = timeout is null,
         };
     }
 
@@ -561,20 +584,8 @@ public static partial class McpOperationMapper
             Owner: scope.Owner)
         {
             TypedParameters = MapParameters(parameters),
+            UsesDefaultTimeout = timeout is null,
         };
-    }
-
-    public static async Task<SqlHarnessPlanOperation> MapPlanAsync(
-        McpScope scope,
-        string? content,
-        string? file,
-        CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        var text = await McpInputReader.ReadPlanAsync(content, file, scope, ct);
-        var bytes = Encoding.UTF8.GetByteCount(text);
-        var lines = text.Length == 0 ? 0 : text.Count(character => character == '\n') + (text[^1] == '\n' ? 0 : 1);
-        return new SqlHarnessPlanOperation(text, new OutputFootprint(bytes, lines));
     }
 
     public static async Task<SqlHarnessPlanOperation> MapPlanAsync(
@@ -623,6 +634,11 @@ public static partial class McpOperationMapper
         string? parameterSet, int? repetition) =>
         section == ArtifactReader.PlanSection && (variant is not null || statement != 0 || parameterSet is not null || repetition is not null)
             ? new ArtifactPlanSelector(variant ?? string.Empty, statement, parameterSet, repetition) : null;
+
+    private static IReadOnlyList<SqlHarnessParameterInput> MapScalarParameters(IReadOnlyList<McpScalarParameterArgument>? parameters) =>
+        MapParameters(parameters?.Select(parameter => parameter is null
+            ? throw new McpMappingException("Each parameter requires a non-empty name.")
+            : new McpParameterArgument { Name = parameter.Name, Type = parameter.Type, Value = parameter.Value }).ToArray());
 
     /// <summary>
     /// Hands MCP parameters to Core as the typed model, one input per

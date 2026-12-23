@@ -45,12 +45,12 @@ public sealed class McpStartupTests : IDisposable
         {
             // azure-cli would need an interactive login when connecting; a
             // successful handshake therefore proves startup never connects.
-            ["mcp-azure"] = new TargetProfile(
+            ["test/mcp-azure"] = new TargetProfile(
                 "mcp-unreachable.invalid",
                 "mcp-frozen-db",
                 new Dictionary<string, string>(),
                 "azure-cli"),
-            ["mcp-sql"] = new TargetProfile(
+            ["test/mcp-sql"] = new TargetProfile(
                 "mcp-unreachable.invalid",
                 "mcp-frozen-db",
                 new Dictionary<string, string>(),
@@ -72,7 +72,7 @@ public sealed class McpStartupTests : IDisposable
             return StartupProfiles();
         };
         var log = new StringWriter();
-        var options = new McpServerOptions { Profile = "mcp-azure" };
+        var options = new McpServerOptions { Targets = ["test/mcp-azure"] };
 
         Task<int> hostTask = McpHost.RunAsync(
             options,
@@ -109,8 +109,8 @@ public sealed class McpStartupTests : IDisposable
             McpToolCatalog.ToolNames.Order(StringComparer.Ordinal),
             served.Select(tool => tool.Name).Order(StringComparer.Ordinal).ToArray());
 
-        // The frozen snapshot is read exactly once, at startup.
-        Assert.Equal(1, reads);
+        // Startup reads the targets for validation and for the server instructions; listing tools reads nothing.
+        Assert.Equal(2, reads);
 
         await cts.CancelAsync();
         Assert.Equal((int)SqlHarnessExitCode.Success, await hostTask);
@@ -127,7 +127,7 @@ public sealed class McpStartupTests : IDisposable
             var clientToServer = new Pipe();
             var serverToClient = new Pipe();
             var log = new StringWriter();
-            var options = new McpServerOptions { Profile = "mcp-sql" };
+            var options = new McpServerOptions { Targets = ["test/mcp-sql"] };
 
             Task<int> hostTask = McpHost.RunAsync(
                 options,
@@ -168,7 +168,7 @@ public sealed class McpStartupTests : IDisposable
     }
 
     [Fact]
-    public async Task Unknown_profile_fails_before_handshake_on_stderr_without_value_echo()
+    public async Task Pattern_without_a_target_fails_before_handshake_on_stderr()
     {
         using var cts = new CancellationTokenSource(Budget);
         var clientToServer = new Pipe();
@@ -176,11 +176,7 @@ public sealed class McpStartupTests : IDisposable
         var log = new StringWriter();
         var options = new McpServerOptions
         {
-            Profile = "no-such-profile",
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["tenant"] = "t2-marker-value-4d77",
-            },
+            Targets = ["test/no-such-profile"],
         };
 
         var exit = await McpHost.RunAsync(
@@ -195,47 +191,8 @@ public sealed class McpStartupTests : IDisposable
         var text = log.ToString();
         Assert.Contains("sqlharness-mcp", text, StringComparison.Ordinal);
         Assert.Contains("no-such-profile", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("t2-marker-value-4d77", text, StringComparison.Ordinal);
         // No server was created, so nothing may reach the stdout stream.
         Assert.False(serverToClient.Reader.TryRead(out _));
-    }
-
-    [Fact]
-    public async Task Startup_errors_name_profile_and_missing_vars_and_redact_known_password()
-    {
-        const string secret = "t2-marker-startup-secret-63da";
-        const string passwordVariable = "SQLHARNESS_MCP_T2_STARTUP_SECRET";
-        Environment.SetEnvironmentVariable(passwordVariable, secret);
-        try
-        {
-            var profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
-            {
-                [secret] = new TargetProfile(
-                    "mcp-unreachable.invalid",
-                    "db-{tenant}",
-                    new Dictionary<string, string> { ["tenant"] = ".*" },
-                    "sql",
-                    SqlUser: "mcp-user",
-                    PasswordEnvVar: passwordVariable),
-            };
-            var log = new StringWriter();
-            var exit = await McpHost.RunAsync(
-                new McpServerOptions { Profile = secret },
-                new MemoryStream(),
-                new MemoryStream(),
-                log,
-                () => profiles);
-
-            Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
-            Assert.Contains("profile '[REDACTED]'", log.ToString(), StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("missing required profile vars: tenant", log.ToString(), StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("[REDACTED]", log.ToString(), StringComparison.Ordinal);
-            Assert.DoesNotContain(secret, log.ToString(), StringComparison.Ordinal);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(passwordVariable, null);
-        }
     }
 
     [Fact]
@@ -249,7 +206,7 @@ public sealed class McpStartupTests : IDisposable
             var root = Path.Combine(Path.GetTempPath(), secret, "missing-root");
             var profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["mcp-sql"] = new TargetProfile(
+                ["test/mcp-sql"] = new TargetProfile(
                     "mcp-unreachable.invalid",
                     "mcp-frozen-db",
                     new Dictionary<string, string>(),
@@ -259,7 +216,7 @@ public sealed class McpStartupTests : IDisposable
             };
             var log = new StringWriter();
             var exit = await McpHost.RunAsync(
-                new McpServerOptions { Profile = "mcp-sql", InputRoots = [root] },
+                new McpServerOptions { Targets = ["test/mcp-sql"], InputRoots = [root] },
                 new MemoryStream(),
                 new MemoryStream(),
                 log,
@@ -279,48 +236,11 @@ public sealed class McpStartupTests : IDisposable
     }
 
     [Fact]
-    public async Task Startup_authentication_error_names_reason_and_redacts_profile_name_secret()
-    {
-        const string secret = "t2-marker-auth-secret-9b41";
-        const string passwordVariable = "SQLHARNESS_MCP_T2_AUTH_SECRET";
-        Environment.SetEnvironmentVariable(passwordVariable, secret);
-        try
-        {
-            var profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
-            {
-                [secret] = new TargetProfile(
-                    "mcp-unreachable.invalid",
-                    "mcp-frozen-db",
-                    new Dictionary<string, string>(),
-                    "invalid-auth",
-                    PasswordEnvVar: passwordVariable),
-            };
-            var log = new StringWriter();
-            var exit = await McpHost.RunAsync(
-                new McpServerOptions { Profile = secret },
-                new MemoryStream(),
-                new MemoryStream(),
-                log,
-                () => profiles);
-
-            Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
-            Assert.Contains("authentication", log.ToString(), StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("the authentication strategy is unknown", log.ToString(), StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("[REDACTED]", log.ToString(), StringComparison.Ordinal);
-            Assert.DoesNotContain(secret, log.ToString(), StringComparison.Ordinal);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(passwordVariable, null);
-        }
-    }
-
-    [Fact]
     public void Mcp_stderr_logger_renders_and_redacts_message_and_exception()
     {
         const string secret = "t2-marker-logger-secret-73f0";
         var log = new StringWriter();
-        var logger = new McpHost.McpStderrLoggerFactory(log, [secret]).CreateLogger("test");
+        var logger = new McpHost.McpStderrLoggerFactory(log, () => [secret]).CreateLogger("test");
         var exception = new InvalidOperationException($"failure {secret}");
 
         logger.Log(
@@ -336,40 +256,6 @@ public sealed class McpStartupTests : IDisposable
     }
 
     [Fact]
-    public async Task Invalid_vars_fail_before_handshake_without_value_echo()
-    {
-        using var cts = new CancellationTokenSource(Budget);
-        var profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
-        {
-            ["mcp-vars"] = new TargetProfile(
-                "mcp-unreachable.invalid",
-                "db-{tenant}",
-                new Dictionary<string, string> { ["tenant"] = "^acme$" },
-                "integrated"),
-        };
-        var log = new StringWriter();
-        var options = new McpServerOptions
-        {
-            Profile = "mcp-vars",
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["tenant"] = "t2-marker-evil-8b12",
-            },
-        };
-
-        var exit = await McpHost.RunAsync(
-            options,
-            new Pipe().Reader.AsStream(),
-            new Pipe().Writer.AsStream(),
-            log,
-            () => profiles,
-            cts.Token);
-
-        Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
-        Assert.DoesNotContain("t2-marker-evil-8b12", log.ToString(), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task Serve_rejects_unsafe_direct_with_exit_2_and_empty_stdout()
     {
         var output = new StringWriter();
@@ -381,7 +267,7 @@ public sealed class McpStartupTests : IDisposable
             stdinRedirected: false,
             mcpError: error);
 
-        var exit = await app.RunAsync(["mcp", "serve", "mcp-azure", "--unsafe-direct"]);
+        var exit = await app.RunAsync(["mcp", "serve", "--targets", "test/mcp-azure", "--unsafe-direct"]);
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
         Assert.Contains("--unsafe-direct", error.ToString(), StringComparison.Ordinal);
@@ -400,7 +286,7 @@ public sealed class McpStartupTests : IDisposable
             stdinRedirected: false,
             mcpError: error);
 
-        var exit = await app.RunAsync(["mcp", "serve", "mcp-azure", "--json"]);
+        var exit = await app.RunAsync(["mcp", "serve", "--targets", "test/mcp-azure", "--json"]);
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
         Assert.Contains("Invalid command line arguments", error.ToString(), StringComparison.Ordinal);

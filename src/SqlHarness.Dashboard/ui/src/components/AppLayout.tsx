@@ -17,7 +17,7 @@ import { useLiveFeed, subscribeSafetyNotices } from "@/live/useLiveFeed"
 const links = [
   { to: "/", label: "Activity", exact: true },
   { to: "/stats", label: "Usage", exact: false },
-  { to: "/profiles", label: "Profiles", exact: false },
+  { to: "/profiles", label: "Targets", exact: false },
   { to: "/settings", label: "Settings", exact: false },
 ] as const
 

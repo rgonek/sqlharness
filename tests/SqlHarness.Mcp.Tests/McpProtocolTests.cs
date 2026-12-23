@@ -107,7 +107,7 @@ public sealed class McpProtocolTests
     }
 
     [Fact]
-    public async Task Raw_duplicate_ids_and_scope_are_rejected_and_session_serves_next_valid_call()
+    public async Task Raw_duplicate_ids_and_targets_are_rejected_and_session_serves_next_valid_call()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var clientToServer = new Pipe();
@@ -116,9 +116,8 @@ public sealed class McpProtocolTests
             new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "^[a-z]+$" }, "integrated");
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = ["sample-a"],
-        }, () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal) { ["sample-a"] = profile });
+            Targets = ["test/sample-a/**"],
+        }, () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal) { ["test/sample-a/{tenant}"] = profile });
         var serverOptions = new ModelContextProtocol.Server.McpServerOptions
         {
             ServerInfo = new Implementation { Name = "sqlharness-mcp", Version = "1.0.0" },
@@ -139,7 +138,7 @@ public sealed class McpProtocolTests
             }, NullLoggerFactory.Instance, cts.Token);
 
         const string sentinel = "outer-scope-duplicate-secret";
-        var raw = "{\"jsonrpc\":\"2.0\",\"id\":\"raw-duplicate-first\",\"id\":\"raw-duplicate-last\",\"method\":\"tools/call\",\"params\":{\"name\":\"sqlharness_query\",\"arguments\":{\"scope\":{\"profile\":\"sample-a\",\"vars\":{\"tenant\":\"abc\"}},\"scope\":{\"profile\":\"sample-a\",\"vars\":{\"tenant\":\"" + sentinel + "\"}},\"dryRun\":true,\"sql\":\"SELECT 1\"}}}\n";
+        var raw = "{\"jsonrpc\":\"2.0\",\"id\":\"raw-duplicate-first\",\"id\":\"raw-duplicate-last\",\"method\":\"tools/call\",\"params\":{\"name\":\"sqlharness_query\",\"arguments\":{\"target\":\"test/sample-a/abc\",\"target\":\"test/sample-a/" + sentinel + "\",\"dryRun\":true,\"sql\":\"SELECT 1\"}}}\n";
         var sdkMessage = JsonSerializer.Deserialize<JsonRpcMessage>(raw.TrimEnd());
         Assert.Equal("raw-duplicate-last", Assert.IsType<string>(Assert.IsType<JsonRpcRequest>(sdkMessage).Id.Id));
         var rawBytes = Encoding.UTF8.GetBytes(raw);

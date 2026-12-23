@@ -22,7 +22,8 @@ namespace SqlHarness.Mcp.Tests;
 [Collection("McpScopeHome")]
 public sealed class McpParameterBatchTests
 {
-    private const string ProfileName = "parameter-batches";
+    private const string ProfileName = "test/parameter-batches/{tenant}";
+    private const string Target = "test/parameter-batches/frozen";
     private static readonly IReadOnlyDictionary<string, TargetProfile> Profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
     {
         [ProfileName] = new("unreachable.invalid", "batchdb", new Dictionary<string, string> { ["tenant"] = "^frozen$" }, "integrated"),
@@ -32,13 +33,11 @@ public sealed class McpParameterBatchTests
 
     public McpParameterBatchTests(ITestOutputHelper output) => _output = output;
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Served_fixed_and_request_tools_accept_named_and_matrix_singletons_offline(bool requestScope)
+    [Fact]
+    public async Task Served_tools_accept_named_and_matrix_singletons_offline()
     {
         var attempts = 0;
-        await using var served = await ServedCatalog.CreateAsync(requestScope, () => Interlocked.Increment(ref attempts));
+        await using var served = await ServedCatalog.CreateAsync(() => Interlocked.Increment(ref attempts));
         var schemas = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
         var measure = ServedSchema(schemas.Single(tool => tool.Name == "sqlharness_measure"));
         var compare = ServedSchema(schemas.Single(tool => tool.Name == "sqlharness_compare"));
@@ -49,9 +48,9 @@ public sealed class McpParameterBatchTests
         AssertCollectionBounds(compare, "parameterSetFiles");
         AssertCollectionBounds(Properties(compare).GetProperty("matrix"), "values");
 
-        object? target = requestScope ? new { profile = ProfileName, vars = new Dictionary<string, string> { ["tenant"] = "frozen" } } : null;
         var setCall = new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["query"] = new { sql = "SELECT @id" },
             ["parameterSets"] = new[] { new { name = "only", parameters = new[] { new { name = "id", type = "int", value = "7" } } } },
             ["repeat"] = 1,
@@ -59,6 +58,7 @@ public sealed class McpParameterBatchTests
         };
         var matrixCall = new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["baseline"] = new { sql = "SELECT @id" },
             ["candidate"] = new { sql = "SELECT @id" },
             ["subject"] = "singleton",
@@ -67,11 +67,6 @@ public sealed class McpParameterBatchTests
             ["repeat"] = 1,
             ["dryRun"] = true,
         };
-        if (requestScope)
-        {
-            setCall["target"] = target;
-            matrixCall["target"] = target;
-        }
 
         var setResult = await served.Client.CallToolAsync("sqlharness_measure", setCall, cancellationToken: CancellationToken.None);
         var matrixResult = await served.Client.CallToolAsync("sqlharness_compare", matrixCall, cancellationToken: CancellationToken.None);
@@ -87,7 +82,7 @@ public sealed class McpParameterBatchTests
     public async Task Served_compare_classifies_offline_list_paths_for_both_IN_forms()
     {
         var attempts = 0;
-        await using var served = await ServedCatalog.CreateAsync(requestScope: false, () => Interlocked.Increment(ref attempts));
+        await using var served = await ServedCatalog.CreateAsync(() => Interlocked.Increment(ref attempts));
         var forms = new[] { "SELECT 1 WHERE 1 IN @Ids", "SELECT 1 WHERE 1 IN (@Ids)" };
         var scenarios = new[]
         {
@@ -121,6 +116,7 @@ public sealed class McpParameterBatchTests
                     : "SELECT Id INTO #ids FROM dbo.Items; SELECT Id FROM #ids WHERE Id IN @Ids";
                 var arguments = new Dictionary<string, object?>
                 {
+                    ["target"] = Target,
                     ["baseline"] = new { sql = querySql },
                     ["candidate"] = new { sql = querySql },
                     ["subject"] = "plan107-diagnostic",
@@ -192,7 +188,7 @@ public sealed class McpParameterBatchTests
     public async Task Served_artifact_statement_keeps_identity_and_hidden_work_omissions_at_minimum_and_default_budgets()
     {
         using var temp = new McpBatchTempDirectory();
-        await using var served = await ServedCatalog.CreateAsync(requestScope: false, () => { });
+        await using var served = await ServedCatalog.CreateAsync(() => { });
         const string id = "hidden-work-budget";
         var directory = Path.Combine(SqlHarnessPaths.CompareDir, id);
         Directory.CreateDirectory(directory);
@@ -226,7 +222,7 @@ public sealed class McpParameterBatchTests
 
         foreach (var budget in new[] { 4096, (int?)null })
         {
-            var arguments = new Dictionary<string, object?> { ["id"] = id, ["section"] = "statements" };
+            var arguments = new Dictionary<string, object?> { ["target"] = Target, ["id"] = id, ["section"] = "statements" };
             if (budget is int bytes) arguments["maxResultBytes"] = bytes;
             var response = await served.Client.CallToolAsync("sqlharness_artifact", arguments, cancellationToken: CancellationToken.None);
             var text = Text(response);
@@ -262,7 +258,7 @@ public sealed class McpParameterBatchTests
         using var temp = new McpBatchTempDirectory();
         var sessionFactory = new BatchRecordingSessionFactory();
         var module = new SqlHarnessModule(sessionFactory, () => Profiles);
-        await using var served = await ServedCatalog.CreateAsync(requestScope: false, moduleFactory: _ => module);
+        await using var served = await ServedCatalog.CreateAsync(moduleFactory: _ => module);
         var all = Enumerable.Range(1, 33).Select(value => new { name = $"case-{value:D2}", parameters = new[] { new { name = "id", type = "int", value = value.ToString() } } }).ToArray();
         var calls = new List<(string Operation, int RequestBytes, int OutputBytes, string Artifact)>();
         long recoveryRequestBytes = 0;
@@ -273,6 +269,7 @@ public sealed class McpParameterBatchTests
         {
             var arguments = new Dictionary<string, object?>
             {
+                ["target"] = Target,
                 ["query"] = new { sql = "SELECT @id" },
                 ["parameterSets"] = sets,
                 ["repeat"] = 1,
@@ -305,6 +302,7 @@ public sealed class McpParameterBatchTests
             var (requestStart, outputStart) = served.TransportByteCounts;
             var artifactResult = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
             {
+                ["target"] = Target,
                 ["id"] = call.Artifact,
                 ["section"] = "summary",
             }, cancellationToken: CancellationToken.None);
@@ -342,8 +340,8 @@ public sealed class McpParameterBatchTests
 
     private static JsonElement Envelope(CallToolResult result) => JsonDocument.Parse(Text(result)).RootElement;
 
-    private static McpScope FixedScope() => McpScope.Create(
-        new McpServerOptions { Profile = ProfileName, Vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
+    private static McpScope FixedScope() => McpTest.Scope(
+        new McpServerOptions { Targets = [Target] },
         Profiles);
 
     private sealed class ServedCatalog : IAsyncDisposable
@@ -359,10 +357,10 @@ public sealed class McpParameterBatchTests
         public ArtifactOwner Owner { get; private set; } = null!;
         public (long Input, long Output) TransportByteCounts => (_clientWriter.BytesWritten, _serverWriter.BytesWritten);
 
-        public static async Task<ServedCatalog> CreateAsync(bool requestScope, Action onConnect)
-            => await CreateAsync(requestScope, scope => new SqlHarnessModule(new ForbiddenSessionFactory(onConnect), scope.ProfileProvider));
+        public static async Task<ServedCatalog> CreateAsync(Action onConnect)
+            => await CreateAsync(scope => new SqlHarnessModule(new ForbiddenSessionFactory(onConnect), () => scope.Profiles));
 
-        public static async Task<ServedCatalog> CreateAsync(bool requestScope, Func<McpScope, ISqlHarnessModule> moduleFactory)
+        public static async Task<ServedCatalog> CreateAsync(Func<McpScope, ISqlHarnessModule> moduleFactory)
         {
             var catalog = new ServedCatalog();
             catalog._clientWriter = new RecordingWriteStream(catalog._clientToServer.Writer.AsStream());
@@ -372,20 +370,9 @@ public sealed class McpParameterBatchTests
                 ServerInfo = new Implementation { Name = "sqlharness-tests", Version = "1.0" },
                 ProtocolVersion = McpHost.FallbackProtocolVersion,
             };
-            if (requestScope)
-            {
-                var process = McpProcessContext.Create(
-                    new SqlHarness.Mcp.McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] },
-                    () => Profiles);
-                McpToolCatalog.Wire(options, process, moduleFactory: moduleFactory);
-            }
-            else
-            {
-                var scope = FixedScope();
-                catalog.Owner = scope.Owner;
-                var module = moduleFactory(scope);
-                McpToolCatalog.Wire(options, scope, module);
-            }
+            var scope = FixedScope();
+            catalog.Owner = scope.Owner;
+            McpTest.Wire(options, scope, moduleFactory(scope));
             var server = McpServer.Create(
                 new StreamServerTransport(catalog._clientToServer.Reader.AsStream(), catalog._serverWriter, "batch-test-server", NullLoggerFactory.Instance),
                 options,

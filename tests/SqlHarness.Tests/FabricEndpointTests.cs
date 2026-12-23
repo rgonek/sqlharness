@@ -505,16 +505,13 @@ public sealed class FabricEndpointTests
     }
 
     [Fact]
-    public void Capabilities_mentions_fabric_limits_in_sql_server_summary_and_guidance()
+    public void Capabilities_describe_fabric_as_its_own_platform()
     {
-        var capabilities = SqlHarnessCapabilitiesProvider.Get(SqlEngine.SqlServer, "fabric-sample");
-        Assert.Contains("Fabric", capabilities.Engines[0].Summary, StringComparison.Ordinal);
-        Assert.Contains("TVPs", capabilities.Engines[0].Summary, StringComparison.Ordinal);
-        Assert.Contains("Fabric", capabilities.EngineGuidance!.Fabric, StringComparison.Ordinal);
-        Assert.Contains("TVPs", capabilities.EngineGuidance!.Fabric, StringComparison.Ordinal);
-
-        var postgres = SqlHarnessCapabilitiesProvider.Get(SqlEngine.Postgres, "pg-sample");
-        Assert.Null(postgres.EngineGuidance!.Fabric);
+        var fabric = SqlHarnessCapabilitiesProvider.Get(TargetPlatform.Fabric);
+        Assert.Contains("TVPs", Assert.Single(fabric.Engines).Summary, StringComparison.Ordinal);
+        Assert.Null(fabric.EngineGuidance!.Rollback);
+        Assert.Null(fabric.EngineGuidance.TableIo);
+        Assert.DoesNotContain("Fabric", SqlHarnessCapabilitiesProvider.Get(TargetPlatform.Postgres).Engines.Single().Summary, StringComparison.Ordinal);
     }
 
     private static IReadOnlyDictionary<string, TargetProfile> FabricProfiles() =>

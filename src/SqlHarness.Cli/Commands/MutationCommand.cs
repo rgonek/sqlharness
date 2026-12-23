@@ -68,6 +68,7 @@ public sealed class MutationCommand(
                 target, sql, parameters, timeout, settings.MaxRows, settings.ExpectDatabase)
             {
                 DryRun = settings.DryRun,
+                UsesDefaultTimeout = settings.Timeout is null,
                 SessionKey = sessionKey,
             };
             var mode = ResolveOutputMode(settings.Json, output: settings.Output);

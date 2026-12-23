@@ -9,18 +9,18 @@ using SqlHarness.Mcp.Tools;
 namespace SqlHarness.Mcp.Tests;
 
 [Collection("McpScopeHome")]
-public sealed class McpRequestScopeIsolationTests : IDisposable
+public sealed class McpTargetIsolationTests : IDisposable
 {
     private readonly string _home;
     private readonly string? _savedHome;
     private static readonly IReadOnlyDictionary<string, TargetProfile> Profiles =
         new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["sample-a"] = Profile("server-a", "database-a"),
-            ["sample-b"] = Profile("server-b", "database-b"),
+            ["test/sample-a/{tenant}"] = Profile("server-a", "database-a"),
+            ["test/sample-b/{tenant}"] = Profile("server-b", "database-b"),
         };
 
-    public McpRequestScopeIsolationTests()
+    public McpTargetIsolationTests()
     {
         _savedHome = Environment.GetEnvironmentVariable("SQLHARNESS_HOME");
         _home = Path.Combine(Path.GetTempPath(), "sqlharness-request-scope-" + Guid.NewGuid().ToString("N"));
@@ -38,10 +38,10 @@ public sealed class McpRequestScopeIsolationTests : IDisposable
         server, database, new Dictionary<string, string> { ["tenant"] = "^example$" }, "integrated");
 
     private static McpProcessContext Process() => McpProcessContext.Create(
-        new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a", "sample-b"] },
+        new McpServerOptions { Targets = ["test/sample-a/**", "test/sample-b/**"] },
         () => Profiles);
 
-    private static McpRequestScopeArgument Scope(string profile) => new(profile, new Dictionary<string, string> { ["tenant"] = "example" });
+    private static string Scope(string profile) => $"test/{profile}/example";
 
     private static string Text(CallToolResult result) => Assert.Single(result.Content.OfType<TextContentBlock>()).Text;
 
@@ -78,11 +78,11 @@ public sealed class McpRequestScopeIsolationTests : IDisposable
     }
 
     [Fact]
-    public async Task Concurrent_queries_on_two_request_scopes_each_return_their_own_database()
+    public async Task Concurrent_queries_on_two_targets_each_return_their_own_database()
     {
         var process = Process();
         var sessions = new CoreSessionFactory(blockedSessions: 2);
-        var handlers = new McpRequestToolHandlers(process, moduleFactory: scope => new SqlHarnessModule(sessions, scope.ProfileProvider));
+        var handlers = new McpToolHandlers(process, moduleFactory: scope => new SqlHarnessModule(sessions, () => scope.Profiles));
         var budget = TimeSpan.FromSeconds(30);
 
         var first = handlers.QueryAsync(null!, Scope("sample-a"), "SELECT 1 AS A");
@@ -117,19 +117,18 @@ public sealed class McpRequestScopeIsolationTests : IDisposable
             var process = McpProcessContext.Create(
                 new McpServerOptions
                 {
-                    RequestScope = true,
-                    AllowedProfiles = ["sample-a", "sample-b"],
+                    Targets = ["test/sample-a/**", "test/sample-b/**"],
                     InputRoots = [inputRoot],
                 },
                 () => Profiles);
-            var handlers = new McpRequestToolHandlers(process, moduleFactory: scope =>
-                new SqlHarnessModule(new EmptySessionFactory(), scope.ProfileProvider));
+            var handlers = new McpToolHandlers(process, moduleFactory: scope =>
+                new SqlHarnessModule(new EmptySessionFactory(), () => scope.Profiles));
 
             var matrix = await handlers.CompareAsync(
-                null!, new McpSqlSourceArgument { Sql = "SELECT @n" }, new McpSqlSourceArgument { Sql = "SELECT @n" },
-                Scope("sample-a"), "batch-query", "whole", matrix: new McpMatrixArgument { Name = "n", Type = "int", Values = ["1", "2"] }, repeat: 1);
+                null!, Scope("sample-a"), new McpSqlSourceArgument { Sql = "SELECT @n" }, new McpSqlSourceArgument { Sql = "SELECT @n" },
+                "batch-query", "whole", matrix: new McpMatrixArgument { Name = "n", Type = "int", Values = ["1", "2"] }, repeat: 1);
             var parameterSets = await handlers.MeasureAsync(
-                null!, new McpSqlSourceArgument { Sql = "SELECT @n" }, Scope("sample-b"),
+                null!, Scope("sample-b"), new McpSqlSourceArgument { Sql = "SELECT @n" },
                 parameterSetFiles: [Path.Combine(inputRoot, "small.sqljson"), Path.Combine(inputRoot, "large.sqljson")], repeat: 1);
 
             Assert.False(matrix.IsError == true, Text(matrix));
@@ -139,19 +138,19 @@ public sealed class McpRequestScopeIsolationTests : IDisposable
                     ? owner.Deserialize<ArtifactOwner>(new JsonSerializerOptions(JsonSerializerDefaults.Web))
                     : null))
                 .ToArray();
-            var matrixManifests = manifests.Where(item => item.Owner?.Profile == "sample-a").ToArray();
-            var setManifest = Assert.Single(manifests, item => item.Owner?.Profile == "sample-b");
+            var matrixManifests = manifests.Where(item => item.Owner?.Target == "test/sample-a/example").ToArray();
+            var setManifest = Assert.Single(manifests, item => item.Owner?.Target == "test/sample-b/example");
             Assert.Equal(2, matrixManifests.Length);
-            var expectedA = process.ResolveScope(new McpRequestScope("sample-a", new Dictionary<string, string> { ["tenant"] = "example" })).Owner;
-            var expectedB = process.ResolveScope(new McpRequestScope("sample-b", new Dictionary<string, string> { ["tenant"] = "example" })).Owner;
+            var expectedA = process.ResolveScope("test/sample-a/example").Owner;
+            var expectedB = process.ResolveScope("test/sample-b/example").Owner;
             Assert.All(matrixManifests, item => Assert.True(expectedA.Matches(item.Owner)));
             Assert.True(expectedB.Matches(setManifest.Owner));
 
             // The writer-produced artifact is readable by its request owner
             // and denied when the other request scope presents the same ID.
             var setId = Path.GetFileName(Path.GetDirectoryName(setManifest.Path))!;
-            var ownRead = await handlers.ArtifactAsync(null!, setId, "summary", Scope("sample-b"));
-            var foreignRead = await handlers.ArtifactAsync(null!, setId, "summary", Scope("sample-a"));
+            var ownRead = await handlers.ArtifactAsync(null!, Scope("sample-b"), setId, "summary");
+            var foreignRead = await handlers.ArtifactAsync(null!, Scope("sample-a"), setId, "summary");
             Assert.False(ownRead.IsError == true, Text(ownRead));
             Assert.True(foreignRead.IsError == true, Text(foreignRead));
         }
@@ -213,11 +212,11 @@ public sealed class McpRequestScopeIsolationTests : IDisposable
     }
 
     [Fact]
-    public async Task Request_facade_artifact_reads_use_each_scope_and_survive_process_restart()
+    public async Task Artifact_reads_use_each_target_and_survive_process_restart()
     {
         var firstProcess = Process();
-        var scopeA = firstProcess.ResolveScope(new McpRequestScope("sample-a", new Dictionary<string, string> { ["tenant"] = "example" }));
-        var scopeB = firstProcess.ResolveScope(new McpRequestScope("sample-b", new Dictionary<string, string> { ["tenant"] = "example" }));
+        var scopeA = firstProcess.ResolveScope("test/sample-a/example");
+        var scopeB = firstProcess.ResolveScope("test/sample-b/example");
         var idA = WriteArtifact("request-scope-a", scopeA.Owner, "artifact-from-a-marker");
         var idB = WriteArtifact("request-scope-b", scopeB.Owner, "artifact-from-b-marker");
         var idLegacy = WriteArtifact("request-scope-legacy", null, "legacy-artifact-marker");
@@ -225,40 +224,40 @@ public sealed class McpRequestScopeIsolationTests : IDisposable
         // A new process context uses the same frozen startup definitions and
         // reads A's owned artifact. It has no remembered mutable selection.
         var restarted = Process();
-        var handlers = new McpRequestToolHandlers(restarted);
-        var aRead = handlers.ArtifactAsync(null!, idA, "summary", Scope("sample-a"));
-        var bRead = handlers.ArtifactAsync(null!, idB, "summary", Scope("sample-b"));
+        var handlers = new McpToolHandlers(restarted);
+        var aRead = handlers.ArtifactAsync(null!, Scope("sample-a"), idA, "summary");
+        var bRead = handlers.ArtifactAsync(null!, Scope("sample-b"), idB, "summary");
         var results = await Task.WhenAll(aRead, bRead);
         Assert.All(results, result => Assert.False(result.IsError == true, Text(result)));
         Assert.Contains("artifact-from-a-marker", Text(results[0]), StringComparison.Ordinal);
         Assert.Contains("artifact-from-b-marker", Text(results[1]), StringComparison.Ordinal);
 
-        var foreign = await handlers.ArtifactAsync(null!, idA, "summary", Scope("sample-b"));
+        var foreign = await handlers.ArtifactAsync(null!, Scope("sample-b"), idA, "summary");
         Assert.True(foreign.IsError == true);
         Assert.DoesNotContain("artifact-from-a-marker", Text(foreign), StringComparison.Ordinal);
-        var legacy = await handlers.ArtifactAsync(null!, idLegacy, "summary", Scope("sample-a"));
+        var legacy = await handlers.ArtifactAsync(null!, Scope("sample-a"), idLegacy, "summary");
         Assert.True(legacy.IsError == true);
         Assert.DoesNotContain("legacy-artifact-marker", Text(legacy), StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Request_facade_refuses_foreign_and_legacy_snapshot_before_connecting()
+    public async Task Snapshot_tool_refuses_foreign_and_legacy_snapshot_before_connecting()
     {
         var process = Process();
-        var scopeA = process.ResolveScope(new McpRequestScope("sample-a", new Dictionary<string, string> { ["tenant"] = "example" }));
-        var handlers = new McpRequestToolHandlers(process);
+        var scopeA = process.ResolveScope("test/sample-a/example");
+        var handlers = new McpToolHandlers(process);
         WriteSnapshot("owned-by-a", scopeA.Owner);
         WriteSnapshot("legacy-without-owner", null);
 
         foreach (var name in new[] { "owned-by-a", "legacy-without-owner" })
         {
-            var diff = await handlers.SnapshotAsync(null!, "diff", name, Scope("sample-b"), "SELECT 1");
+            var diff = await handlers.SnapshotAsync(null!, Scope("sample-b"), "diff", name, "SELECT 1");
             Assert.True(diff.IsError == true, Text(diff));
             Assert.Equal("error", Envelope(diff).GetProperty("status").GetString());
             Assert.False(Envelope(diff).TryGetProperty("exitCode", out _));
             Assert.Equal("The snapshot is not available in the current scope.", Envelope(diff).GetProperty("error").GetProperty("message").GetString());
 
-            var capture = await handlers.SnapshotAsync(null!, "capture", name, Scope("sample-b"), "SELECT 1");
+            var capture = await handlers.SnapshotAsync(null!, Scope("sample-b"), "capture", name, "SELECT 1");
             Assert.True(capture.IsError == true, Text(capture));
             Assert.Equal("error", Envelope(capture).GetProperty("status").GetString());
             Assert.False(Envelope(capture).TryGetProperty("exitCode", out _));

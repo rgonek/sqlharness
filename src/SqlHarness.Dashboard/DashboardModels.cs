@@ -71,6 +71,7 @@ public sealed record OperationSummary(
     public int? RecordsAffected { get; init; }
     public string? SqlPreview { get; init; }
     public bool SqlPreviewTruncated { get; init; }
+    public string? Environment { get; init; }
 }
 
 public sealed record OperationAnnotation(string? AgentLabel, bool AgentKeep, bool OwnerStarred, string? OwnerNote);

@@ -9,7 +9,7 @@ using SqlHarness.Core.Targets;
 
 namespace SqlHarness.Cli.Commands;
 
-[Description("Check local installation and profile-file availability without connecting.")]
+[Description("Check local installation and the targets file without connecting.")]
 public sealed class DoctorCommand(OutputContext output) : AsyncCommand<DoctorCommand.Settings>
 {
     /// <summary>
@@ -47,13 +47,26 @@ public sealed class DoctorCommand(OutputContext output) : AsyncCommand<DoctorCom
             warnings.Add($"SQLHarness home '{homePath}' is readable by other users; run: chmod 700 '{homePath}'");
         }
 
+        string? targetsProblem = null;
+        var targetsPresent = File.Exists(SqlHarnessPaths.TargetsFile);
+        try
+        {
+            _ = ProfileStore.Load();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            targetsProblem = exception.Message;
+            warnings.Add(exception.Message);
+        }
+
         var report = new
         {
             version = assembly.GetName().Version?.ToString(3) ?? "0.0.0",
             buildId = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
             runtime = Environment.Version.ToString(),
-            profilesFilePresent = File.Exists(SqlHarnessPaths.TargetsFile),
-            profileDirectoryPresent = Directory.Exists(Path.GetDirectoryName(SqlHarnessPaths.TargetsFile)),
+            targetsFilePresent = targetsPresent,
+            targetsValid = targetsPresent ? targetsProblem is null : (bool?)null,
+            targetsDirectoryPresent = Directory.Exists(Path.GetDirectoryName(SqlHarnessPaths.TargetsFile)),
             configFilePresent = config.Status != SqlHarnessConfigStatus.Missing,
             configValid = config.Status != SqlHarnessConfigStatus.Invalid,
             journalEnabled = config.Config.Journal.Enabled,

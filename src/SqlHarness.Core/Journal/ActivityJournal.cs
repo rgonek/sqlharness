@@ -90,11 +90,11 @@ public sealed class ActivityJournal : IActivityJournal
                 INSERT INTO operations (session_id, operation, host_pid, host_started_at, started_at, updated_at,
                     status, profile, vars_json, mutation_requested, sql_hash, candidate_sql_hash, sql_text, candidate_sql_text,
                     client_call_id, agent_model, agent_reasoning_effort, agent_session_id, agent_turn_id, agent_turn_trigger, agent_thread_source,
-                    operation_ref, dry_run, compare_subject, compare_scope, compare_conditions_json, setup_sql_text)
+                    operation_ref, dry_run, compare_subject, compare_scope, compare_conditions_json, setup_sql_text, environment)
                 VALUES ($session, $operation, $hostPid, $hostStarted, $now, $now,
                     'running', $profile, $vars, $mutation, $sqlHash, $candidateHash, $sqlText, $candidateText,
                     $callId, $agentModel, $agentEffort, $agentSession, $agentTurn, $agentTrigger, $agentSource,
-                    $operationRef, $dryRun, $compareSubject, $compareScope, $compareConditions, $setupSqlText)
+                    $operationRef, $dryRun, $compareSubject, $compareScope, $compareConditions, $setupSqlText, $environment)
                 RETURNING id;
                 """;
             insert.Parameters.AddWithValue("$session", sessionId);
@@ -103,6 +103,7 @@ public sealed class ActivityJournal : IActivityJournal
             insert.Parameters.AddWithValue("$hostStarted", Nullable(session.HostStartedAt));
             insert.Parameters.AddWithValue("$now", now);
             insert.Parameters.AddWithValue("$profile", (object?)start.Profile ?? DBNull.Value);
+            insert.Parameters.AddWithValue("$environment", (object?)start.Environment ?? DBNull.Value);
             insert.Parameters.AddWithValue("$vars", (object?)VarsJson(start.Vars) ?? DBNull.Value);
             insert.Parameters.AddWithValue("$mutation", start.MutationRequested ? 1 : 0);
             insert.Parameters.AddWithValue("$sqlHash", (object?)start.SqlHash ?? DBNull.Value);

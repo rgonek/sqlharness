@@ -91,7 +91,10 @@ public sealed class WatchCommand(ISqlHarnessModule module, OutputContext output,
                 maxDuration,
                 until,
                 untilUnchanged,
-                settings.HistoryLimit);
+                settings.HistoryLimit)
+            {
+                UsesDefaultTimeout = settings.Timeout is null,
+            };
             // Separate NDJSON output path: the existing final JSON below is untouched.
             if (string.Equals(settings.Output, "ndjson", StringComparison.OrdinalIgnoreCase))
             {

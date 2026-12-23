@@ -18,6 +18,9 @@ internal sealed record PreparedCompareFamily(
     CompareClassificationReport Classification,
     IReadOnlySet<string> SetupTempTables)
 {
+    /// <summary>The caller's target bound to its template and variables.</summary>
+    internal required SqlTargetRequest Request { get; init; }
+    internal required int TimeoutSeconds { get; init; }
     internal SqlSafetyDecision? SetupSafety { get; init; }
     internal SqlRiskTier Tier { get; init; }
     internal IReadOnlyList<string> SafetyNotices { get; init; } = [];
@@ -37,7 +40,7 @@ internal static class CompareOperationPreparer
     internal static void EnsureSafe(SqlSafetyDecision decision, string label)
     {
         if (!decision.Allowed)
-            throw new SqlHarnessSafetyException($"SQL safety rejection for {label}: {decision.RejectionDescription}");
+            throw new StatementRejectedException($"SQL safety rejection for {label}: {decision.RejectionDescription}");
     }
 
     internal static PreparedCompareFamily PrepareFixed(
@@ -53,7 +56,8 @@ internal static class CompareOperationPreparer
         List<string> knownSecrets,
         IReadOnlyList<SqlHarnessParameterInput>? typedParameters = null,
         IReadOnlyList<SqlHarnessParameterInput>? classificationListInputs = null,
-        SqlHarnessRollbackDmlOptions? rollbackDml = null)
+        SqlHarnessRollbackDmlOptions? rollbackDml = null,
+        bool defaultTimeout = false)
     {
         ArgumentNullException.ThrowIfNull(targetRequest);
         ArgumentNullException.ThrowIfNull(profiles);
@@ -67,9 +71,9 @@ internal static class CompareOperationPreparer
         if (repeat is < 1 or > 100)
             throw new SqlHarnessSafetyException("Compare repetitions must be between 1 and 100.");
 
-        var target = TargetResolver.Resolve(targetRequest, profiles);
+        var (target, boundRequest, admittedTimeout) = TargetPolicyGate.Admit(
+            targetRequest, profiles, TargetOperations.Compare, timeoutSeconds, defaultTimeout);
         OperationSecrets.AddCredentials(knownSecrets, target);
-        FabricEndpoint.RejectBenchmarkCommand(target, "compare");
         if (rollbackDml is not null)
             RollbackBenchmarkPolicy.RequireTarget(targetRequest, target, rollbackDml.ExpectDatabase);
         var dialect = SqlDialects.For(target.Engine);
@@ -135,6 +139,8 @@ internal static class CompareOperationPreparer
                 BenchmarkReports.ClassificationLabel(candidateSafety)),
             setupTemps)
         {
+            Request = boundRequest,
+            TimeoutSeconds = admittedTimeout,
             SetupSafety = setupSafety,
             SafetyNotices = (setupSafety?.Notices ?? [])
                 .Concat(baselineSafety.Notices)

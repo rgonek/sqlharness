@@ -10,8 +10,7 @@ namespace SqlHarness.Tests;
 public class ArtifactOwnerTests
 {
     private static readonly ArtifactOwner Owner = new(
-        "owner-profile",
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "acme" },
+        "dev/owner/acme",
         "sqlserver",
         "owner-server",
         "ownerdb");
@@ -28,7 +27,7 @@ public class ArtifactOwnerTests
         Assert.NotNull(ArtifactReader.ReadSection(temp.Path, id, "summary", Owner));
 
         var refused = Assert.Throws<ArtifactReadException>(
-            () => ArtifactReader.ReadSection(temp.Path, id, "summary", Owner with { Profile = "other-profile" }));
+            () => ArtifactReader.ReadSection(temp.Path, id, "summary", Owner with { Target = "dev/other/acme" }));
         Assert.Equal(SqlHarnessExitCode.Safety, refused.ExitCode);
 
         // The offline CLI path (no owner) keeps reading by name.

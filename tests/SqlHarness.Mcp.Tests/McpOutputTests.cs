@@ -316,9 +316,9 @@ public sealed class McpOutputTests
             OperationFailureMapper.Map(new InvalidOperationException("offline boom"), OperationPhase.Validation));
 
         var profile = new TargetProfile("offline-host.invalid", "offlinedb", new Dictionary<string, string>(), "integrated");
-        var scope = McpScope.Create(new McpServerOptions { Profile = "offline-profile" },
-            new Dictionary<string, TargetProfile> { ["offline-profile"] = profile });
-        var handlers = new McpToolHandlers(scope, new ThrowingOfflineModule());
+        var scope = McpTest.Scope(new McpServerOptions { Targets = ["test/offline-profile"] },
+            new Dictionary<string, TargetProfile> { ["test/offline-profile"] = profile });
+        var handlers = McpTest.Handlers(scope, new ThrowingOfflineModule());
 
         var result = await handlers.PlanAsync(null!, content: "<ShowPlanXML/>");
         var envelope = EnvelopeOf(result);
@@ -641,7 +641,7 @@ public sealed class McpOutputTests
     [Fact]
     public void Mcp_compare_emits_artifact_id_resolved_target_and_truthful_metrics()
     {
-        var owner = new ArtifactOwner("profile", new Dictionary<string, string>(), "sqlserver", "sql-a", "AdventureWorks");
+        var owner = new ArtifactOwner("test/profile", "sqlserver", "sql-a", "AdventureWorks");
         var home = Path.Combine(Path.GetTempPath(), "sqlharness-mcp-id-" + Guid.NewGuid().ToString("N"));
         var parent = Path.Combine(home, "deep", new string('p', 90), "artifacts");
         Directory.CreateDirectory(parent);
@@ -1054,7 +1054,7 @@ public sealed class McpOutputTests
     [Fact]
     public void Thirty_two_mixed_cases_at_4096_preserve_decisions_across_pages()
     {
-        var owner = new ArtifactOwner("profile", new Dictionary<string, string>(), "sqlserver", "server", "db");
+        var owner = new ArtifactOwner("test/profile", "sqlserver", "server", "db");
         var root = Path.Combine(Path.GetTempPath(), $"sqlharness-mcp-matrix32-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         try
@@ -1129,7 +1129,7 @@ public sealed class McpOutputTests
     [Fact]
     public void Matrix_omitted_cells_are_reachable_through_artifact_scope()
     {
-        var owner = new ArtifactOwner("profile", new Dictionary<string, string>(), "sqlserver", "server", "db");
+        var owner = new ArtifactOwner("test/profile", "sqlserver", "server", "db");
         var root = Path.Combine(Path.GetTempPath(), $"sqlharness-mcp-matrix-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         try
@@ -1173,7 +1173,7 @@ public sealed class McpOutputTests
             Assert.False(string.IsNullOrWhiteSpace(matrixArtifactId), "Paged recovery must identify the scope-owned matrix index artifact.");
             Assert.Equal(JsonValueKind.Number, projected.GetProperty("continuation").ValueKind);
             var foreign = Assert.Throws<ArtifactReadException>(() => ArtifactReader.ReadSection(
-                root, matrixArtifactId!, "matrix-cells", owner with { Profile = "foreign-profile" }, projected.GetProperty("continuation").GetInt32()));
+                root, matrixArtifactId!, "matrix-cells", owner with { Target = "test/foreign-profile" }, projected.GetProperty("continuation").GetInt32()));
             Assert.Equal("The artifact is not available in the current scope.", foreign.Message);
             var recovered = new List<int>();
             var recoveredValues = new List<string?>();

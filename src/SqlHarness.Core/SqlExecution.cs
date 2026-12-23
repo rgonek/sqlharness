@@ -236,25 +236,30 @@ internal static class SqlExecution
 
 internal sealed class SqlClientSessionFactory : ISqlSessionFactory
 {
-    private static readonly IReadOnlyList<string> AccessTokenArguments =
-        ["account", "get-access-token", "--resource", "https://database.windows.net/"];
-    private readonly IAzureCli _azureCli;
+    private const string AccessTokenResource = "https://database.windows.net/";
+    private readonly AzureCliTokenCache _tokens;
     private readonly Func<string, string?, CancellationToken, Task<ISqlSession>> _connector;
     private readonly int _connectTimeoutSeconds;
 
     internal SqlClientSessionFactory(IAzureCli azureCli, int connectTimeoutSeconds = ConnectionConfig.DefaultTimeoutSeconds)
         : this(azureCli, ConnectSqlClientAsync, connectTimeoutSeconds) { }
 
+    internal SqlClientSessionFactory(AzureCliTokenCache tokens, int connectTimeoutSeconds)
+        : this(tokens, ConnectSqlClientAsync, connectTimeoutSeconds) { }
+
     internal SqlClientSessionFactory(
         IAzureCli azureCli,
         Func<string, string?, CancellationToken, Task<ISqlSession>> connector,
         int connectTimeoutSeconds = ConnectionConfig.DefaultTimeoutSeconds)
+        : this(new AzureCliTokenCache(azureCli ?? throw new ArgumentNullException(nameof(azureCli))), connector, connectTimeoutSeconds) { }
+
+    private SqlClientSessionFactory(
+        AzureCliTokenCache tokens, Func<string, string?, CancellationToken, Task<ISqlSession>> connector, int connectTimeoutSeconds)
     {
-        ArgumentNullException.ThrowIfNull(azureCli);
         ArgumentNullException.ThrowIfNull(connector);
         if (connectTimeoutSeconds is < ConnectionConfig.MinimumTimeoutSeconds or > ConnectionConfig.MaximumTimeoutSeconds)
             throw new ArgumentOutOfRangeException(nameof(connectTimeoutSeconds));
-        _azureCli = azureCli;
+        _tokens = tokens;
         _connector = connector;
         _connectTimeoutSeconds = connectTimeoutSeconds;
     }
@@ -276,10 +281,9 @@ internal sealed class SqlClientSessionFactory : ISqlSessionFactory
             var tokenScope = recorder?.CapturesEvents == true
                 ? recorder.StartDiagnosticEvent(SqlHarness.Core.Journal.OperationPhase.Connect)
                 : default;
-            System.Text.Json.JsonElement tokenResponse;
             try
             {
-                tokenResponse = await _azureCli.RunJsonAsync(AccessTokenArguments, ct);
+                accessToken = await _tokens.GetAsync(AccessTokenResource, ct);
                 if (recorder?.CapturesEvents == true)
                     tokenScope.Detail("{\"authStrategy\":\"azure-cli\",\"attempt\":1}");
             }
@@ -294,12 +298,11 @@ internal sealed class SqlClientSessionFactory : ISqlSessionFactory
             {
                 tokenScope.Dispose();
             }
-            accessToken = ReadAccessToken(tokenResponse);
             knownSecrets.Add(accessToken);
         }
 
         var connectionString = target.Auth.BuildConnectionString(
-            target.Server, target.Database, _connectTimeoutSeconds);
+            target.Server, target.Database, _connectTimeoutSeconds, FabricEndpoint.IsFabricSqlEndpoint(target));
         ISqlSession? session = null;
         try
         {
@@ -314,19 +317,12 @@ internal sealed class SqlClientSessionFactory : ISqlSessionFactory
         }
         catch
         {
+            if (accessToken is not null)
+                await _tokens.InvalidateAsync(AccessTokenResource, accessToken);
             if (session is not null)
                 await session.DisposeAsync();
             throw;
         }
-    }
-
-    private static string ReadAccessToken(System.Text.Json.JsonElement response)
-    {
-        if (!response.TryGetProperty("accessToken", out var value) ||
-            value.ValueKind != System.Text.Json.JsonValueKind.String ||
-            string.IsNullOrWhiteSpace(value.GetString()))
-            throw new AzureCliException("Azure CLI returned no SQL access token.");
-        return value.GetString()!;
     }
 
     private static async Task<(string Server, string Database)> ReadIdentityAsync(
@@ -385,7 +381,9 @@ internal sealed class SqlClientSessionFactory : ISqlSessionFactory
             executeReaderOverride,
             cleanupOverride,
             clearPool,
-            isFabric: FabricEndpoint.IsFabricSqlEndpoint(connection.DataSource));
+            // BuildConnectionString turns pooling off only for Fabric, including a Fabric target behind another hostname.
+            isFabric: FabricEndpoint.IsFabricSqlEndpoint(connection.DataSource) ||
+                !new SqlConnectionStringBuilder(connection.ConnectionString).Pooling);
 }
 
 internal sealed class SqlClientSession(

@@ -19,12 +19,9 @@ public sealed class McpHostConsole(TextWriter error)
 }
 
 /// <summary>
-/// `mcp serve`: start one MCP server process over stdio in fixed mode
-/// (`mcp serve &lt;profile&gt; --var key=value`) or request-scoped mode
-/// (`mcp serve --request-scope --allow-profile &lt;profile&gt;`). The selected
-/// profile and vars, or the explicit profile allowlist, are frozen at startup;
-/// request scopes are resolved immutably per call, with no mutable selection.
-/// Raw targets, --unsafe-direct, and unsupported startup options are rejected.
+/// `mcp serve --targets &lt;address-or-glob&gt;`: start one MCP server process over stdio. The target
+/// allowlist is frozen at startup; each call names one address from it. Raw targets and
+/// --unsafe-direct are rejected.
 /// </summary>
 public sealed class McpServeCommand(
     McpHostConsole console,
@@ -34,21 +31,9 @@ public sealed class McpServeCommand(
 {
     public sealed class Settings : CommandSettings
     {
-        [CommandArgument(0, "[<profile>]")]
-        [Description("Closed target profile frozen for this server process.")]
-        public string? Profile { get; set; }
-
-        [CommandOption("--request-scope")]
-        [Description("Resolve a closed target profile from each target-dependent request.")]
-        public bool RequestScope { get; set; }
-
-        [CommandOption("--allow-profile <PROFILE>")]
-        [Description("Profile permitted for request-scoped mode. Required and repeatable with --request-scope.")]
-        public string[] AllowedProfiles { get; set; } = [];
-
-        [CommandOption("--var <KEY=VALUE>")]
-        [Description("Profile variable fixed at startup.")]
-        public string[] Vars { get; set; } = [];
+        [CommandOption("--targets <ADDRESS_OR_GLOB>")]
+        [Description("Target this server may use: an exact address or a glob such as uat/**. Repeatable and required. The environment must be literal.")]
+        public string[] Targets { get; set; } = [];
 
         [CommandOption("--input-root <DIRECTORY>")]
         [Description("Absolute directory allowing file inputs. Repeatable; empty by default (no file inputs).")]
@@ -75,49 +60,12 @@ public sealed class McpServeCommand(
     {
         if (settings.UnsafeDirect)
             return Task.FromResult(Fail("The MCP server does not support --unsafe-direct."));
-        if (settings.RequestScope)
-        {
-            if (!string.IsNullOrWhiteSpace(settings.Profile) || settings.Vars.Length != 0)
-                return Task.FromResult(Fail("Request-scoped mode cannot include a startup profile or --var."));
-            if (settings.AllowedProfiles.Length == 0 || settings.AllowedProfiles.Any(string.IsNullOrWhiteSpace))
-                return Task.FromResult(Fail("Request-scoped mode requires at least one --allow-profile."));
-            if (settings.AllowedProfiles.Distinct(StringComparer.OrdinalIgnoreCase).Count() != settings.AllowedProfiles.Length)
-                return Task.FromResult(Fail("Each --allow-profile value must be unique."));
-        }
-        else if (settings.AllowedProfiles.Length != 0)
-        {
-            return Task.FromResult(Fail("--allow-profile requires --request-scope."));
-        }
-        else if (string.IsNullOrWhiteSpace(settings.Profile))
-        {
-            return Task.FromResult(Fail("The MCP server requires a closed profile."));
-        }
-
-        var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in settings.Vars)
-        {
-            var separator = item.IndexOf('=');
-            if (separator < 1)
-                return Task.FromResult(Fail("Each --var must use key=value format."));
-            var key = item[..separator];
-            if (string.IsNullOrWhiteSpace(key))
-                return Task.FromResult(Fail("Each --var must use key=value format."));
-            try
-            {
-                vars.Add(key, item[(separator + 1)..]);
-            }
-            catch (ArgumentException)
-            {
-                return Task.FromResult(Fail("Each --var key must be unique."));
-            }
-        }
+        if (settings.Targets.Length == 0)
+            return Task.FromResult(Fail("The MCP server requires at least one --targets address or glob, for example --targets \"uat/**\"."));
 
         var options = new SqlHarness.Mcp.McpServerOptions
         {
-            RequestScope = settings.RequestScope,
-            AllowedProfiles = settings.AllowedProfiles,
-            Profile = settings.Profile ?? string.Empty,
-            Vars = vars,
+            Targets = settings.Targets,
             InputRoots = settings.InputRoots,
             MaxResultBytes = settings.MaxResultBytes,
             MaxOperationSeconds = settings.MaxOperationSeconds,

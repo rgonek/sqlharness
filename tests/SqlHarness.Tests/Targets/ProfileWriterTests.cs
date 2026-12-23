@@ -1,5 +1,4 @@
 using System.Security.AccessControl;
-using System.Text;
 
 using SqlHarness.Core.Targets;
 
@@ -7,256 +6,170 @@ namespace SqlHarness.Tests.Targets;
 
 public sealed class ProfileWriterTests
 {
-    [WindowsFact]
-    public void Update_preserves_sibling_and_rejects_stale_revision()
-    {
-        var path = Path.GetTempFileName();
-        const string original = "{\"a\":{\"server\":\"old\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"},  \"b\": { \"server\":\"sibling\", \"database\":\"d\",\"vars\":{},\"auth\":\"integrated\" }}";
-        try
+    private const string Original = """
         {
-            File.WriteAllText(path, original, new UTF8Encoding(false));
-            var revision = ProfileWriter.Revision(File.ReadAllBytes(path));
-            var profile = new TargetProfile("new", "d", new Dictionary<string, string>(), "integrated", Mutations: new(Writer: new(SameAsReader: true)));
-            var saved = ProfileWriter.Update(path, "a", revision, profile);
-            Assert.Equal(ProfileWriteStatus.Success, saved.Status);
-            Assert.Equal("new", ProfileStore.Load(path)["a"].Server);
-            Assert.Contains("  \"b\": { \"server\":\"sibling\", \"database\":\"d\",\"vars\":{},\"auth\":\"integrated\" }", File.ReadAllText(path));
-            Assert.Equal(ProfileWriteStatus.Conflict, ProfileWriter.Update(path, "a", revision, profile).Status);
-            Assert.Equal(saved.Revision, ProfileWriter.Revision(File.ReadAllBytes(path)));
-            File.WriteAllText(path, "{}");
-            Assert.Equal("new", saved.Profiles!["a"].Server);
+          "connections": { "main": { "platform": "sqlserver", "server": "s", "auth": "integrated" }, "pg": { "platform": "postgres", "server": "s", "auth": "integrated" } },
+          "environments": { "dev": { "protection": "open" } },
+          "targets": { "dev/a": { "connection": "main", "database": "old" },   "dev/b": { "connection": "main",  "database": "sibling" } }
         }
-        finally { File.Delete(path); }
-    }
+        """;
+
+    private static readonly TargetDefinition Edited = new("main", "new");
 
     [WindowsFact]
-    public void Invalid_original_and_invalid_auth_do_not_write()
+    public void Update_replaces_only_the_entry_and_rejects_a_stale_revision()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "{broken");
-            var profile = new TargetProfile("s", "d", new Dictionary<string, string>(), "sql");
-            Assert.Equal(ProfileWriteStatus.Invalid, ProfileWriter.Update(path, "a", ProfileWriter.Revision(File.ReadAllBytes(path)), profile).Status);
-            Assert.Equal("{broken", File.ReadAllText(path));
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllText(path);
-            Assert.Equal(ProfileWriteStatus.Invalid, ProfileWriter.Update(path, "a", ProfileWriter.Revision(File.ReadAllBytes(path)), profile).Status);
-            Assert.Equal(before, File.ReadAllText(path));
-        }
-        finally { File.Delete(path); }
-    }
+        using var file = new TargetsFile(Original);
+        var revision = ProfileWriter.Revision(file.Bytes);
 
-    [WindowsFact]
-    public void Missing_document_and_missing_profile_leave_document_untouched()
-    {
-        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var profile = new TargetProfile("s", "d", new Dictionary<string, string>(), "integrated");
-        Assert.Equal(ProfileWriteStatus.Invalid, ProfileWriter.Update(path, "a", "revision", profile).Status);
-        try
-        {
-            File.WriteAllText(path, "{\"b\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var bytes = File.ReadAllBytes(path);
-            Assert.Equal(ProfileWriteStatus.NotFound, ProfileWriter.Update(path, "a", ProfileWriter.Revision(bytes), profile).Status);
-            Assert.Equal(bytes, File.ReadAllBytes(path));
-        }
-        finally { File.Delete(path); }
-    }
+        var saved = ProfileWriter.Update(file.Path, "dev/a", revision, Edited);
 
-    [WindowsFact]
-    public void Cancelled_save_does_not_change_original()
-    {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllBytes(path);
-            using var cancellation = new CancellationTokenSource();
-            cancellation.Cancel();
-            Assert.Throws<OperationCanceledException>(() => ProfileWriter.Update(path, "a", ProfileWriter.Revision(before), new("new", "d", new Dictionary<string, string>(), "integrated"), cancellation.Token));
-            Assert.Equal(before, File.ReadAllBytes(path));
-        }
-        finally { File.Delete(path); }
-    }
-
-    [WindowsFact]
-    public void Locked_destination_preserves_original_and_cleans_temp_file()
-    {
-        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "targets.json");
-        try
-        {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllBytes(path);
-            using var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var result = ProfileWriter.Update(path, "a", ProfileWriter.Revision(before), new("new", "d", new Dictionary<string, string>(), "integrated"));
-            Assert.Equal(ProfileWriteStatus.IoError, result.Status);
-            Assert.Equal(before, File.ReadAllBytes(path));
-            Assert.Single(Directory.GetFiles(directory));
-        }
-        finally { Directory.Delete(directory, true); }
+        Assert.Equal(ProfileWriteStatus.Success, saved.Status);
+        Assert.Equal(Original.Replace("""{ "connection": "main", "database": "old" }""", """{"connection":"main","database":"new"}""", StringComparison.Ordinal), File.ReadAllText(file.Path));
+        Assert.Equal("new", ProfileStore.Load(file.Path)["dev/a"].Database);
+        Assert.Equal("new", saved.Profiles!["dev/a"].Database);
+        Assert.Equal("new", saved.Document!.Targets!["dev/a"].Database);
+        Assert.Equal(saved.Revision, ProfileWriter.Revision(file.Bytes));
+        Assert.Equal(ProfileWriteStatus.Conflict, ProfileWriter.Update(file.Path, "dev/a", revision, Edited).Status);
     }
 
     [WindowsTheory]
-    [InlineData("sql", "d", "[", "integrated", null, "vars")]
-    [InlineData("sql", "d_{missing}", "x", "integrated", null, "database")]
-    [InlineData("postgres", "d", "x", "integrated", null, "auth")]
-    [InlineData("sqlserver", "d", "x", "integrated", "require", "sslMode")]
-    public void Invalid_configuration_reports_the_field(string engine, string database, string rule, string auth, string? sslMode, string field)
+    [InlineData("{broken")]
+    [InlineData("""{ "dev/a": { "server": "s", "database": "d", "auth": "integrated", "vars": {} } }""")]
+    [InlineData("""{ "connections": {}, "environments": {}, "targets": {}, "unknown": 1 }""")]
+    [InlineData("""{ "connections": {}, "connections": {}, "environments": {}, "targets": {} }""")]
+    [InlineData("""{ "connections": { "main": { "platform": "sqlserver", "server": "s", "auth": "integrated" } }, "environments": { "dev": { "protection": "open" } }, "targets": { "dev/a": { "connection": "main", "database": "d" }, "dev/b": { "connection": "missing", "database": "d" } } }""")]
+    public void An_invalid_file_cannot_be_repaired_by_a_save(string source)
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllBytes(path);
-            var profile = new TargetProfile("s", database, new Dictionary<string, string> { ["v"] = rule }, auth, Engine: engine == "sql" ? "sqlserver" : engine, SslMode: sslMode);
-            var result = ProfileWriter.Update(path, "a", ProfileWriter.Revision(before), profile);
-            Assert.Equal(ProfileWriteStatus.Invalid, result.Status);
-            Assert.Equal(field, result.Error?.Field);
-            Assert.Equal(before, File.ReadAllBytes(path));
-        }
-        finally { File.Delete(path); }
+        using var file = new TargetsFile(source);
+        var before = file.Bytes;
+
+        Assert.Equal(ProfileWriteStatus.Invalid, ProfileWriter.Update(file.Path, "dev/a", ProfileWriter.Revision(before), Edited).Status);
+        Assert.Equal(before, file.Bytes);
     }
 
     [WindowsFact]
-    public void Failure_after_temp_creation_keeps_original_and_cleans_up()
+    public void Missing_file_and_missing_target_are_reported()
     {
-        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "targets.json");
-        try
-        {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllBytes(path);
-            var profile = new TargetProfile("new", "d", new Dictionary<string, string>(), "integrated");
-            var result = ProfileWriter.UpdateWithTestHook(path, "a", ProfileWriter.Revision(before), profile, () => throw new IOException("private marker"));
-            Assert.Equal(ProfileWriteStatus.IoError, result.Status);
-            Assert.Equal(before, File.ReadAllBytes(path));
-            Assert.Single(Directory.GetFiles(directory));
-        }
-        finally { Directory.Delete(directory, true); }
-    }
+        using var file = new TargetsFile(Original);
+        var before = file.Bytes;
 
-    [WindowsFact]
-    public void Cancellation_after_temp_creation_cleans_up()
-    {
-        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "targets.json");
-        try
-        {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllBytes(path);
-            using var cancellation = new CancellationTokenSource();
-            Assert.Throws<OperationCanceledException>(() => ProfileWriter.UpdateWithTestHook(path, "a", ProfileWriter.Revision(before), new("new", "d", new Dictionary<string, string>(), "integrated"), cancellation.Cancel, cancellation.Token));
-            Assert.Equal(before, File.ReadAllBytes(path));
-            Assert.Single(Directory.GetFiles(directory));
-        }
-        finally { Directory.Delete(directory, true); }
+        Assert.Equal(ProfileWriteStatus.NotFound, ProfileWriter.Update(file.Path, "dev/c", ProfileWriter.Revision(before), Edited).Status);
+        Assert.Equal(before, file.Bytes);
+        File.Delete(file.Path);
+        Assert.Equal(ProfileWriteStatus.Invalid, ProfileWriter.Update(file.Path, "dev/a", "revision", Edited).Status);
     }
 
     [WindowsTheory]
-    [InlineData("{\"a\":{\"server\":\"s\",\"server\":\"t\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}")]
-    [InlineData("{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\",\"unknown\":1}}")]
-    public void Invalid_source_document_cannot_be_repaired_by_save(string source)
+    [InlineData("missing", "d", null, "connection")]
+    [InlineData("pg", "d", null, "connection")]
+    [InlineData("main", "", null, "database")]
+    [InlineData("main", "d_{missing}", null, "database")]
+    [InlineData("main", "d", "operator", "policy")]
+    public void An_invalid_entry_reports_its_field_and_writes_nothing(string connection, string database, string? mode, string field)
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, source);
-            var before = File.ReadAllBytes(path);
-            var result = ProfileWriter.Update(path, "a", ProfileWriter.Revision(before), new("s", "d", new Dictionary<string, string>(), "integrated"));
-            Assert.Equal(ProfileWriteStatus.Invalid, result.Status);
-            Assert.Equal(before, File.ReadAllBytes(path));
-        }
-        finally { File.Delete(path); }
+        using var file = new TargetsFile(Original);
+        var before = file.Bytes;
+
+        var result = ProfileWriter.Update(file.Path, "dev/a", ProfileWriter.Revision(before),
+            new TargetDefinition(connection, database, Policy: mode is null ? null : new TargetPolicy(new ProfileMutations(mode))));
+
+        Assert.Equal(ProfileWriteStatus.Invalid, result.Status);
+        Assert.Equal(field, result.Error?.Field);
+        Assert.Equal(before, file.Bytes);
     }
 
     [WindowsFact]
-    public void Invalid_mutation_configuration_reports_mutations_and_never_writes()
+    public void Extra_variables_are_reported_on_vars()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllBytes(path);
-            var profile = new TargetProfile("s", "d", new Dictionary<string, string>(), "integrated", Mutations: new(Mode: "operator"));
-            var result = ProfileWriter.Update(path, "a", ProfileWriter.Revision(before), profile);
-            Assert.Equal(ProfileWriteStatus.Invalid, result.Status);
-            Assert.Equal("mutations", result.Error?.Field);
-            Assert.Equal(before, File.ReadAllBytes(path));
-        }
-        finally { File.Delete(path); }
+        using var file = new TargetsFile(Original);
+
+        var result = ProfileWriter.Update(file.Path, "dev/a", ProfileWriter.Revision(file.Bytes),
+            new TargetDefinition("main", "d", new Dictionary<string, string> { ["v"] = "x" }));
+
+        Assert.Equal("vars", result.Error?.Field);
     }
 
-    [WindowsTheory]
-    [InlineData("\"auth\":\"bogus\",\"database\":\"d\",\"vars\":{}")]
-    [InlineData("\"auth\":\"integrated\",\"database\":\"d\",\"vars\":{},\"sslMode\":\"require\"")]
-    [InlineData("\"auth\":\"integrated\",\"database\":\"d\",\"vars\":{\"v\":\"[\"}")]
-    [InlineData("\"auth\":\"integrated\",\"database\":\"d_{missing}\",\"vars\":{}")]
-    public void Invalid_sibling_blocks_save_and_preserves_bytes(string invalidFields)
+    [WindowsFact]
+    public void Cancellation_before_and_after_temp_creation_keeps_the_original()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"},\"b\":{\"server\":\"s\"," + invalidFields + "}}");
-            var before = File.ReadAllBytes(path);
-            var result = ProfileWriter.Update(path, "a", ProfileWriter.Revision(before), new("new", "d", new Dictionary<string, string>(), "integrated"));
-            Assert.Equal(ProfileWriteStatus.Invalid, result.Status);
-            Assert.Equal(before, File.ReadAllBytes(path));
-        }
-        finally { File.Delete(path); }
+        using var file = new TargetsFile(Original);
+        var before = file.Bytes;
+        using var early = new CancellationTokenSource();
+        early.Cancel();
+        using var late = new CancellationTokenSource();
+
+        Assert.Throws<OperationCanceledException>(() => ProfileWriter.Update(file.Path, "dev/a", ProfileWriter.Revision(before), Edited, early.Token));
+        Assert.Throws<OperationCanceledException>(() => ProfileWriter.UpdateWithTestHook(file.Path, "dev/a", ProfileWriter.Revision(before), Edited, late.Cancel, late.Token));
+        file.AssertUntouched(before);
+    }
+
+    [WindowsFact]
+    public void Io_failures_keep_the_original_and_clean_up()
+    {
+        using var file = new TargetsFile(Original);
+        var before = file.Bytes;
+
+        Assert.Equal(ProfileWriteStatus.IoError, ProfileWriter.UpdateWithTestHook(
+            file.Path, "dev/a", ProfileWriter.Revision(before), Edited, () => throw new IOException("private marker")).Status);
+        using (new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.Equal(ProfileWriteStatus.IoError, ProfileWriter.Update(file.Path, "dev/a", ProfileWriter.Revision(before), Edited).Status);
+        file.AssertUntouched(before);
     }
 
     [Fact]
     public void Save_preserves_restricted_file_permissions()
     {
-        var path = Path.GetTempFileName();
-        try
+        using var file = new TargetsFile(Original);
+        if (OperatingSystem.IsWindows())
         {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            if (OperatingSystem.IsWindows())
-            {
-                var info = new FileInfo(path);
-                var security = info.GetAccessControl();
-                security.SetAccessRuleProtection(true, false);
-                var identity = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
-                security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(identity, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-                info.SetAccessControl(security);
-                var original = info.GetAccessControl().GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access);
-                var result = ProfileWriter.Update(path, "a", ProfileWriter.Revision(File.ReadAllBytes(path)), new("new", "d", new Dictionary<string, string>(), "integrated"));
-                Assert.Equal(ProfileWriteStatus.Success, result.Status);
-                Assert.Equal(original, info.GetAccessControl().GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access));
-            }
-            else
-            {
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                var result = ProfileWriter.Update(path, "a", ProfileWriter.Revision(File.ReadAllBytes(path)), new("new", "d", new Dictionary<string, string>(), "integrated"));
-                Assert.Equal(ProfileWriteStatus.SecurityMetadata, result.Status);
-                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
-            }
+            var info = new FileInfo(file.Path);
+            var security = info.GetAccessControl();
+            security.SetAccessRuleProtection(true, false);
+            var identity = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+            security.AddAccessRule(new FileSystemAccessRule(identity, FileSystemRights.FullControl, AccessControlType.Allow));
+            info.SetAccessControl(security);
+            var original = info.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            Assert.Equal(ProfileWriteStatus.Success, ProfileWriter.Update(file.Path, "dev/a", ProfileWriter.Revision(file.Bytes), Edited).Status);
+            Assert.Equal(original, info.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access));
         }
-        finally { File.Delete(path); }
+        else
+        {
+            File.SetUnixFileMode(file.Path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            Assert.Equal(ProfileWriteStatus.SecurityMetadata, ProfileWriter.Update(file.Path, "dev/a", ProfileWriter.Revision(file.Bytes), Edited).Status);
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file.Path));
+        }
     }
 
     [Fact]
     public void Unsupported_platform_refuses_before_access_or_temp_creation()
     {
-        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "targets.json");
-        try
+        using var file = new TargetsFile(Original);
+        var before = file.Bytes;
+        var called = false;
+
+        var result = ProfileWriter.UpdateWithTestHook(file.Path, "dev/a", ProfileWriter.Revision(before), Edited, () => called = true, editingSupported: false);
+
+        Assert.Equal(ProfileWriteStatus.SecurityMetadata, result.Status);
+        Assert.False(called);
+        file.AssertUntouched(before);
+    }
+
+    private sealed class TargetsFile : IDisposable
+    {
+        private readonly string _directory = Directory.CreateTempSubdirectory("sqlharness-writer-").FullName;
+
+        internal TargetsFile(string content) => File.WriteAllText(Path, content);
+
+        internal string Path => System.IO.Path.Combine(_directory, "targets.json");
+        internal byte[] Bytes => File.ReadAllBytes(Path);
+
+        internal void AssertUntouched(byte[] before)
         {
-            File.WriteAllText(path, "{\"a\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
-            var before = File.ReadAllBytes(path);
-            var called = false;
-            var result = ProfileWriter.UpdateWithTestHook(path, "a", ProfileWriter.Revision(before), new("new", "d", new Dictionary<string, string>(), "integrated"), () => called = true, editingSupported: false);
-            Assert.Equal(ProfileWriteStatus.SecurityMetadata, result.Status);
-            Assert.False(called);
-            Assert.Equal(before, File.ReadAllBytes(path));
-            Assert.Single(Directory.GetFiles(directory));
+            Assert.Equal(before, Bytes);
+            Assert.Single(Directory.GetFiles(_directory));
         }
-        finally { Directory.Delete(directory, true); }
+
+        public void Dispose() => Directory.Delete(_directory, true);
     }
 }

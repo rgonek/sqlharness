@@ -13,6 +13,7 @@ using SqlHarness.Cli;
 using SqlHarness.Core;
 using SqlHarness.Core.Targets;
 using SqlHarness.Mcp.Tools;
+using SqlHarness.Tests;
 
 namespace SqlHarness.Mcp.Tests;
 
@@ -33,19 +34,20 @@ namespace SqlHarness.Mcp.Tests;
 public sealed class McpLifecycleTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
+    private const string Address = "test/mcp-t5";
     private static readonly SqlHarnessTargetIdentityReport Target = new("req-srv", "req-db", "srv", "db", "profile");
 
     private static IReadOnlyDictionary<string, TargetProfile> TestProfiles() =>
         new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t5"] = new TargetProfile(
+            ["test/mcp-t5"] = new TargetProfile(
                 "mcp-unreachable.invalid", "reportdb",
                 new Dictionary<string, string>(), "integrated"),
         };
 
     private static McpScope TestScope(McpServerOptions? options = null) =>
-        McpScope.Create(
-            options ?? new McpServerOptions { Profile = "mcp-t5" },
+        McpTest.Scope(
+            options ?? new McpServerOptions { Targets = ["test/mcp-t5"] },
             TestProfiles());
 
     private sealed class RecordingModule : ISqlHarnessModule
@@ -156,11 +158,11 @@ public sealed class McpLifecycleTests
     public async Task Request_scope_capabilities_runs_while_a_database_call_is_in_flight()
     {
         var process = McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a", "sample-b"] },
+            new McpServerOptions { Targets = ["test/sample-a/**", "test/sample-b/**"] },
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["sample-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
-                ["sample-b"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
+                ["test/sample-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+                ["test/sample-b/{tenant}"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
             });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -173,22 +175,21 @@ public sealed class McpLifecycleTests
                 return new SqlHarnessOutcome(SqlHarnessExitCode.Success, null, null);
             },
         };
-        var handlers = new McpRequestToolHandlers(process, moduleFactory: _ => module);
+        var handlers = new McpToolHandlers(process, moduleFactory: _ => module);
         using var guard = new CancellationTokenSource(Budget);
 
-        var blocked = handlers.QueryAsync(null!, new McpRequestScopeArgument("sample-a", new() { ["tenant"] = "a" }), "SELECT 1", ct: guard.Token);
+        var blocked = handlers.QueryAsync(null!, "test/sample-a/a", "SELECT 1", ct: guard.Token);
         await entered.Task.WaitAsync(Budget, guard.Token);
         var capabilities = await handlers.CapabilitiesAsync(null!, ct: guard.Token);
         Assert.False(capabilities.IsError == true, Text(capabilities));
         var capabilitiesJson = Envelope(capabilities);
-        Assert.Equal("request", capabilitiesJson.GetProperty("result").GetProperty("scopeMode").GetString());
-        Assert.Contains("sample-a", capabilitiesJson.GetProperty("result").GetProperty("allowedProfiles").EnumerateArray().Select(item => item.GetString()));
+        Assert.Contains("test/sample-a/{tenant}", capabilitiesJson.GetProperty("result").GetProperty("targets").EnumerateArray().Select(item => item.GetProperty("template").GetString()));
         Assert.DoesNotContain("server-a", Text(capabilities), StringComparison.Ordinal);
 
         release.TrySetResult();
         Assert.False((await blocked).IsError == true);
         Assert.Single(module.Operations);
-        Assert.Equal("sample-a", Assert.IsType<SqlHarnessQueryOperation>(module.Operations[0]).Target.Profile);
+        Assert.Equal("test/sample-a/{tenant}", Assert.IsType<SqlHarnessQueryOperation>(module.Operations[0]).Target.Profile);
     }
 
     [Fact]
@@ -205,13 +206,13 @@ public sealed class McpLifecycleTests
                 return new SqlHarnessOutcome(SqlHarnessExitCode.Success, null, null);
             },
         };
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
-        var blocked = handlers.QueryAsync(null!, "SELECT 1", ct: cts.Token);
+        var blocked = handlers.QueryAsync(null!, Address, "SELECT 1", ct: cts.Token);
         await entered.Task.WaitAsync(Budget, cts.Token);
 
-        var capabilities = await handlers.CapabilitiesAsync(null!, false, ct: cts.Token);
+        var capabilities = await handlers.CapabilitiesAsync(null!, ct: cts.Token);
         Assert.False(capabilities.IsError == true, Text(capabilities));
 
         release.TrySetResult();
@@ -223,12 +224,12 @@ public sealed class McpLifecycleTests
     public async Task Query_mapping_rejection_never_reaches_the_module()
     {
         var module = new RecordingModule();
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
         // An out-of-range timeout never reaches the module: a stable exit-2
         // contract rejection.
-        var rejected = await handlers.QueryAsync(null!, "SELECT 1", timeout: 0, ct: cts.Token);
+        var rejected = await handlers.QueryAsync(null!, Address, "SELECT 1", timeout: 0, ct: cts.Token);
         Assert.True(rejected.IsError == true, Text(rejected));
         var rejectedEnvelope = Envelope(rejected);
         Assert.Equal("error", rejectedEnvelope.GetProperty("status").GetString());
@@ -238,7 +239,7 @@ public sealed class McpLifecycleTests
         Assert.Empty(module.Operations);
 
         // The next query executes.
-        var nextQuery = await handlers.QueryAsync(null!, "SELECT 1", ct: cts.Token);
+        var nextQuery = await handlers.QueryAsync(null!, Address, "SELECT 1", ct: cts.Token);
         Assert.False(nextQuery.IsError == true, Text(nextQuery));
         Assert.Single(module.Operations);
     }
@@ -250,10 +251,10 @@ public sealed class McpLifecycleTests
         {
             Behavior = (_, _) => throw new InvalidOperationException("boom"),
         };
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
-        var failed = await handlers.QueryAsync(null!, "SELECT 1", ct: cts.Token);
+        var failed = await handlers.QueryAsync(null!, Address, "SELECT 1", ct: cts.Token);
         Assert.True(failed.IsError == true, Text(failed));
         var failedEnvelope = Envelope(failed);
         Assert.Equal("error", failedEnvelope.GetProperty("status").GetString());
@@ -265,7 +266,7 @@ public sealed class McpLifecycleTests
 
         // The next query executes on the module.
         module.Behavior = null;
-        var next = await handlers.QueryAsync(null!, "SELECT 1", ct: cts.Token);
+        var next = await handlers.QueryAsync(null!, Address, "SELECT 1", ct: cts.Token);
         Assert.False(next.IsError == true, Text(next));
         Assert.Equal(2, module.Operations.Count);
     }
@@ -274,12 +275,12 @@ public sealed class McpLifecycleTests
     public async Task Compare_with_matrix_counts_as_a_single_db_operation()
     {
         var module = new RecordingModule();
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
         var result = await handlers.CompareAsync(
             null!,
-            new McpSqlSourceArgument { Sql = "SELECT 1" },
+            Address, new McpSqlSourceArgument { Sql = "SELECT 1" },
             new McpSqlSourceArgument { Sql = "SELECT 2" },
             "optimized-query",
             "whole",
@@ -294,14 +295,14 @@ public sealed class McpLifecycleTests
     public async Task Calls_share_no_reader_temp_or_parameter_state()
     {
         var module = new RecordingModule();
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
         var first = await handlers.QueryAsync(
-            null!, "SELECT 1", parameters: [new McpParameterArgument { Name = "customerId", Type = "int", Value = "42" }],
+            null!, Address, "SELECT 1", parameters: [new McpParameterArgument { Name = "customerId", Type = "int", Value = "42" }],
             ct: cts.Token);
         var second = await handlers.QueryAsync(
-            null!, "SELECT 2", parameters: [new McpParameterArgument { Name = "otherId", Type = "int", Value = "7" }],
+            null!, Address, "SELECT 2", parameters: [new McpParameterArgument { Name = "otherId", Type = "int", Value = "7" }],
             ct: cts.Token);
 
         Assert.False(first.IsError == true, Text(first));
@@ -326,7 +327,7 @@ public sealed class McpLifecycleTests
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
         var log = new StringWriter();
-        var options = new McpServerOptions { Profile = "mcp-t5" };
+        var options = new McpServerOptions { Targets = ["test/mcp-t5"] };
 
         Task<int> hostTask = McpHost.RunAsync(
             options,
@@ -374,9 +375,9 @@ public sealed class McpLifecycleTests
         };
         using var hostCts = new CancellationTokenSource();
         using var guard = new CancellationTokenSource(Budget);
-        var handlers = new McpToolHandlers(TestScope(), module, hostShutdown: hostCts.Token);
+        var handlers = McpTest.Handlers(TestScope(), module, hostShutdown: hostCts.Token);
 
-        var inflight = handlers.WatchAsync(null!, "SELECT 1", ct: guard.Token);
+        var inflight = handlers.WatchAsync(null!, Address, "SELECT 1", ct: guard.Token);
         await entered.Task.WaitAsync(Budget, guard.Token);
 
         // Process close: the linked token reaches the module, the watch does
@@ -428,7 +429,7 @@ public sealed class McpLifecycleTests
         };
         // Same composition as McpHost.RunAsync: one EOF-bound shutdown
         // token, the real stream transport.
-        McpToolCatalog.Wire(serverOptions, TestScope(), module, hostShutdown: lifetime.Token);
+        McpTest.Wire(serverOptions, TestScope(), module, hostShutdown: lifetime.Token);
         using var eofInput = new EofShutdownInput(clientToServer.Reader.AsStream(), eofShutdown);
         await using var server = McpServer.Create(
             new StreamServerTransport(
@@ -447,7 +448,7 @@ public sealed class McpLifecycleTests
 
         var inflight = client.CallToolAsync(
             "sqlharness_watch",
-            new Dictionary<string, object?> { ["sql"] = "SELECT 1" },
+            new Dictionary<string, object?> { ["target"] = Address, ["sql"] = "SELECT 1" },
             cancellationToken: guard.Token);
         await entered.Task.WaitAsync(Budget, guard.Token);
 
@@ -473,11 +474,11 @@ public sealed class McpLifecycleTests
     public async Task Request_scope_EOF_cancels_every_inflight_call()
     {
         var process = McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a", "sample-b"] },
+            new McpServerOptions { Targets = ["test/sample-a/**", "test/sample-b/**"] },
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["sample-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
-                ["sample-b"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
+                ["test/sample-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+                ["test/sample-b/{tenant}"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
             });
         // Each call signals its own entry, cancellation and exit, in arrival order.
         static TaskCompletionSource[] Signals() =>
@@ -528,11 +529,7 @@ public sealed class McpLifecycleTests
 
         static Dictionary<string, object?> WatchArgs(string profile, string tenant) => new()
         {
-            ["target"] = new Dictionary<string, object?>
-            {
-                ["profile"] = profile,
-                ["vars"] = new Dictionary<string, string> { ["tenant"] = tenant },
-            },
+            ["target"] = $"test/{profile}/{tenant}",
             ["sql"] = "SELECT 1",
         };
 
@@ -548,7 +545,7 @@ public sealed class McpLifecycleTests
         try { await serverTask.WaitAsync(Budget, guard.Token); }
         catch (OperationCanceledException) { }
         Assert.Equal(
-            ["sample-a", "sample-b"],
+            ["test/sample-a/{tenant}", "test/sample-b/{tenant}"],
             module.Operations.Select(operation => Assert.IsType<SqlHarnessWatchOperation>(operation).Target.Profile));
         _ = inflightA;
         _ = inflightB;
@@ -572,7 +569,7 @@ public sealed class McpLifecycleTests
             ServerInfo = new Implementation { Name = McpHost.ServerName, Version = "t5-test" },
             ProtocolVersion = McpHost.FallbackProtocolVersion,
         };
-        McpToolCatalog.Wire(serverOptions, TestScope(), module);
+        McpTest.Wire(serverOptions, TestScope(), module);
         await using var server = McpServer.Create(
             new StreamServerTransport(
                 clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "t5-test-server", NullLoggerFactory.Instance),
@@ -592,7 +589,7 @@ public sealed class McpLifecycleTests
         // frames: any NDJSON write would corrupt framing and fail this call.
         var result = await client.CallToolAsync(
             "sqlharness_watch",
-            new Dictionary<string, object?> { ["sql"] = "SELECT 42 AS answer" },
+            new Dictionary<string, object?> { ["target"] = Address, ["sql"] = "SELECT 42 AS answer" },
             cancellationToken: cts.Token);
 
         Assert.False(result.IsError == true, Text(result));
@@ -634,7 +631,7 @@ public sealed class McpLifecycleTests
             ServerInfo = new Implementation { Name = McpHost.ServerName, Version = "t5-test" },
             ProtocolVersion = McpHost.FallbackProtocolVersion,
         };
-        McpToolCatalog.Wire(serverOptions, TestScope(), module, clock);
+        McpTest.Wire(serverOptions, TestScope(), module, clock);
         await using var server = McpServer.Create(
             new StreamServerTransport(
                 clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "t5-test-server", NullLoggerFactory.Instance),
@@ -654,7 +651,7 @@ public sealed class McpLifecycleTests
         {
             var tools = await client.ListToolsAsync(cancellationToken: cts.Token);
             var query = tools.Single(tool => tool.Name == "sqlharness_query");
-            var arguments = new Dictionary<string, object?> { ["sql"] = sql };
+            var arguments = new Dictionary<string, object?> { ["target"] = Address, ["sql"] = sql };
             var collector = new ProgressCollector();
 
             // Session-level receiver: the SDK pumps incoming messages fire-and-forget
@@ -719,7 +716,7 @@ public sealed class McpLifecycleTests
     [Fact]
     public void Annotations_are_conservative_and_never_gate_access()
     {
-        var tools = McpToolCatalog.CreateTools(TestScope(), new RecordingModule())
+        var tools = McpTest.Tools(TestScope(), new RecordingModule())
             .ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
         Assert.Equal(McpToolCatalog.ToolNames.Count, tools.Count);
 
@@ -758,13 +755,13 @@ public sealed class McpLifecycleTests
         // Tools without readOnlyHint still execute through the same Core
         // safety pipeline: access is decided by enforcement, not by hints.
         var module = new RecordingModule();
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
         var measure = await handlers.MeasureAsync(
-            null!, new McpSqlSourceArgument { Sql = "SELECT 1" }, ct: cts.Token);
+            null!, Address, new McpSqlSourceArgument { Sql = "SELECT 1" }, ct: cts.Token);
         var snapshot = await handlers.SnapshotAsync(
-            null!, "capture", "t5-hints", "SELECT 1", ct: cts.Token);
+            null!, Address, "capture", "t5-hints", "SELECT 1", ct: cts.Token);
         var plan = await handlers.PlanAsync(null!, "<ShowPlanXML/>", ct: cts.Token);
 
         Assert.False(measure.IsError == true, Text(measure));
@@ -776,7 +773,7 @@ public sealed class McpLifecycleTests
     [Fact]
     public void Process_budgets_default_bind_validate_and_advertise()
     {
-        var defaults = new McpServerOptions { Profile = "mcp-t5" };
+        var defaults = new McpServerOptions { Targets = ["test/mcp-t5"] };
         Assert.Equal(262144, defaults.MaxResultBytes);
         Assert.Equal(900, defaults.MaxOperationSeconds);
 
@@ -784,10 +781,10 @@ public sealed class McpLifecycleTests
         // value-free message.
         foreach (var bad in new McpServerOptions[]
         {
-            new() { Profile = "mcp-t5", MaxResultBytes = 4095 },
-            new() { Profile = "mcp-t5", MaxResultBytes = 1048577 },
-            new() { Profile = "mcp-t5", MaxOperationSeconds = 0 },
-            new() { Profile = "mcp-t5", MaxOperationSeconds = 86401 },
+            new() { Targets = ["test/mcp-t5"], MaxResultBytes = 4095 },
+            new() { Targets = ["test/mcp-t5"], MaxResultBytes = 1048577 },
+            new() { Targets = ["test/mcp-t5"], MaxOperationSeconds = 0 },
+            new() { Targets = ["test/mcp-t5"], MaxOperationSeconds = 86401 },
         })
         {
             var failure = Assert.Throws<McpStartupException>(() => TestScope(bad));
@@ -798,13 +795,13 @@ public sealed class McpLifecycleTests
                 failure.Message);
         }
 
-        var scoped = TestScope(new McpServerOptions
+        var process = McpProcessContext.Create(new McpServerOptions
         {
-            Profile = "mcp-t5",
+            Targets = ["test/mcp-t5"],
             MaxResultBytes = 8192,
             MaxOperationSeconds = 60,
-        });
-        var capabilities = McpOperationMapper.BuildCapabilities(scoped, includeDiagnostics: false);
+        }, TestProfiles);
+        var capabilities = McpOperationMapper.BuildCapabilities(process);
         Assert.Equal(new McpProcessLimits(8192, 60, 60), capabilities.ProcessLimits);
 
         // Per-call time budgets only lower the process maximum, mirroring
@@ -828,7 +825,8 @@ public sealed class McpLifecycleTests
 [Collection("McpScopeHome")]
 public sealed class McpServeBudgetTests : IDisposable
 {
-    private const string ProfileName = "mcp-t5-serve";
+    private const string ProfileName = "test/mcp-t5-serve/{tenant}";
+    private const string Target = "test/mcp-t5-serve/frozen";
 
     private readonly string _home;
     private readonly string? _savedHome;
@@ -843,7 +841,7 @@ public sealed class McpServeBudgetTests : IDisposable
         _targetsFile = Path.Combine(_home, "targets.json");
         File.WriteAllText(
             _targetsFile,
-            "{\"" + ProfileName + "\": {\"server\": \"mcp-unreachable.invalid\", \"database\": \"reportdb\", \"auth\": \"integrated\"}}");
+            TestTargets.Document("{\"" + ProfileName + "\": {\"server\": \"mcp-unreachable.invalid\", \"database\": \"reportdb\", \"auth\": \"integrated\"}}"));
     }
 
     public void Dispose()
@@ -873,7 +871,7 @@ public sealed class McpServeBudgetTests : IDisposable
             stdinRedirected: false,
             mcpError: error);
 
-        var exit = await app.RunAsync(["mcp", "serve", ProfileName, "--max-operation-seconds", "0"]);
+        var exit = await app.RunAsync(["mcp", "serve", "--targets", Target, "--max-operation-seconds", "0"]);
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
         Assert.Contains("sqlharness-mcp", error.ToString(), StringComparison.Ordinal);
@@ -892,7 +890,7 @@ public sealed class McpServeBudgetTests : IDisposable
             stdinRedirected: false,
             mcpError: error);
 
-        var exit = await app.RunAsync(["mcp", "serve", ProfileName, "--max-result-bytes", "1000"]);
+        var exit = await app.RunAsync(["mcp", "serve", "--targets", Target, "--max-result-bytes", "1000"]);
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
         Assert.Contains("sqlharness-mcp", error.ToString(), StringComparison.Ordinal);

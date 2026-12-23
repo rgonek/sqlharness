@@ -46,7 +46,7 @@ public sealed class AgentOptimizationWorkflowTests
         Assert.False(capabilities.IsError == true, Text(capabilities));
         var envelope = Envelope(capabilities);
         Assert.Equal("success", envelope.GetProperty("status").GetString());
-        Assert.Equal("fixed", envelope.GetProperty("result").GetProperty("scopeMode").GetString());
+        Assert.Single(envelope.GetProperty("result").GetProperty("targets").EnumerateArray());
         Assert.Single(capabilities.Content.OfType<TextContentBlock>());
 
         var unknown = await session.Call("sqlharness_compare", CompareArguments("SELECT 1", "SELECT 2"));
@@ -960,17 +960,17 @@ public sealed class AgentOptimizationWorkflowTests
     private sealed record PlanCompletion(IReadOnlyList<string> NodePaths, IReadOnlyList<string> NodeRecords, int PageCount);
 
     [Fact]
-    public async Task Request_scoped_host_maps_the_synthetic_profile()
+    public async Task Host_lists_the_synthetic_target_and_resolves_its_address()
     {
-        await using var session = await Session.StartAsync(WorkflowScenarios.RequestScopeId, Budget);
+        await using var session = await Session.StartAsync(WorkflowScenarios.NoImprovementId, Budget);
         var capabilities = await session.Call("sqlharness_capabilities", new Dictionary<string, object?>());
         Assert.False(capabilities.IsError == true, Text(capabilities));
-        Assert.Equal("request", Envelope(capabilities).GetProperty("result").GetProperty("scopeMode").GetString());
+        Assert.Equal(WorkflowScenarios.SqlServerProfile,
+            Assert.Single(Envelope(capabilities).GetProperty("result").GetProperty("targets").EnumerateArray()).GetProperty("address").GetString());
 
         var compare = await session.Call("sqlharness_compare", CompareArguments(
             WorkflowScenarios.NoImprovementBaselineSql,
-            WorkflowScenarios.NoImprovementCandidateSql,
-            requestScope: true));
+            WorkflowScenarios.NoImprovementCandidateSql));
         Assert.False(compare.IsError == true, Text(compare));
         await session.ShutdownAsync();
         session.AssertNoDatabaseConnections();
@@ -1149,7 +1149,8 @@ public sealed class AgentOptimizationWorkflowTests
         return result;
     }
 
-    private static Dictionary<string, object?> CompareArguments(string baseline, string candidate, bool requestScope = false, int? budget = null)
+    private static Dictionary<string, object?> CompareArguments(
+        string baseline, string candidate, int? budget = null)
     {
         var arguments = new Dictionary<string, object?>
         {
@@ -1159,15 +1160,6 @@ public sealed class AgentOptimizationWorkflowTests
             ["scope"] = "whole",
             ["repeat"] = 5,
         };
-        if (requestScope)
-        {
-            arguments["target"] = new Dictionary<string, object?>
-            {
-                ["profile"] = WorkflowScenarios.SqlServerProfile,
-                ["vars"] = new Dictionary<string, string>(),
-            };
-        }
-
         if (budget is not null)
             arguments["maxResultBytes"] = budget;
         return arguments;
@@ -1372,8 +1364,9 @@ public sealed class AgentOptimizationWorkflowTests
 
     private sealed class Session : IAsyncDisposable
     {
-        private Session(string home, McpStdioProcessHarness.StdioChild child, McpClient client, CancellationTokenSource cts)
+        private Session(string home, string target, McpStdioProcessHarness.StdioChild child, McpClient client, CancellationTokenSource cts)
         {
+            Target = target;
             Home = home;
             Child = child;
             Client = client;
@@ -1382,6 +1375,7 @@ public sealed class AgentOptimizationWorkflowTests
         }
 
         public string Home { get; }
+        public string Target { get; }
         public McpStdioProcessHarness.StdioChild Child { get; }
         public McpClient Client { get; }
         public RecordingWriteStream StdinTee { get; init; } = null!;
@@ -1420,7 +1414,7 @@ public sealed class AgentOptimizationWorkflowTests
                     },
                     NullLoggerFactory.Instance,
                     cts.Token);
-                return new Session(home, child, client, cts) { StdinTee = stdinTee };
+                return new Session(home, WorkflowScenarios.Require(scenario).ProfileName, child, client, cts) { StdinTee = stdinTee };
             }
             catch (Exception exception)
             {
@@ -1434,14 +1428,20 @@ public sealed class AgentOptimizationWorkflowTests
         }
 
         public ValueTask<CallToolResult> Call(string tool, Dictionary<string, object?> arguments) =>
-            Client.CallToolAsync(tool, arguments, cancellationToken: Token);
+            Client.CallToolAsync(tool, WithTarget(tool, arguments), cancellationToken: Token);
+
+        // Each host serves one target, so the recorded calls leave it out and it is added here.
+        private Dictionary<string, object?> WithTarget(string tool, Dictionary<string, object?> arguments) =>
+            tool == "sqlharness_capabilities" || arguments.ContainsKey("target")
+                ? arguments
+                : new Dictionary<string, object?>(arguments) { ["target"] = Target };
 
         public async Task<(CallToolResult Result, int RequestBytes, int ResponseBytes)> CallWithWireBytes(
             string tool, Dictionary<string, object?> arguments)
         {
             var requestStart = StdinTee.BytesWritten;
             var responseStart = Child.StdoutTee.RecordedLength;
-            var result = await Client.CallToolAsync(tool, arguments, cancellationToken: Token);
+            var result = await Client.CallToolAsync(tool, WithTarget(tool, arguments), cancellationToken: Token);
             var requestBytes = StdinTee.BytesWritten - requestStart;
             var responseBytes = Child.StdoutTee.RecordedLength - responseStart;
             return (result, checked((int)requestBytes), checked((int)responseBytes));

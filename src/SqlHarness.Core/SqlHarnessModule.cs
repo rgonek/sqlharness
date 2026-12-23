@@ -58,6 +58,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
     /// </summary>
     internal int ComparisonMaximumRows { get; init; } = CanonicalComparisonAccumulator.MaximumComparedRows;
 
+    /// <summary>Reads the current concurrency settings; called once per operation that connects.</summary>
+    public Func<ConcurrencyConfig> LoadConcurrency { get; init; } = static () => SqlHarnessConfig.Default.Concurrency;
+
     public SqlHarnessModule()
         : this(() => ProfileStore.Load(), SqlHarnessConfig.Default.Compare, SqlHarnessConfig.Default.Connection)
     {
@@ -99,7 +102,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         ConnectionConfig? connectionConfig, int maxQueryTimeoutSeconds)
         : this(
             new EngineSessionFactory(
-                new SqlClientSessionFactory(new AzureCli(), (connectionConfig ?? SqlHarnessConfig.Default.Connection).TimeoutSeconds),
+                new SqlClientSessionFactory(AzureCliTokenCache.Shared, (connectionConfig ?? SqlHarnessConfig.Default.Connection).TimeoutSeconds),
                 new NpgsqlSessionFactory((connectionConfig ?? SqlHarnessConfig.Default.Connection).TimeoutSeconds)),
             new CompareArtifactWriter(),
             loadProfiles,
@@ -135,7 +138,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         CompareConfig? compareConfig = null,
         int maxQueryTimeoutSeconds = OperationLimits.QueryTimeoutSecondsMax)
     {
-        _sessionFactory = new TimedSessionFactory(sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory)));
+        _sessionFactory = new AdmittedSessionFactory(
+            new TimedSessionFactory(sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory))),
+            () => LoadConcurrency());
         _artifactWriter = artifactWriter ?? throw new ArgumentNullException(nameof(artifactWriter));
         _cellRunner = new CompareCellRunner(_sessionFactory, _artifactWriter);
         _matrixRunner = new CompareMatrixRunner(_cellRunner);
@@ -154,7 +159,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
     {
         ArgumentNullException.ThrowIfNull(operation);
         var effective = SqlHarnessOperationReferences.Ensure(operation);
-        var outcome = await ExecuteAssignedAsync(effective, ct);
+        using var scope = OperationScope.Begin(ct);
+        var outcome = scope.Complete(await ExecuteAssignedAsync(effective, scope.Token));
         return outcome with { OperationRef = effective.OperationRef };
     }
 
@@ -210,7 +216,13 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         try
         {
             ValidateBounds(query, _maxQueryTimeoutSeconds);
-            var target = query.ResolvedTarget ?? TargetResolver.Resolve(query.Target, _loadProfiles());
+            // An approved mutation arrives with the target its approval was checked against.
+            if (query.ResolvedTarget is not { } target)
+            {
+                (target, var bound, var timeout) = TargetPolicyGate.Admit(
+                    query.Target, _loadProfiles(), TargetOperations.Query, query.TimeoutSeconds, query.UsesDefaultTimeout);
+                query = query with { Target = bound, TimeoutSeconds = timeout };
+            }
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(query.Parameters, query.TypedParameters).ToArray();
@@ -234,7 +246,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 var message = $"SQL safety rejection: {safety.RejectionDescription}";
                 if (operation is SqlHarnessQueryOperation && safety.Reason == SqlSafetyReason.MutationNotAllowed)
                     message += "\nPersistent changes use `sqlharness mutation`.";
-                throw new SqlHarnessSafetyException(message);
+                throw new StatementRejectedException(message);
             }
             var parameters = dialect.BindParameters(
                 parameterInputs.Where(input => ParameterKindParser.Parse(input) == ParameterKind.Scalar));
@@ -339,13 +351,16 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 DryRun = operation.DryRun,
             };
             ValidateBounds(query, OperationLimits.QueryTimeoutSecondsMax);
-            target = TargetResolver.Resolve(operation.Target, _loadProfiles());
+            (target, var bound, var timeout) = TargetPolicyGate.Admit(
+                operation.Target, _loadProfiles(), TargetOperations.Mutation, operation.TimeoutSeconds, operation.UsesDefaultTimeout);
+            operation = operation with { Target = bound, TimeoutSeconds = timeout };
+            query = query with { Target = bound, TimeoutSeconds = timeout };
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
             var safety = dialect.Classify(
                 operation.Sql, SqlUsage.Mutation, target.Database, false, null, NoSessionTemps);
             if (!safety.Allowed)
-                throw new SqlHarnessSafetyException($"SQL safety rejection: {safety.RejectionDescription}");
+                throw new StatementRejectedException($"SQL safety rejection: {safety.RejectionDescription}");
 
             var parameters = dialect.BindParameters(operation.Parameters);
             dialect.ValidateParameterReferences(parameters, operation.Sql);
@@ -497,7 +512,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
             ValidateCompareContext(compare.Context);
             var profiles = _loadProfiles();
             if (compare.RollbackDml is not null && !string.IsNullOrWhiteSpace(compare.SetupSql))
-                throw new SqlHarnessSafetyException(RollbackBenchmarkPolicy.Restrictions);
+                throw RollbackBenchmarkPolicy.Rejected(RollbackBenchmarkPolicy.Restrictions);
             var prepared = CompareOperationPreparer.PrepareFixed(
                 compare.Target,
                 profiles,
@@ -510,7 +525,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 compare.Repeat,
                 knownSecrets,
                 compare.TypedParameters,
-                rollbackDml: compare.RollbackDml);
+                rollbackDml: compare.RollbackDml,
+                defaultTimeout: compare.UsesDefaultTimeout);
+            compare = compare with { Target = prepared.Request, TimeoutSeconds = prepared.TimeoutSeconds };
 
             CompareOperationPreparer.ValidateVariants(
                 prepared,
@@ -574,7 +591,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 SetupSafety = prepared.SetupSafety,
                 SafetyNotices = compare.RollbackDml is null ? prepared.SafetyNotices
                     : [.. prepared.SafetyNotices, RollbackBenchmarkPolicy.ElapsedNotice],
-                Owner = ArtifactOwner.From(compare.Target, prepared.Target),
+                Owner = ArtifactOwner.From(prepared.Target),
                 KnownSecrets = knownSecrets,
                 OperationRef = compare.OperationRef,
                 ParameterInputs = prepared.ParameterInputs,
@@ -659,7 +676,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 operation.Repeat,
                 knownSecrets,
                 operation.TypedParameters,
-                classificationListInputs);
+                classificationListInputs,
+                defaultTimeout: operation.UsesDefaultTimeout);
+            operation = operation with { Target = prepared.Request, TimeoutSeconds = prepared.TimeoutSeconds };
 
             var fixedParameters = prepared.FixedParameters;
             var dialect = prepared.Dialect;
@@ -777,7 +796,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 Classification = prepared.Classification,
                 SetupSafety = prepared.SetupSafety,
                 SafetyNotices = prepared.SafetyNotices,
-                Owner = ArtifactOwner.From(operation.Target, prepared.Target),
+                Owner = ArtifactOwner.From(prepared.Target),
                 KnownSecrets = knownSecrets,
                 OperationRef = operation.OperationRef,
                 ParameterInputs = prepared.ParameterInputs,
@@ -929,14 +948,15 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         {
             ValidateMeasure(measure);
             var profiles = _loadProfiles();
-            var target = TargetResolver.Resolve(measure.Target, profiles);
+            var (target, bound, timeout) = TargetPolicyGate.Admit(
+                measure.Target, profiles, TargetOperations.Measure, measure.TimeoutSeconds, measure.UsesDefaultTimeout);
+            measure = measure with { Target = bound, TimeoutSeconds = timeout };
             OperationSecrets.AddCredentials(knownSecrets, target);
-            FabricEndpoint.RejectBenchmarkCommand(target, "measure");
             if (measure.RollbackDml is { } rollback)
             {
                 RollbackBenchmarkPolicy.RequireTarget(measure.Target, target, rollback.ExpectDatabase);
                 if (!string.IsNullOrWhiteSpace(measure.SetupSql) || measure.TypedMatrix is not null || measure.ParameterSets is not null)
-                    throw new SqlHarnessSafetyException(RollbackBenchmarkPolicy.Restrictions);
+                    throw RollbackBenchmarkPolicy.Rejected(RollbackBenchmarkPolicy.Restrictions);
             }
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(measure.Parameters, measure.TypedParameters).ToArray();
@@ -1109,7 +1129,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                     setReport,
                     execution.Runs.Select(run => run.Artifact).ToArray(),
                     target.Database,
-                    ArtifactOwner.From(measure.Target, target),
+                    ArtifactOwner.From(target),
                     measure.OperationRef,
                     setInventory);
                 setReport = setReport with { ArtifactDirectory = setDirectory };
@@ -1215,7 +1235,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 report,
                 runs.Select(run => run.Artifact).ToArray(),
                 target.Database,
-                ArtifactOwner.From(measure.Target, target),
+                ArtifactOwner.From(target),
                 measure.OperationRef,
                 inventory);
             report = report with { ArtifactDirectory = directory };
@@ -1371,7 +1391,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         try
         {
             ValidateWatch(watch);
-            var target = TargetResolver.Resolve(watch.Target, _loadProfiles());
+            (watch, var target) = AdmitWatch(watch);
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(watch.Parameters, watch.TypedParameters).ToArray();
@@ -1390,7 +1410,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 NoSessionTemps,
                 tableValuedNames);
             if (!safety.Allowed)
-                throw new SqlHarnessSafetyException($"SQL safety rejection: {safety.RejectionDescription}");
+                throw new StatementRejectedException($"SQL safety rejection: {safety.RejectionDescription}");
             var parameters = dialect.BindParameters(parameterInputs.Where(input => ParameterKindParser.Parse(input) == ParameterKind.Scalar));
             var classificationParameters = SqlParameterInputs.CombineClassificationParameters(parameters, expansion.Parameters);
             dialect.ValidateParameterReferences(classificationParameters, expansion.Text);
@@ -1420,10 +1440,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         catch (Exception exception)
         {
             var exitCode = OperationFailureMapper.Map(exception, phase);
-            var failure = new SqlHarnessOutcome(
-                exitCode,
-                null,
-                SecretRedactor.Redact(exception, knownSecrets))
+            var message = SecretRedactor.Redact(exception, knownSecrets);
+            var failure = new SqlHarnessOutcome(exitCode, null, message,
+                Error: OperationFailureMapper.Describe(exception, message, knownSecrets))
             {
                 SessionWarnings = SqlSessionWarningProjection.For(exception),
             };
@@ -1448,6 +1467,8 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         ArgumentNullException.ThrowIfNull(watch);
         ArgumentNullException.ThrowIfNull(writer);
         watch = (SqlHarnessWatchOperation)SqlHarnessOperationReferences.Ensure(watch);
+        using var scope = OperationScope.Begin(ct);
+        ct = scope.Token;
 
         var phase = OperationPhase.Validation;
         var rawFootprint = new OutputFootprint(0, 0);
@@ -1456,7 +1477,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         try
         {
             ValidateWatch(watch);
-            var target = TargetResolver.Resolve(watch.Target, _loadProfiles());
+            (watch, var target) = AdmitWatch(watch);
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(watch.Parameters, watch.TypedParameters).ToArray();
@@ -1475,7 +1496,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 NoSessionTemps,
                 tableValuedNames);
             if (!safety.Allowed)
-                throw new SqlHarnessSafetyException($"SQL safety rejection: {safety.RejectionDescription}");
+                throw new StatementRejectedException($"SQL safety rejection: {safety.RejectionDescription}");
             var parameters = dialect.BindParameters(parameterInputs.Where(input => ParameterKindParser.Parse(input) == ParameterKind.Scalar));
             var classificationParameters = SqlParameterInputs.CombineClassificationParameters(parameters, expansion.Parameters);
             dialect.ValidateParameterReferences(classificationParameters, expansion.Text);
@@ -1506,8 +1527,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         {
             var exitCode = OperationFailureMapper.Map(exception, phase);
             var message = SecretRedactor.Redact(exception, knownSecrets);
-            EmitWatchNdjsonFailed(writer, exitCode, SqlHarnessError.From(exitCode, message, "validation"));
-            var failure = new SqlHarnessOutcome(exitCode, null, message)
+            var error = OperationFailureMapper.Describe(exception, message, knownSecrets);
+            EmitWatchNdjsonFailed(writer, exitCode, error ?? SqlHarnessError.From(exitCode, message, "validation"));
+            var failure = new SqlHarnessOutcome(exitCode, null, message, Error: error)
             {
                 SessionWarnings = SqlSessionWarningProjection.For(exception),
             };
@@ -1537,6 +1559,22 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         {
             // Swallowed: the outcome carries the failure.
         }
+    }
+
+    /// <summary>The operation limit shortens a watch instead of cancelling it, so the polls so far are reported.</summary>
+    private (SqlHarnessWatchOperation Watch, ResolvedTarget Target) AdmitWatch(SqlHarnessWatchOperation watch)
+    {
+        var (target, bound, timeout) = TargetPolicyGate.Admit(
+            watch.Target, _loadProfiles(), TargetOperations.Watch, watch.TimeoutSeconds, watch.UsesDefaultTimeout);
+        if (OperationScope.Current is { } scope)
+            scope.EndsItself = true;
+        var limit = target.Policy?.MaxOperationSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : TimeSpan.MaxValue;
+        return (watch with
+        {
+            Target = bound,
+            TimeoutSeconds = timeout,
+            MaxDuration = watch.MaxDuration < limit ? watch.MaxDuration : limit,
+        }, target);
     }
 
     private static void ValidateWatch(SqlHarnessWatchOperation watch)
@@ -1572,7 +1610,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         try
         {
             ValidateSnapshot(snapshot);
-            var target = TargetResolver.Resolve(snapshot.Target, _loadProfiles());
+            var (target, bound, timeout) = TargetPolicyGate.Admit(
+                snapshot.Target, _loadProfiles(), TargetOperations.Snapshot, snapshot.TimeoutSeconds, snapshot.UsesDefaultTimeout);
+            snapshot = snapshot with { Target = bound, TimeoutSeconds = timeout };
             OperationSecrets.AddCredentials(knownSecrets, target);
             var dialect = SqlDialects.For(target.Engine);
             var parameterInputs = SqlParameterInputs.Resolve(snapshot.Parameters, snapshot.TypedParameters).ToArray();
@@ -1591,7 +1631,7 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
                 NoSessionTemps,
                 tableValuedNames);
             if (!safety.Allowed)
-                throw new SqlHarnessSafetyException($"SQL safety rejection: {safety.RejectionDescription}");
+                throw new StatementRejectedException($"SQL safety rejection: {safety.RejectionDescription}");
             var parameters = dialect.BindParameters(parameterInputs.Where(input => ParameterKindParser.Parse(input) == ParameterKind.Scalar));
             var classificationParameters = SqlParameterInputs.CombineClassificationParameters(parameters, expansion.Parameters);
             dialect.ValidateParameterReferences(classificationParameters, expansion.Text);
@@ -1617,10 +1657,9 @@ public sealed class SqlHarnessModule : ISqlHarnessModule
         catch (Exception exception)
         {
             var exitCode = OperationFailureMapper.Map(exception, phase);
-            var failure = new SqlHarnessOutcome(
-                exitCode,
-                null,
-                SecretRedactor.Redact(exception, knownSecrets))
+            var message = SecretRedactor.Redact(exception, knownSecrets);
+            var failure = new SqlHarnessOutcome(exitCode, null, message,
+                Error: OperationFailureMapper.Describe(exception, message, knownSecrets))
             {
                 SessionWarnings = SqlSessionWarningProjection.For(exception),
             };

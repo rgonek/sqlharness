@@ -28,17 +28,18 @@ public static class SqlHarnessCli
 
     public static SqlHarnessApp Create(ISqlHarnessModule module, TextWriter? output = null, TextReader? stdin = null, bool? stdinRedirected = null, Stream? planStdin = null, TextWriter? mcpError = null, SqlHarness.Dashboard.IDashboardLauncher? dashboardLauncher = null, CompareConfig? compareConfig = null, SqlHarness.Dashboard.IDashboardLifecycle? dashboardLifecycle = null, IMutationBrokerClient? mutationBroker = null, int mutationApprovalTimeoutSeconds = 120, Func<string>? mutationSessionKey = null, SqlHarnessConfig? config = null)
     {
+        config = (config ?? SqlHarnessConfig.Default) with { Compare = compareConfig ?? config?.Compare ?? new CompareConfig() };
         var registrar = new Registrar();
         registrar.Add(new McpHostConsole(mcpError ?? Console.Error));
         registrar.Add(dashboardLauncher ?? new SqlHarness.Dashboard.DetachedDashboardLauncher());
         registrar.Add(dashboardLifecycle ?? new SqlHarness.Dashboard.DashboardLifecycleService(ProcessInfo.Current));
         registrar.Add(mutationBroker ?? new HttpMutationBrokerClient());
         registrar.Add(mutationApprovalTimeoutSeconds);
-        registrar.Add(config ?? SqlHarnessConfig.Default);
+        registrar.Add(config);
         registrar.Add(mutationSessionKey?.Invoke() ?? SessionIdentities.Cli(ProcessInfo.Current).SessionKey);
         var outputContext = new OutputContext(output ?? Console.Out);
         registrar.Add(module); registrar.Add(outputContext); registrar.Add(new Renderer());
-        registrar.Add(compareConfig ?? new CompareConfig());
+        registrar.Add(config.Compare);
         registrar.Add(new CliInput(stdin ?? Console.In, stdinRedirected ?? Console.IsInputRedirected));
         registrar.Add(new PlanInput(planStdin ?? Console.OpenStandardInput()));
         var app = new CommandApp(registrar);
@@ -80,7 +81,7 @@ public static class SqlHarnessCli
             {
                 // The MCP server owns process stdout for protocol frames only,
                 // so branch parse errors go to stderr with the CLI contract code.
-                (mcpError ?? Console.Error).WriteLine("sqlharness-mcp: Invalid command line arguments.");
+                (mcpError ?? Console.Error).WriteLine("sqlharness-mcp: Invalid command line arguments. Choose targets with --targets, for example --targets \"uat/**\".");
                 return (int)SqlHarnessExitCode.Safety;
             }
             if (exception is CommandParseException && outputContext.HasHelp)
@@ -109,6 +110,8 @@ public static class SqlHarnessCli
                 : $"Options for {outputContext.CommandPath}: {string.Join(", ", options.Keys)}. Run sqlharness {outputContext.CommandPath} --help for usage.";
             if (invalidFlag is "--allow-mutation" or "--confirm-database")
                 hint = "For persistent changes, use sqlharness mutation --help. The dashboard applies the target approval policy.";
+            if (invalidFlag is "--var")
+                hint = "Variable values are part of the target address, for example uat/orders/pl. List addresses with: sqlharness targets list.";
             var exitCode = exception is CommandAppException or CliUsageException ? SqlHarnessExitCode.Safety : (SqlHarnessExitCode)1;
             var error = exitCode == SqlHarnessExitCode.Safety
                 ? new SqlHarnessError("safety_rejected", "validation", message, hint)
@@ -141,16 +144,24 @@ public static class SqlHarnessCli
             Register<WatchCommand>(c, "watch", "Poll a bounded query passing the static visible-effects text check until a condition is met.");
             Register<SnapshotCommand>(c, "snapshot", "Capture or compare a named query result.");
             Register<CapabilitiesCommand>(c, "capabilities", "Describe local commands, engines, limits, and output modes.");
-            Register<DoctorCommand>(c, "doctor", "Check local installation and profile-file availability without connecting.");
+            Register<DoctorCommand>(c, "doctor", "Check local installation and the targets file without connecting.");
             Register<DashboardCommand>(c, "dashboard", "Serve the local activity dashboard on 127.0.0.1.");
+            c.AddBranch("targets", targets =>
+            {
+                targets.SetDescription("List the configured targets or convert a legacy targets.json.");
+                targets.AddCommand<TargetsListCommand>("list").WithDescription("List target addresses with their environment, protection and allowed operations.");
+                targets.AddCommand<TargetsMigrateCommand>("migrate").WithDescription("Convert a legacy targets.json once; a profile that selects its environment with a variable is refused.");
+                commands.Add("targets list", typeof(TargetsListCommand.Settings));
+                commands.Add("targets migrate", typeof(TargetsMigrateCommand.Settings));
+            });
             c.AddBranch("mcp", mcp =>
             {
                 mcp.SetDescription("Model Context Protocol adapter.");
-                mcp.AddCommand<McpServeCommand>("serve").WithDescription("Serve a fixed-profile or request-scoped MCP server over stdio.");
+                mcp.AddCommand<McpServeCommand>("serve").WithDescription("Serve the targets selected with --targets over stdio.");
                 commands.Add("mcp serve", typeof(McpServeCommand.Settings));
             });
         });
-        return new SqlHarnessApp(app, outputContext, config ?? SqlHarnessConfig.Default, commands.Keys, () =>
+        return new SqlHarnessApp(app, outputContext, config, commands.Keys, () =>
         {
             if (outputContext.HasHelp || outputContext.Command is "mcp" or "dashboard" ||
                 !commands.TryGetValue(outputContext.CommandPath, out var settings))
@@ -212,7 +223,7 @@ public sealed class SqlHarnessApp(CommandApp app, OutputContext output, SqlHarne
         if (code != SqlHarnessCli.RetryWithHelp)
             return code;
 
-        var path = commandPaths.Contains(output.CommandPath, StringComparer.OrdinalIgnoreCase) || output.CommandPath == "mcp"
+        var path = commandPaths.Contains(output.CommandPath, StringComparer.OrdinalIgnoreCase) || output.CommandPath is "mcp" or "targets"
             ? output.CommandPath.Split(' ')
             : [];
         return await app.RunAsync([.. path, "--help"], ct);

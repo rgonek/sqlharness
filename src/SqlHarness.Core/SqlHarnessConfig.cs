@@ -70,6 +70,22 @@ public sealed record ExecutionConfig
     public int DefaultTimeoutSeconds { get; init; } = DefaultExecutionTimeoutSeconds;
 }
 
+/// <summary>
+/// Optional concurrency limit, shared by every SQLHarness process of this home. Off by default; an
+/// environment or target can set its own maxConcurrency in targets.json.
+/// </summary>
+public sealed record ConcurrencyConfig
+{
+    public const int MaximumPerConnection = 64;
+    public const int MaximumQueueSeconds = 60;
+
+    /// <summary>Operations that may run at once on one connection; 0 means unlimited.</summary>
+    public int MaxPerConnection { get; init; }
+
+    /// <summary>How long a call waits for a free slot before it returns busy.</summary>
+    public int QueueSeconds { get; init; } = 5;
+}
+
 /// <summary>Operator settings from <c>~/.sqlharness/config.json</c>; tool behavior only, never targets.</summary>
 public sealed record SqlHarnessConfig
 {
@@ -80,6 +96,7 @@ public sealed record SqlHarnessConfig
     public MutationsConfig Mutations { get; init; } = new();
     public ConnectionConfig Connection { get; init; } = new();
     public ExecutionConfig Execution { get; init; } = new();
+    public ConcurrencyConfig Concurrency { get; init; } = new();
 
     public static SqlHarnessConfig Default { get; } = new();
 }
@@ -163,7 +180,7 @@ public static class SqlHarnessConfigLoader
         }
 
         if (config is null || !IsComplete(config))
-            return Failed("$", "The journal, journal.retention, dashboard, dashboard.agentTranscripts, compare, diagnostics, mutations, connection and execution sections must be objects.");
+            return Failed("$", "The journal, journal.retention, dashboard, dashboard.agentTranscripts, compare, diagnostics, mutations, connection, execution and concurrency sections must be objects.");
 
         var errors = new List<SqlHarnessConfigFieldError>();
         if (config.Journal.Retention.MaxAgeDays is < 1 or > 3650)
@@ -186,6 +203,10 @@ public static class SqlHarnessConfigLoader
             errors.Add(new("connection.timeoutSeconds", $"Must be between {ConnectionConfig.MinimumTimeoutSeconds} and {ConnectionConfig.MaximumTimeoutSeconds}."));
         if (config.Execution.DefaultTimeoutSeconds is < ExecutionConfig.MinimumTimeoutSeconds or > ExecutionConfig.MaximumTimeoutSeconds)
             errors.Add(new("execution.defaultTimeoutSeconds", $"Must be between {ExecutionConfig.MinimumTimeoutSeconds} and {ExecutionConfig.MaximumTimeoutSeconds}."));
+        if (config.Concurrency.MaxPerConnection is < 0 or > ConcurrencyConfig.MaximumPerConnection)
+            errors.Add(new("concurrency.maxPerConnection", $"Must be between 0 (unlimited) and {ConcurrencyConfig.MaximumPerConnection}."));
+        if (config.Concurrency.QueueSeconds is < 0 or > ConcurrencyConfig.MaximumQueueSeconds)
+            errors.Add(new("concurrency.queueSeconds", $"Must be between 0 and {ConcurrencyConfig.MaximumQueueSeconds}."));
         return errors.Count == 0 ? new(config, []) : new(null, errors);
     }
 
@@ -198,5 +219,6 @@ public static class SqlHarnessConfigLoader
     private static bool IsComplete(SqlHarnessConfig config) =>
         config.Journal is not null && config.Journal.Retention is not null && config.Dashboard is not null &&
         config.Dashboard.AgentTranscripts is not null && config.Compare is not null && config.Diagnostics is not null &&
-        config.Mutations is not null && config.Connection is not null && config.Execution is not null;
+        config.Mutations is not null && config.Connection is not null && config.Execution is not null &&
+        config.Concurrency is not null;
 }

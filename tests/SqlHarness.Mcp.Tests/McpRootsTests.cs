@@ -185,7 +185,7 @@ public sealed class McpRootsTests : IDisposable
     private static Func<IReadOnlyDictionary<string, TargetProfile>> Profiles => () =>
         new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
+            ["test/mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
         };
 
     private string? RootsJson()
@@ -223,7 +223,7 @@ public sealed class McpRootsTests : IDisposable
         using var cts = new CancellationTokenSource(Budget * 2);
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
-        var hostTask = McpHost.RunAsync(new McpServerOptions { Profile = "mcp-t5" },
+        var hostTask = McpHost.RunAsync(new McpServerOptions { Targets = ["test/mcp-t5"] },
             clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), log, Profiles, cts.Token);
         await using (var client = await McpClient.CreateAsync(
             new StreamClientTransport(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream(), NullLoggerFactory.Instance),

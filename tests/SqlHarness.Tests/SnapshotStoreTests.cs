@@ -314,12 +314,12 @@ public class SnapshotStoreTests
     // 003/T2: snapshot scope metadata. The store is the existing offline
     // reader/writer: legacy v1 documents (with or without owner) must keep
     // loading, while owner survival across load/save fails until T4 persists
-    // the scope owner ({profile, vars, engine, server, database}) in Core.
+    // the scope owner ({target, platform, server, database}) in Core.
 
     private const string SnapshotOwnerProfile = "snapshot-owner-9c4e-synthetic";
 
     private static string SnapshotOwnerJson() =>
-        "{\"profile\": \"" + SnapshotOwnerProfile + "\", \"vars\": {\"tenant\": \"acme\"}, \"engine\": \"sqlserver\", \"server\": \"snap-server\", \"database\": \"snapdb\"}";
+        "{\"target\": \"" + SnapshotOwnerProfile + "\", \"platform\": \"sqlserver\", \"server\": \"snap-server\", \"database\": \"snapdb\"}";
 
     private static void WriteRawSnapshot(string root, string name, bool withOwner)
     {

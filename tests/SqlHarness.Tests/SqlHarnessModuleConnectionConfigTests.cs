@@ -16,7 +16,8 @@ public sealed class SqlHarnessModuleConnectionConfigTests
             new CompareConfig(),
             new ConnectionConfig { TimeoutSeconds = timeoutSeconds });
 
-        var timedFactory = GetPrivateField<ISqlSessionFactory>(module, "_sessionFactory");
+        var admittedFactory = GetPrivateField<ISqlSessionFactory>(module, "_sessionFactory");
+        var timedFactory = GetPrivateField<ISqlSessionFactory>(admittedFactory, "<inner>P");
         var engineFactory = GetPrivateField<ISqlSessionFactory>(timedFactory, "_inner");
         var sqlServerFactory = GetPrivateField<ISqlSessionFactory>(engineFactory, "_sqlServer");
         var postgresFactory = GetPrivateField<ISqlSessionFactory>(engineFactory, "_postgres");

@@ -202,7 +202,7 @@ public sealed class WorkflowModule : ISqlHarnessModule
     {
         if (_scenario.Id == WorkflowScenarios.PlanPagingId)
             return new(true, 40m, 12m, 12, 4, false, false);
-        if (_scenario.Id is WorkflowScenarios.NoImprovementId or WorkflowScenarios.RequestScopeId)
+        if (_scenario.Id == WorkflowScenarios.NoImprovementId)
             return new(false, 40m, 12m, 12, 4, false, false);
         if (_scenario.Id == WorkflowScenarios.UnavailableMetricsId)
             return new(true, 0.8m, 0.4m, 0, 0, false, false);
@@ -266,7 +266,7 @@ public sealed class WorkflowModule : ISqlHarnessModule
     private IReadOnlyList<BenchmarkParameterReport> Parameters() =>
         _scenario.Id switch
         {
-            WorkflowScenarios.NoImprovementId or WorkflowScenarios.RequestScopeId =>
+            WorkflowScenarios.NoImprovementId =>
                 [new BenchmarkParameterReport("Region", "nvarchar", 32, null, null)],
             WorkflowScenarios.PartialMatrixId =>
                 [new BenchmarkParameterReport("BatchSize", "int", null, null, null)],

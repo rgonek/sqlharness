@@ -71,11 +71,11 @@ public sealed class McpRevisionSmokeTests : IDisposable
         }
     }
 
-    private static McpScope Scope(McpServerOptions? options = null) => McpScope.Create(
-        options ?? new McpServerOptions { Profile = "mcp-t5" },
+    private static McpScope Scope(McpServerOptions? options = null) => McpTest.Scope(
+        options ?? new McpServerOptions { Targets = ["test/mcp-t5"] },
         new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t5"] = new("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
+            ["test/mcp-t5"] = new("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
         });
 
     private sealed class CapturingClientOutput(Stream inner) : Stream
@@ -144,7 +144,7 @@ public sealed class McpRevisionSmokeTests : IDisposable
         var serverToClient = new Pipe();
         await using var clientOutput = new CapturingClientOutput(clientToServer.Writer.AsStream());
         var options = McpHost.CreateServerOptions();
-        McpToolCatalog.Wire(options, Scope(), module);
+        McpTest.Wire(options, Scope(), module);
         await using var server = McpServer.Create(
             new StreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "smoke", NullLoggerFactory.Instance),
             options, NullLoggerFactory.Instance, serviceProvider: null);
@@ -184,7 +184,7 @@ public sealed class McpRevisionSmokeTests : IDisposable
         return RunAsync(revision, module, async (client, ct, clientOutput) =>
         {
             using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var inflight = client.CallToolAsync("sqlharness_query", new Dictionary<string, object?> { ["sql"] = "SELECT 1" }, cancellationToken: call.Token);
+            var inflight = client.CallToolAsync("sqlharness_query", new Dictionary<string, object?> { ["target"] = "test/mcp-t5", ["sql"] = "SELECT 1" }, cancellationToken: call.Token);
             await module.Entered.Task.WaitAsync(Budget, ct);
             await call.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inflight.AsTask());
@@ -211,7 +211,7 @@ public sealed class McpRevisionSmokeTests : IDisposable
             await module.CancellationObserved.Task.WaitAsync(Budget, ct);
 
             module.Block = false;
-            var next = await client.CallToolAsync("sqlharness_query", new Dictionary<string, object?> { ["sql"] = "SELECT 1" }, cancellationToken: ct);
+            var next = await client.CallToolAsync("sqlharness_query", new Dictionary<string, object?> { ["target"] = "test/mcp-t5", ["sql"] = "SELECT 1" }, cancellationToken: ct);
             Assert.False(next.IsError == true, Assert.Single(next.Content.OfType<TextContentBlock>()).Text);
         });
     }
@@ -229,24 +229,24 @@ public sealed class McpRevisionSmokeTests : IDisposable
         var tools = await client.ListToolsAsync(cancellationToken: ct);
         var query = tools.Single(t => t.Name == "sqlharness_query");
 
-        await query.CallAsync(new Dictionary<string, object?> { ["sql"] = "SELECT 1" }, new Progress<ProgressNotificationValue>(_ => { }), null, ct);
+        await query.CallAsync(new Dictionary<string, object?> { ["target"] = "test/mcp-t5", ["sql"] = "SELECT 1" }, new Progress<ProgressNotificationValue>(_ => { }), null, ct);
 
         await seen.Task.WaitAsync(Budget, ct);
     });
 
     [Theory]
     [MemberData(nameof(Revisions))]
-    public async Task Request_scope_works_on_every_revision(string revision)
+    public async Task Target_calls_work_on_every_revision(string revision)
     {
         using var cts = new CancellationTokenSource(Budget);
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
         var hostTask = McpHost.RunAsync(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a"] },
+            new McpServerOptions { Targets = ["test/sample-a/**"] },
             clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), new StringWriter(),
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["sample-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+                ["test/sample-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
             },
             cts.Token);
         await using (var client = await McpClient.CreateAsync(
@@ -259,17 +259,16 @@ public sealed class McpRevisionSmokeTests : IDisposable
             Assert.NotEqual(true, capabilities.IsError);
             var capabilitiesResult = JsonDocument.Parse(Assert.Single(capabilities.Content.OfType<TextContentBlock>()).Text).RootElement.GetProperty("result");
             Assert.False(capabilitiesResult.TryGetProperty("protocolVersion", out _));
-            Assert.Equal("request", capabilitiesResult.GetProperty("scopeMode").GetString());
-            Assert.Equal(new[] { "sample-a" }, capabilitiesResult.GetProperty("allowedProfiles").EnumerateArray().Select(value => value.GetString()!).ToArray());
+            Assert.Equal("test/sample-a/{tenant}", Assert.Single(capabilitiesResult.GetProperty("targets").EnumerateArray()).GetProperty("template").GetString());
             Assert.False(capabilitiesResult.TryGetProperty("supportedProtocolVersions", out _));
 
-            var missingScope = await client.CallToolAsync("sqlharness_query",
-                new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" }, cancellationToken: cts.Token);
-            Assert.True(missingScope.IsError == true);
+            var outsideAllowlist = await client.CallToolAsync("sqlharness_query",
+                new Dictionary<string, object?> { ["target"] = "test/mcp-t5", ["dryRun"] = true, ["sql"] = "SELECT 1" }, cancellationToken: cts.Token);
+            Assert.True(outsideAllowlist.IsError == true);
 
             var valid = await client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
             {
-                ["target"] = new Dictionary<string, object?> { ["profile"] = "sample-a", ["vars"] = new Dictionary<string, string> { ["tenant"] = "a" } },
+                ["target"] = "test/sample-a/a",
                 ["dryRun"] = true,
                 ["sql"] = "SELECT 1",
             }, cancellationToken: cts.Token);

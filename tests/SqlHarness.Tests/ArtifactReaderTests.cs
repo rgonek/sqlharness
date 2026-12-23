@@ -25,16 +25,16 @@ public class ArtifactReaderTests
             reportFile = "report.json",
             sections = new[] { "matrix-cells" },
             producerOperationRef = "producer-1",
-            owner = new { profile = "p", vars = new Dictionary<string, string>(), engine = "postgres", server = "s", database = "d" },
+            owner = new { target = "p", platform = "postgres", server = "s", database = "d" },
         }));
         File.WriteAllText(Path.Combine(directory, "matrix-cells.json"), "{\"cases\":[]}");
 
-        var wrongOwner = new ArtifactOwner("other", new Dictionary<string, string>(), "postgres", "s", "d");
+        var wrongOwner = new ArtifactOwner("other", "postgres", "s", "d");
         Assert.Throws<ArtifactReadException>(() => ArtifactReader.ReadSectionWithMetadata(
             temp.Path, id, "matrix-cells", wrongOwner));
 
         var resolved = ArtifactReader.ReadSectionWithMetadata(temp.Path, id, "matrix-cells",
-            new ArtifactOwner("p", new Dictionary<string, string>(), "postgres", "s", "d"));
+            new ArtifactOwner("p", "postgres", "s", "d"));
         Assert.Equal("producer-1", resolved.ProducerOperationRef);
     }
 
@@ -154,10 +154,10 @@ public class ArtifactReaderTests
             artifactKind,
             reportFile = "report.json",
             sections = new[] { "plan" },
-            owner = new { profile = "p", vars = new Dictionary<string, string>(), engine = "sqlserver", server = "s", database = "d" },
+            owner = new { target = "p", platform = "sqlserver", server = "s", database = "d" },
         }));
 
-        var wrongOwner = new ArtifactOwner("other", new Dictionary<string, string>(), "sqlserver", "s", "d");
+        var wrongOwner = new ArtifactOwner("other", "sqlserver", "s", "d");
         var scopeError = Assert.Throws<ArtifactReadException>(() => ArtifactReader.ReadSection(
             temp.Path, id, "plan", wrongOwner, planSelector: new ArtifactPlanSelector(variant)));
         Assert.Contains("not available in the current scope", scopeError.Message, StringComparison.Ordinal);
@@ -2009,7 +2009,7 @@ public class ArtifactReaderTests
         var root = Path.Combine(temp.Path, "deep", new string('p', 120), "artifacts");
         Directory.CreateDirectory(root);
         var id = "2026.10.16T000000000Z-host.example-ab12cd34ef";
-        var owner = new ArtifactOwner("profile", new Dictionary<string, string>(), "sqlserver", "sql-a", "AdventureWorks");
+        var owner = new ArtifactOwner("profile", "sqlserver", "sql-a", "AdventureWorks");
         var report = CompareReport() with
         {
             Target = new SqlHarnessTargetIdentityReport("sql-a", "AdventureWorks", "sql-a", "AdventureWorks", "profile", Engine: "sqlserver"),

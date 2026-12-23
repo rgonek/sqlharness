@@ -84,7 +84,7 @@ public sealed partial class DocsSyncTests
         var badServer = $"{Marker}\n```\nsqlharness mcp serve --no-such-option\n```\n";
         Assert.Single(await CheckExamplesAsync(ExtractExamples(badServer)));
 
-        var good = $"{Marker}\n```powershell\nsqlharness capabilities --json\nsqlharness query <profile> --var a=b `\n  --file .\\q.sql --param id:int=1 --json\nsqlharness measure prod-eu --var a=b --json\n```\n";
+        var good = $"{Marker}\n```powershell\nsqlharness capabilities --json\nsqlharness query <target> `\n  --file .\\q.sql --param id:int=1 --json\nsqlharness measure uat/orders/pl --json\n```\n";
         Assert.Empty(await CheckExamplesAsync(ExtractExamples(good)));
 
         var untagged = "```\nsqlharness query --no-such-option\n```\n";

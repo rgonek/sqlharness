@@ -102,7 +102,7 @@ public sealed class TargetResolverTests
     }
 
     [Theory]
-    [InlineData("missing", "Unknown profile 'missing'.")]
+    [InlineData("missing", "Unknown target 'missing'.")]
     public void Rejects_unknown_profile(string profile, string expected) =>
         AssertSafety(new SqlTargetRequest(profile, EmptyVars()), expected);
 
@@ -113,7 +113,7 @@ public sealed class TargetResolverTests
             new SqlTargetRequest("prod-eu", new Dictionary<string, string> { ["tenant"] = "acme" }),
             Profiles));
 
-        Assert.Equal("Missing required profile vars: env.", error.Message);
+        Assert.Equal("Target 'prod-eu' needs a value for: env.", error.Message);
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public sealed class TargetResolverTests
             ["tenant"] = "acme",
             ["env"] = "uat",
             ["extra"] = "value",
-        }), "Extra");
+        }), "not in the address");
 
     [Fact]
     public void Rejects_regex_mismatch() =>
@@ -303,7 +303,7 @@ public sealed class TargetResolverTests
             TrustServerCertificate: trust);
 
         var error = Assert.Throws<SqlHarnessSafetyException>(() => TargetResolver.Resolve(request, Profiles));
-        Assert.Equal("A profile cannot be combined with direct target options.", error.Message);
+        Assert.Equal("A target address cannot be combined with direct target options.", error.Message);
     }
 
     [Fact]
@@ -320,7 +320,7 @@ public sealed class TargetResolverTests
 
     [Fact]
     public void Rejects_profile_combined_with_server() =>
-        AssertSafety(new SqlTargetRequest("prod-eu", EmptyVars(), "server"), "profile");
+        AssertSafety(new SqlTargetRequest("prod-eu", EmptyVars(), "server"), "target address");
 
     [Theory]
     [InlineData("postgres")]
@@ -337,7 +337,7 @@ public sealed class TargetResolverTests
 
         var error = Assert.Throws<SqlHarnessSafetyException>(() => TargetResolver.Resolve(request, Profiles));
 
-        Assert.Equal("A profile cannot be combined with direct target options.", error.Message);
+        Assert.Equal("A target address cannot be combined with direct target options.", error.Message);
         if (!string.IsNullOrWhiteSpace(engine))
             Assert.DoesNotContain(engine, error.Message, StringComparison.Ordinal);
     }
@@ -427,7 +427,7 @@ public sealed class TargetResolverTests
         };
 
         var error = Assert.Throws<SqlHarnessSafetyException>(() => TargetResolver.Resolve(request, Profiles));
-        Assert.Equal("A profile cannot be combined with direct target options.", error.Message);
+        Assert.Equal("A target address cannot be combined with direct target options.", error.Message);
     }
 
     [Theory]
@@ -596,7 +596,7 @@ public sealed class TargetResolverTests
                 new Dictionary<string, string> { ["tenant"] = "acme", ["env"] = "uat" },
                 SslMode: "require"),
             Profiles));
-        Assert.Equal("A profile cannot be combined with direct target options.", error.Message);
+        Assert.Equal("A target address cannot be combined with direct target options.", error.Message);
     }
 
     private static Dictionary<string, TargetProfile> PostgresProfile(bool trust, string? sslMode, string? root) =>
@@ -632,6 +632,6 @@ public sealed class TargetResolverTests
         SqlTargetRequest request,
         string message,
         IReadOnlyDictionary<string, TargetProfile>? profiles = null) =>
-        Assert.Contains(message, Assert.Throws<SqlHarnessSafetyException>(() =>
+        Assert.Contains(message, Assert.ThrowsAny<SqlHarnessSafetyException>(() =>
             TargetResolver.Resolve(request, profiles ?? Profiles)).Message, StringComparison.OrdinalIgnoreCase);
 }

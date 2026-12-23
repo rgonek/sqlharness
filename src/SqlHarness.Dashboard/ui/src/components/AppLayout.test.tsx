@@ -6,7 +6,7 @@ import { AppLayout } from "./AppLayout"
 vi.mock("@tanstack/react-router", () => ({
   useRouterState: () => "/profiles",
   Link: ({ to, children, ...props }: React.ComponentProps<"a"> & { to: string }) => <a href={to} {...props}>{children}</a>,
-  Outlet: () => <h1>Profiles</h1>,
+  Outlet: () => <h1>Targets</h1>,
 }))
 vi.mock("@/api/queries", () => ({ useProfiles: () => ({}), useSettings: () => ({}) }))
 vi.mock("@/mutations/useMutationEvents", () => ({ useMutationEvents: () => {} }))
@@ -24,5 +24,5 @@ test("the first keyboard action skips navigation to a focusable main landmark", 
   await userEvent.keyboard("{Enter}")
   expect(screen.getByRole("main")).toHaveFocus()
   expect(skip).toHaveAttribute("href", `#${screen.getByRole("main").id}`)
-  expect(screen.getByRole("link", { name: "Profiles" })).toHaveAttribute("aria-current", "page")
+  expect(screen.getByRole("link", { name: "Targets" })).toHaveAttribute("aria-current", "page")
 })

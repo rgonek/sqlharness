@@ -4,6 +4,7 @@ using System.Text.Json;
 using SqlHarness.Core;
 using SqlHarness.Core.Targets;
 using SqlHarness.Mcp.Tools;
+using SqlHarness.Tests;
 
 namespace SqlHarness.Mcp.Tests;
 
@@ -17,7 +18,8 @@ namespace SqlHarness.Mcp.Tests;
 [Collection("McpScopeHome")]
 public sealed class McpInputReaderTests : IDisposable
 {
-    private const string ProfileName = "mcp-t3-reader";
+    private const string ProfileName = "test/mcp-t3-reader/{tenant}";
+    private const string Target = "test/mcp-t3-reader/frozen";
 
     private readonly string _home;
     private readonly string? _savedHome;
@@ -34,17 +36,16 @@ public sealed class McpInputReaderTests : IDisposable
         _targetsFile = Path.Combine(_home, "targets.json");
         File.WriteAllText(
             _targetsFile,
-            "{\""
+            TestTargets.Document("{\""
             + ProfileName
             + "\": {\"server\": \"mcp-unreachable.invalid\", \"database\": \"reportdb\", "
-            + "\"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}}");
+            + "\"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}}"));
         _root = Path.Combine(_home, "inputs");
         Directory.CreateDirectory(_root);
-        _scope = McpScope.Create(
+        _scope = McpTest.Scope(
             new McpServerOptions
             {
-                Profile = ProfileName,
-                Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+                Targets = [Target],
                 InputRoots = [_root],
             },
             ProfileStore.Load(_targetsFile));
@@ -115,11 +116,10 @@ public sealed class McpInputReaderTests : IDisposable
         }
     }
 
-    private McpScope ScopeWithoutRoots() => McpScope.Create(
+    private McpScope ScopeWithoutRoots() => McpTest.Scope(
         new McpServerOptions
         {
-            Profile = ProfileName,
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+            Targets = [Target],
         },
         ProfileStore.Load(_targetsFile));
 
@@ -129,7 +129,7 @@ public sealed class McpInputReaderTests : IDisposable
         var path = WriteFile("q.sql", "SELECT 1;");
         Assert.Equal("SELECT 1;", await McpInputReader.ReadSqlAsync(null, path, _scope, CancellationToken.None));
         Assert.Equal("SELECT @a;", await McpInputReader.ReadSqlAsync("SELECT @a;", null, _scope, CancellationToken.None));
-        Assert.Equal("<plan/>", await McpInputReader.ReadPlanAsync(null, WriteFile("p.plan", "<plan/>"), _scope, CancellationToken.None));
+        Assert.Equal("<plan/>", await McpInputReader.ReadPlanAsync(null, WriteFile("p.plan", "<plan/>"), _scope.InputRoots, CancellationToken.None));
     }
 
     [Fact]
@@ -138,7 +138,7 @@ public sealed class McpInputReaderTests : IDisposable
         await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadSqlAsync("SELECT 1", WriteFile("q.sql", "SELECT 1"), _scope, CancellationToken.None));
         await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadSqlAsync(null, null, _scope, CancellationToken.None));
         await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadSqlAsync("  ", "  ", _scope, CancellationToken.None));
-        await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadPlanAsync("<a/>", WriteFile("p.plan", "<a/>"), _scope, CancellationToken.None));
+        await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadPlanAsync("<a/>", WriteFile("p.plan", "<a/>"), _scope.InputRoots, CancellationToken.None));
     }
 
     [Fact]
@@ -474,9 +474,9 @@ public sealed class McpInputReaderTests : IDisposable
         var second = WriteSizedSet("aggregate-b.sqljson", 11 * 1024 * 1024);
         var third = WriteSizedSet("aggregate-c.sqljson", 11 * 1024 * 1024);
         var sessions = new CoreSessionFactory(blockFirstSession: false);
-        var handlers = new McpToolHandlers(_scope, new SqlHarnessModule(sessions, _scope.ProfileProvider));
+        var handlers = McpTest.Handlers(_scope, new SqlHarnessModule(sessions, () => _scope.Profiles));
         var result = await handlers.MeasureAsync(
-            null!, new McpSqlSourceArgument { Sql = "SELECT 1" },
+            null!, Target, new McpSqlSourceArgument { Sql = "SELECT 1" },
             parameterSetFiles: [first, second, third], repeat: 1);
         Assert.True(result.IsError == true);
         Assert.Equal(0, sessions.ConnectedSessions);
@@ -501,11 +501,10 @@ public sealed class McpInputReaderTests : IDisposable
     [Fact]
     public async Task Root_with_trailing_separator_still_reads_files_inside()
     {
-        var scope = McpScope.Create(
+        var scope = McpTest.Scope(
             new McpServerOptions
             {
-                Profile = ProfileName,
-                Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+                Targets = [Target],
                 InputRoots = [_root + Path.DirectorySeparatorChar],
             },
             ProfileStore.Load(_targetsFile));
@@ -521,12 +520,12 @@ public sealed class McpInputReaderTests : IDisposable
     {
         Assert.Equal(
             "<plan/>",
-            await McpInputReader.ReadPlanAsync(null, WriteFile("boundary.plan", "<plan/>"), _scope, CancellationToken.None));
+            await McpInputReader.ReadPlanAsync(null, WriteFile("boundary.plan", "<plan/>"), _scope.InputRoots, CancellationToken.None));
         var sibling = _root + "suffix";
         Directory.CreateDirectory(sibling);
         var siblingFile = Path.Combine(sibling, "b.plan");
         File.WriteAllText(siblingFile, "<plan/>");
-        await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadPlanAsync(null, siblingFile, _scope, CancellationToken.None));
+        await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadPlanAsync(null, siblingFile, _scope.InputRoots, CancellationToken.None));
     }
 
     // 002/T1 regression 3 (defect: must FAIL on unchanged src): fail closed
@@ -544,11 +543,10 @@ public sealed class McpInputReaderTests : IDisposable
         McpScope scope;
         try
         {
-            scope = McpScope.Create(
+            scope = McpTest.Scope(
                 new McpServerOptions
                 {
-                    Profile = ProfileName,
-                    Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+                    Targets = [Target],
                     InputRoots = [filesystemRoot!],
                 },
                 ProfileStore.Load(_targetsFile));
@@ -574,7 +572,7 @@ public sealed class McpInputReaderTests : IDisposable
         var scope = ScopeWithoutRoots();
         Assert.Empty(scope.InputRoots);
         var plan = WriteFile("empty-roots.plan", "<plan/>");
-        await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadPlanAsync(null, plan, scope, CancellationToken.None));
+        await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadPlanAsync(null, plan, scope.InputRoots, CancellationToken.None));
         var sets = WriteFile("empty-roots.sqljson", "{\"name\":\"s\",\"parameters\":[\"id:int=1\"]}");
         await Assert.ThrowsAsync<McpInputException>(() => McpInputReader.ReadParameterSetsAsync([sets], scope, CancellationToken.None));
     }

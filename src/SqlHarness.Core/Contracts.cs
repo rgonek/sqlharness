@@ -37,6 +37,10 @@ public abstract record SqlHarnessOperation
     [JsonIgnore]
     public bool? AgentKeep { get; init; }
 
+    /// <summary>The caller left the SQL timeout out, so a stricter target limit lowers it instead of rejecting it.</summary>
+    [JsonIgnore]
+    public bool UsesDefaultTimeout { get; init; }
+
     [JsonIgnore]
     public bool OperationAnnotationsEnabled { get; init; }
 
@@ -431,78 +435,20 @@ public sealed record SqlTargetRequest(
 }
 
 /// <summary>
-/// Frozen scope identity stamped onto every benchmark artifact manifest at
-/// publish time (003): profile name, canonical var values, engine label, and
-/// resolved server/database. No auth material or secrets ever land here: vars
-/// hold the validated values, never passwords. Comparison is exact — profile,
-/// engine, server, and database ordinal; var keys case-insensitive with exact
-/// values — so any drift fails closed. A missing manifest owner never matches.
+/// Identity stamped onto every benchmark artifact manifest and named snapshot: the canonical
+/// target address plus the platform, server and database it resolved to. It never holds
+/// authentication material. Comparison is exact and ordinal, so any drift fails closed; a missing
+/// owner, or one written before canonical addresses, never matches.
 /// </summary>
-public sealed record ArtifactOwner(
-    string? Profile,
-    IReadOnlyDictionary<string, string> Vars,
-    string Engine,
-    string Server,
-    string Database)
+public sealed record ArtifactOwner(string? Target, string Platform, string Server, string Database)
 {
-    /// <summary>
-    /// Builds the owner from the operation target request and the resolved
-    /// target. Vars are stored case-insensitively with deterministic
-    /// (ordinal-sorted) insertion order, so manifests serialize stably.
-    /// </summary>
-    public static ArtifactOwner From(SqlTargetRequest request, ResolvedTarget target)
+    public static ArtifactOwner From(ResolvedTarget target)
     {
-        ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(target);
-        var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (request.Vars is not null)
-        {
-            foreach (var pair in request.Vars.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-                vars[pair.Key] = pair.Value;
-        }
-
-        return new ArtifactOwner(
-            request.Profile, vars, SqlEngineNames.Format(target.Engine), target.Server, target.Database);
+        return new ArtifactOwner(target.Address, TargetPlatformNames.Format(target.Platform), target.Server, target.Database);
     }
 
-    /// <summary>
-    /// Exact scope match: every field must agree, including the full var set.
-    /// Never throws: malformed candidate metadata simply does not match.
-    /// </summary>
-    public bool Matches(ArtifactOwner? actual)
-    {
-        if (actual is null || actual.Vars is null || Vars is null)
-            return false;
-        if (!string.Equals(Profile, actual.Profile, StringComparison.Ordinal))
-            return false;
-        if (!string.Equals(Engine, actual.Engine, StringComparison.Ordinal))
-            return false;
-        if (!string.Equals(Server, actual.Server, StringComparison.Ordinal))
-            return false;
-        if (!string.Equals(Database, actual.Database, StringComparison.Ordinal))
-            return false;
-        if (Vars.Count != actual.Vars.Count)
-            return false;
-        foreach (var (key, value) in Vars)
-        {
-            var matched = false;
-            foreach (var (actualKey, actualValue) in actual.Vars)
-            {
-                if (string.Equals(key, actualKey, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (!string.Equals(value, actualValue, StringComparison.Ordinal))
-                        return false;
-                    matched = true;
-                    break;
-                }
-            }
-
-            if (!matched)
-                return false;
-        }
-
-        return true;
-    }
+    public bool Matches(ArtifactOwner? actual) => actual is not null && Platform is not null && Equals(actual);
 }
 
 public sealed record SqlHarnessOutcome(
@@ -523,6 +469,10 @@ public sealed record SqlHarnessOutcome(
     [JsonIgnore]
     public string? OperationRef { get; init; }
 
+    /// <summary>Set once the target resolved, on success and on failure.</summary>
+    [JsonIgnore]
+    public SqlHarnessTargetEcho? Target { get; init; }
+
     /// <summary>True when this outcome has a corresponding activity-journal operation row.</summary>
     [JsonIgnore]
     public bool Journaled { get; init; }
@@ -533,8 +483,8 @@ public sealed record SqlHarnessOutcome(
     [JsonIgnore]
     public string? ParentOperationRef { get; init; }
 
-    /// <summary>Structured error mapped at outcome construction, before any renderer runs.</summary>
-    public SqlHarnessError? MachineError { get; } = MapMachineError(ExitCode, SafeError, Error);
+    /// <summary>Structured error every renderer uses.</summary>
+    public SqlHarnessError? MachineError => MapMachineError(ExitCode, SafeError, Error);
 
     /// <summary>
     /// Measured benchmark runs of a successful measure/compare, for the activity journal only.
@@ -604,4 +554,5 @@ public enum SqlHarnessExitCode
     LocalStorage = 6,
     WatchMaxDuration = 7,
     SnapshotDifferences = 8,
+    Busy = 9,
 }

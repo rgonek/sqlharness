@@ -82,11 +82,11 @@ public sealed class McpClientIdentityTests : IDisposable
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
         var hostTask = McpHost.RunAsync(
-            new McpServerOptions { Profile = "mcp-t5" },
+            new McpServerOptions { Targets = ["test/mcp-t5"] },
             clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), new StringWriter(),
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
+                ["test/mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
             },
             cts.Token);
 
@@ -134,11 +134,11 @@ public sealed class McpClientIdentityTests : IDisposable
         var serverToClient = new Pipe();
         var filterTask = StripClientInfoUntilFirstToolCallAsync(clientToServer.Reader.AsStream(), filteredInput.Writer.AsStream());
         var hostTask = McpHost.RunAsync(
-            new McpServerOptions { Profile = "mcp-t5" },
+            new McpServerOptions { Targets = ["test/mcp-t5"] },
             filteredInput.Reader.AsStream(), serverToClient.Writer.AsStream(), new StringWriter(),
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
+                ["test/mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
             },
             cts.Token);
 

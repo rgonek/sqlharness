@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -12,13 +13,14 @@ using ModelContextProtocol.Server;
 
 using SqlHarness.Core;
 using SqlHarness.Core.Mutations;
+using SqlHarness.Core.Targets;
 
 namespace SqlHarness.Mcp.Tools;
 
 /// <summary>
-/// Scope-bound tool handlers. Every method maps its arguments through
-/// <see cref="McpOperationMapper"/> onto existing Core operations and executes
-/// them on the frozen-scope module, so Core safety checks stay authoritative.
+/// Tool handlers. A target tool resolves its address against the current operator files, then maps its
+/// arguments through <see cref="McpOperationMapper"/> onto existing Core operations, so Core safety
+/// checks stay authoritative.
 /// <see cref="RequestContext{T}"/> and <see cref="CancellationToken"/> are
 /// SDK-injected (never part of the input schema); the context additionally
 /// carries the raw argument keys so unknown properties are rejected here even
@@ -44,32 +46,32 @@ namespace SqlHarness.Mcp.Tools;
 /// Core.
 /// </summary>
 public sealed class McpToolHandlers(
-    McpScope mcpScope,
-    ISqlHarnessModule module,
+    McpProcessContext process,
     IMcpClock? clock = null,
     CancellationToken hostShutdown = default,
-    bool acceptRequestScope = false,
-    CompareConfig? compareConfig = null,
+    Func<McpScope, ISqlHarnessModule>? moduleFactory = null,
     IMutationBrokerClient? mutationBroker = null,
     string? mutationSessionKey = null,
-    bool operationAnnotationsEnabled = false,
-    int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
     TextWriter? diagnosticLog = null)
 {
     internal McpMutationContinuations Continuations { get; init; } = new();
-    private readonly McpScope scope = mcpScope;
     private readonly IMcpClock _clock = clock ?? SystemMcpClock.Instance;
     private readonly CancellationToken _hostShutdown = hostShutdown;
-    private readonly bool _acceptRequestScope = acceptRequestScope;
-    private readonly CompareConfig _compareConfig = compareConfig ?? SqlHarnessConfig.Default.Compare;
+    private readonly Func<McpScope, ISqlHarnessModule> _moduleFactory = moduleFactory ?? process.CreateModule;
     private readonly IMutationBrokerClient _mutationBroker = mutationBroker ?? UnavailableMutationBrokerClient.Instance;
-    private readonly string _mutationSessionKey = mutationSessionKey ?? "mcp:" + Guid.NewGuid().ToString("N");
-    private readonly bool _operationAnnotationsEnabled = operationAnnotationsEnabled;
-    private readonly int _defaultExecutionTimeoutSeconds = defaultExecutionTimeoutSeconds;
+    private readonly string _mutationSessionKey = mutationSessionKey ?? process.MutationSessionKey;
+    private readonly bool _operationAnnotationsEnabled = process.OperationAnnotations;
     private readonly TextWriter? _diagnosticLog = diagnosticLog;
 
     public Task<CallToolResult> CapabilitiesAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description("One address: describe only it and add its platform guidance and parameter types. Exclusive with platform.")]
+        string? target = null,
+        [Description("Describe the targets of one platform and add its guidance.")]
+        [AllowedValues("sqlserver", "fabric", "postgres")]
+        string? platform = null,
+        [Description("Offset into targets; follow targetsNextCursor until it is null.")]
+        int targetCursor = 0,
         [Description(McpToolCatalog.IncludeDiagnosticsDescription)]
         bool includeDiagnostics = false,
         [Description(McpToolCatalog.InputRootCursorDescription)]
@@ -77,19 +79,17 @@ public sealed class McpToolHandlers(
         CancellationToken ct = default) =>
         RunAsync("sqlharness_capabilities", ctx, _ =>
         {
-            ThrowIfUnknown(ctx, ["includeDiagnostics", "inputRootCursor"]);
+            ThrowIfUnknown(ctx, ["target", "platform", "targetCursor", "includeDiagnostics", "inputRootCursor"]);
             return Task.FromResult(new SqlHarnessOutcome(
                 SqlHarnessExitCode.Success,
-                McpOperationMapper.BuildCapabilities(scope, includeDiagnostics, inputRootCursor, _compareConfig) with
-                {
-                    DefaultExecutionTimeoutSeconds = _defaultExecutionTimeoutSeconds,
-                    OperationAnnotations = _operationAnnotationsEnabled ? true : null,
-                },
+                McpOperationMapper.BuildCapabilities(process, includeDiagnostics, inputRootCursor, target, platform, targetCursor),
                 null));
         }, ct);
 
     public Task<CallToolResult> QueryAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         [Description("Inline SQL, at most 1 MiB. Exactly one of sql or file.")]
         string? sql = null,
         [Description("SQL file under an operator input root. Exactly one of sql or file.")]
@@ -115,11 +115,10 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null)
     {
         AgentQuerySelection? querySelection = null;
-        return RunDbAsync("sqlharness_query", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
+        return RunDbAsync("sqlharness_query", ctx, target, ["target", "sql", "file", "parameters", "timeout", "maxRows", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "resultSetOrdinals", "dryRun", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
-            ThrowIfUnknown(ctx, ["sql", "file", "parameters", "timeout", "maxRows", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "resultSetOrdinals", "dryRun", .. AnnotationArgumentNames()]);
             ValidateQueryResultSetOrdinals(resultSetOrdinals);
-            var operation = await McpOperationMapper.MapQueryAsync(scope, sql, file, parameters, timeout, maxRows, token, dryRun, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapQueryAsync(call, sql, file, parameters, timeout, maxRows, token, dryRun, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             var outcome = await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
             if (resultSetOrdinals is null || outcome.ExitCode != SqlHarnessExitCode.Success)
                 return outcome;
@@ -152,12 +151,14 @@ public sealed class McpToolHandlers(
 
     public Task<CallToolResult> MutationAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         [Description("Inline SQL, at most 1 MiB. Exactly one of sql or file.")]
         string? sql = null,
         [Description("SQL file under an operator input root. Exactly one of sql or file.")]
         string? file = null,
-        [Description(McpToolCatalog.ParametersDescription)]
-        McpParameterArgument[]? parameters = null,
+        [Description(McpToolCatalog.ScalarParametersDescription)]
+        McpScalarParameterArgument[]? parameters = null,
         [Description("1..300s; omit for config.")]
         int? timeout = null,
         [Description("Presentation row cap 0..500.")]
@@ -175,16 +176,15 @@ public sealed class McpToolHandlers(
         CancellationToken ct = default)
     {
         var startedAt = DateTimeOffset.UtcNow;
-        return RunDbAsync("sqlharness_mutation", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
+        return RunDbAsync("sqlharness_mutation", ctx, target, ["target", "sql", "file", "parameters", "timeout", "maxRows", "expectDatabase", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun"], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
             var deadline = startedAt + callBudget;
-            ThrowIfUnknown(ctx, ["sql", "file", "parameters", "timeout", "maxRows", "expectDatabase", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun"]);
             if (ctx?.Params?.RequestState is not null)
                 return await ContinueMutationAsync(ctx, token);
             if (ctx?.Params?.InputResponses is { Count: > 0 })
                 return new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, "Invalid mutation continuation.");
             var operation = await McpOperationMapper.MapMutationAsync(
-                scope, sql, file, parameters, timeout, maxRows, expectDatabase, _mutationSessionKey, token, dryRun, _defaultExecutionTimeoutSeconds);
+                call, sql, file, parameters, timeout, maxRows, expectDatabase, _mutationSessionKey, token, dryRun, call.Config.Execution.DefaultTimeoutSeconds);
             var outcome = await module.ExecuteAsync(operation, token);
             if (dryRun || outcome.Report is not SqlHarnessMutationPrepared prepared)
                 return outcome;
@@ -198,7 +198,7 @@ public sealed class McpToolHandlers(
                 var request = prepared.Request with { OperationRef = outcome.Journaled ? outcome.OperationRef : null };
                 if (ctx?.Server.ClientCapabilities?.Elicitation?.Form is not null)
                     brokerResult = _mutationBroker is IMcpMutationBrokerClient mcpBroker
-                        ? await SubmitMcpMutationAsync(ctx, mcpBroker, request, outcome, deadline, token)
+                        ? await SubmitMcpMutationAsync(ctx, mcpBroker, request, outcome, call.ResolvedTarget.Protection, deadline, token)
                         : new MutationBrokerResult(MutationStatus.Unavailable, "MCP approval is unavailable.", null);
                 else
                     brokerResult = await _mutationBroker.SubmitAsync(request, progress: null, token);
@@ -216,7 +216,8 @@ public sealed class McpToolHandlers(
     internal static readonly TimeSpan FastCancelFallbackThreshold = TimeSpan.FromMilliseconds(500);
 
     private async Task<MutationBrokerResult> SubmitMcpMutationAsync(RequestContext<CallToolRequestParams> ctx,
-        IMcpMutationBrokerClient broker, MutationRequest request, SqlHarnessOutcome outcome, DateTimeOffset deadline, CancellationToken token)
+        IMcpMutationBrokerClient broker, MutationRequest request, SqlHarnessOutcome outcome,
+        TargetProtection protection, DateTimeOffset deadline, CancellationToken token)
     {
         var begin = await broker.BeginAsync(request, deadline, token);
         if (begin.Result is not null) return begin.Result;
@@ -225,7 +226,7 @@ public sealed class McpToolHandlers(
         try
         {
             var environment = review.Environment;
-            var warning = environment.Equals("prod", StringComparison.OrdinalIgnoreCase) ||
+            var warning = protection == TargetProtection.Guarded || environment.Equals("prod", StringComparison.OrdinalIgnoreCase) ||
                 environment.Equals("production", StringComparison.OrdinalIgnoreCase) ||
                 environment.Equals("staging", StringComparison.OrdinalIgnoreCase) ||
                 environment.Equals("unknown", StringComparison.OrdinalIgnoreCase);
@@ -238,7 +239,7 @@ public sealed class McpToolHandlers(
                 _ => review.Request.Tier,
             };
             var target = review.Request;
-            var message = $"{(warning ? "WARNING: " : "")}[{environment}] {change} approval\n\nDatabase: {target.Database}\nServer: {target.Server}\nProfile: {target.Profile}\n";
+            var message = $"{(warning ? "WARNING: " : "")}[{environment}] {change} approval\n\nDatabase: {target.Database}\nServer: {target.Server}\nTarget: {TargetAddress.Format(target.Profile, target.Vars)}\n";
             if (target.Parameters.Count > 0)
                 message += $"\nParameters:\n{System.Text.Json.JsonSerializer.Serialize(target.Parameters)}\n";
 
@@ -456,8 +457,11 @@ public sealed class McpToolHandlers(
 
     public Task<CallToolResult> MeasureAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         [Description("Exactly one of sql/file.")]
         McpSqlSourceArgument query,
+        [Description(McpToolCatalog.SetupDescription)]
         McpSqlSourceArgument? setup = null,
         [Description(McpToolCatalog.ParametersDescription)]
         McpParameterArgument[]? parameters = null,
@@ -488,10 +492,9 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
         [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
         [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
-        RunDbAsync("sqlharness_measure", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
+        RunDbAsync("sqlharness_measure", ctx, target, ["target", "query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
-            ThrowIfUnknown(ctx, ["query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapMeasureAsync(this.scope, query, setup, parameters, parameterSetFiles, repeat, timeout, token, dryRun, parameterSets, matrix, subject, scope, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapMeasureAsync(call, query, setup, parameters, parameterSetFiles, repeat, timeout, token, dryRun, parameterSets, matrix, subject, scope, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             var rollback = BenchmarkRollbackOptions(rollbackDml, expectDatabase);
             if (rollback is not null)
                 operation = operation with { RollbackDml = rollback };
@@ -500,6 +503,8 @@ public sealed class McpToolHandlers(
 
     public Task<CallToolResult> CompareAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         [Description("Exactly one of sql/file.")]
         McpSqlSourceArgument baseline,
         [Description("Exactly one of sql/file.")]
@@ -508,6 +513,7 @@ public sealed class McpToolHandlers(
         string subject,
         [Description("SQL fragment under test, or exactly 'whole' for the full query.")]
         string scope,
+        [Description(McpToolCatalog.SetupDescription)]
         McpSqlSourceArgument? setup = null,
         [Description(McpToolCatalog.ParametersDescription)]
         McpParameterArgument[]? parameters = null,
@@ -539,18 +545,20 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
         [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
         [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
-        RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
+        RunDbAsync("sqlharness_compare", ctx, target, ["target", "baseline", "candidate", "subject", "scope", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
-            ThrowIfUnknown(ctx, ["baseline", "candidate", "subject", "scope", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, subject, scope, _compareConfig, _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapCompareAsync(call, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, subject, scope, process.CompareConfig, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             operation = WithCompareRollbackOptions(ctx, operation, rollbackDml, expectDatabase, compareResults, compareNullability);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
 
     public Task<CallToolResult> CompareWithoutContextAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         McpSqlSourceArgument baseline,
         McpSqlSourceArgument candidate,
+        [Description(McpToolCatalog.SetupDescription)]
         McpSqlSourceArgument? setup = null,
         McpParameterArgument[]? parameters = null,
         int repeat = 5,
@@ -571,10 +579,9 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null,
         [Description(McpToolCatalog.RollbackFlagDescription)] bool rollbackDml = false,
         [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
-        RunDbAsync("sqlharness_compare", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, callBudget) =>
+        RunDbAsync("sqlharness_compare", ctx, target, ["target", "baseline", "candidate", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
-            ThrowIfUnknown(ctx, ["baseline", "candidate", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapCompareAsync(this.scope, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, compareConfig: new CompareConfig { RequireContext = false }, defaultTimeoutSeconds: _defaultExecutionTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapCompareAsync(call, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, compareConfig: new CompareConfig { RequireContext = false }, defaultTimeoutSeconds: call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
             operation = WithCompareRollbackOptions(ctx, operation, rollbackDml, expectDatabase, compareResults, compareNullability);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
@@ -604,6 +611,8 @@ public sealed class McpToolHandlers(
 
     public Task<CallToolResult> WatchAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         [Description("Inline SQL, at most 1 MiB. Exactly one of sql or file.")]
         string? sql = null,
         [Description("SQL file under an operator input root. Exactly one of sql or file.")]
@@ -631,10 +640,9 @@ public sealed class McpToolHandlers(
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        RunDbAsync("sqlharness_watch", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, remaining) =>
+        RunDbAsync("sqlharness_watch", ctx, target, ["target", "sql", "file", "parameters", "timeout", "maxRows", "until", "untilUnchanged", "interval", "maxDuration", "maxResultBytes", "maxCellChars", "maxOperationSeconds", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, remaining) =>
         {
-            ThrowIfUnknown(ctx, ["sql", "file", "parameters", "timeout", "maxRows", "until", "untilUnchanged", "interval", "maxDuration", "maxResultBytes", "maxCellChars", "maxOperationSeconds", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapWatchAsync(scope, sql, file, parameters, timeout, maxRows, until, untilUnchanged, interval, maxDuration, token, _defaultExecutionTimeoutSeconds);
+            var operation = await McpOperationMapper.MapWatchAsync(call, sql, file, parameters, timeout, maxRows, until, untilUnchanged, interval, maxDuration, token, call.Config.Execution.DefaultTimeoutSeconds);
             operation = McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled);
             // The watch deadline is bounded by the remaining request budget, so
             // a natural max-duration stop stays a controlled exit 7 inside it.
@@ -645,6 +653,8 @@ public sealed class McpToolHandlers(
 
     public Task<CallToolResult> SnapshotAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         [Description("capture stores (never overwrites); diff compares without printing cell values.")]
         [AllowedValues("capture", "diff")]
         string action,
@@ -669,10 +679,9 @@ public sealed class McpToolHandlers(
         CancellationToken ct = default,
         [Description(McpToolCatalog.OperationLabelDescription)] string? label = null,
         [Description(McpToolCatalog.OperationKeepDescription)] bool? keep = null) =>
-        RunDbAsync("sqlharness_snapshot", ctx, maxResultBytes, maxCellChars, maxOperationSeconds, async (token, _) =>
+        RunDbAsync("sqlharness_snapshot", ctx, target, ["target", "action", "name", "sql", "file", "parameters", "timeout", "maxRows", "maxResultBytes", "maxCellChars", "maxOperationSeconds", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, _) =>
         {
-            ThrowIfUnknown(ctx, ["action", "name", "sql", "file", "parameters", "timeout", "maxRows", "maxResultBytes", "maxCellChars", "maxOperationSeconds", .. AnnotationArgumentNames()]);
-            var operation = await McpOperationMapper.MapSnapshotAsync(scope, action, name, sql, file, parameters, timeout, maxRows, token, _defaultExecutionTimeoutSeconds);
+            var operation = await McpOperationMapper.MapSnapshotAsync(call, action, name, sql, file, parameters, timeout, maxRows, token, call.Config.Execution.DefaultTimeoutSeconds);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
 
@@ -690,7 +699,7 @@ public sealed class McpToolHandlers(
         RunAsync("sqlharness_plan", ctx, async token =>
         {
             ThrowIfUnknown(ctx, ["content", "file", "includeText", "maxCellChars"]);
-            var outcome = await module.ExecuteAsync(await McpOperationMapper.MapPlanAsync(scope, content, file, token), token);
+            var outcome = await process.CreateModule().ExecuteAsync(await McpOperationMapper.MapPlanAsync(process.InputRoots, content, file, token), token);
             return outcome.ExitCode == SqlHarnessExitCode.Success
                 ? outcome with { Report = McpPlanTextPolicy.Apply(outcome.Report, includeText) }
                 : outcome;
@@ -698,6 +707,8 @@ public sealed class McpToolHandlers(
 
     public Task<CallToolResult> ArtifactAsync(
         RequestContext<CallToolRequestParams> ctx,
+        [Description(McpToolCatalog.TargetDescription)]
+        string target,
         [Description("Saved artifact ID.")]
         string id,
         [Description(McpToolCatalog.ArtifactSectionDescription)]
@@ -724,26 +735,26 @@ public sealed class McpToolHandlers(
         [Range(1, ArtifactReader.MaxPageSourceItems)]
         int? pageSize = null,
         CancellationToken ct = default) =>
-        ReadArtifactAsync(ctx, id, section, cursor, variant, statement, parameterSet, repetition, includeText,
+        ReadArtifactAsync(ctx, target, id, section, cursor, variant, statement, parameterSet, repetition, includeText,
             maxCellChars, maxResultBytes, pageSize, ct);
 
-    private Task<CallToolResult> ReadArtifactAsync(RequestContext<CallToolRequestParams> ctx, string id, string section,
+    private Task<CallToolResult> ReadArtifactAsync(RequestContext<CallToolRequestParams> ctx, string target, string id, string section,
         int? cursor, string? variant, int statement, string? parameterSet, int? repetition, bool includeText,
         int? maxCellChars, int? maxResultBytes, int? pageSize, CancellationToken ct)
     {
         McpResultBudget budget;
-        try { budget = McpResultBudget.Resolve(scope.MaxResultBytes, maxResultBytes, maxCellChars, McpLimits.MaxCellCharactersLimit); }
+        try { budget = McpResultBudget.Resolve(process.MaxResultBytes, maxResultBytes, maxCellChars, McpLimits.MaxCellCharactersLimit); }
         catch (ArgumentOutOfRangeException exception)
         {
-            var message = exception.ParamName == "callMaximumCellCharacters" ? exception.Message : "The requested budget is invalid.";
-            return Task.FromResult(Fail(SqlHarnessExitCode.Safety, message, "sqlharness_artifact"));
+            return Task.FromResult(Fail(SqlHarnessExitCode.Safety, BudgetMessage(exception), "sqlharness_artifact"));
         }
-        return RunAsync("sqlharness_artifact", ctx, async token =>
-        {
-            ThrowIfUnknown(ctx, ["id", "section", "cursor", "variant", "statement", "parameterSet", "repetition", "includeText", "maxCellChars", "maxResultBytes", "pageSize"]);
-            var operation = McpOperationMapper.MapArtifactRead(scope, id, section, cursor, variant, statement, parameterSet, repetition, includeText, pageSize);
-            return await module.ExecuteAsync(operation, token);
-        }, ct, maxCellChars, budget);
+        if (!TryResolve("sqlharness_artifact", ctx, target,
+                ["target", "id", "section", "cursor", "variant", "statement", "parameterSet", "repetition", "includeText", "maxCellChars", "maxResultBytes", "pageSize"],
+                budget, out var call, out var refused))
+            return Task.FromResult(refused);
+        return RunAsync("sqlharness_artifact", ctx, token => _moduleFactory(call).ExecuteAsync(
+            McpOperationMapper.MapArtifactRead(call, id, section, cursor, variant, statement, parameterSet, repetition, includeText, pageSize), token),
+            ct, maxCellChars, budget, call.Echo);
     }
 
     public Task<CallToolResult> AnnotateAsync(
@@ -765,7 +776,7 @@ public sealed class McpToolHandlers(
         McpResultBudget budget;
         try
         {
-            budget = McpResultBudget.Resolve(scope.MaxResultBytes, maxResultBytes);
+            budget = McpResultBudget.Resolve(process.MaxResultBytes, maxResultBytes);
         }
         catch (ArgumentOutOfRangeException exception)
         {
@@ -775,12 +786,12 @@ public sealed class McpToolHandlers(
         return RunAsync("sqlharness_annotate", ctx, async token =>
         {
             var metadata = McpCallMetadata.Read(ctx?.Params?.Meta);
-            return await module.ExecuteAsync(new SqlHarnessAnnotationOperation(async annotationToken =>
+            return await process.CreateModule().ExecuteAsync(new SqlHarnessAnnotationOperation(async annotationToken =>
             {
                 var matchingOn = AnnotateHandler.LoadMatchingFlag(SqlHarnessPaths.ConfigFile);
                 var annotated = await AnnotateHandler.ApplyForToolAsync(SqlHarnessPaths.ActivityDatabase,
                     _mutationSessionKey, metadata?.SessionId, items, matchingOn, annotationToken, budget, responseDetail,
-                    scope.MaxResultBytes);
+                    process.MaxResultBytes);
                 return new SqlHarnessOutcome(SqlHarnessExitCode.Success, annotated, null);
             }), token);
         }, ct, resolvedBudget: budget);
@@ -791,7 +802,7 @@ public sealed class McpToolHandlers(
     /// compare case-insensitively (matching binder behavior); the rejection
     /// names the rejected field and lists supported names without echoing values.
     /// </summary>
-    private void ThrowIfUnknown(RequestContext<CallToolRequestParams> ctx, string[] known)
+    private static void ThrowIfUnknown(RequestContext<CallToolRequestParams> ctx, string[] known)
     {
         var keys = ctx?.Params?.Arguments?.Keys;
         if (keys is null)
@@ -808,11 +819,8 @@ public sealed class McpToolHandlers(
                 }
             }
 
-            if (!recognized && _acceptRequestScope && string.Equals(key, "target", StringComparison.OrdinalIgnoreCase))
-                recognized = true;
-
             if (!recognized)
-                throw McpMappingException.UnknownArgument(key, _acceptRequestScope ? [.. known, "target"] : known);
+                throw McpMappingException.UnknownArgument(key, known);
         }
     }
 
@@ -831,20 +839,17 @@ public sealed class McpToolHandlers(
             throw new McpMappingException("resultSetOrdinals values must be unique.");
     }
 
-    private async Task<CallToolResult> RunAsync(string command, RequestContext<CallToolRequestParams>? context, Func<CancellationToken, Task<SqlHarnessOutcome>> run, CancellationToken ct, int? maxCellChars = null, McpResultBudget? resolvedBudget = null)
+    private async Task<CallToolResult> RunAsync(string command, RequestContext<CallToolRequestParams>? context, Func<CancellationToken, Task<SqlHarnessOutcome>> run, CancellationToken ct, int? maxCellChars = null, McpResultBudget? resolvedBudget = null, SqlHarnessTargetEcho? target = null)
     {
         McpResultBudget budget;
         try
         {
-            budget = resolvedBudget ?? McpResultBudget.Resolve(scope.MaxResultBytes, null, maxCellChars, McpLimits.MaxCellCharactersLimit);
+            budget = resolvedBudget ?? McpResultBudget.Resolve(process.MaxResultBytes, null, maxCellChars, McpLimits.MaxCellCharactersLimit);
             budget.Validate();
         }
         catch (ArgumentOutOfRangeException exception)
         {
-            var message = exception.ParamName == "callMaximumCellCharacters"
-                ? exception.Message
-                : "The requested budget is invalid.";
-            return Fail(SqlHarnessExitCode.Safety, message, command);
+            return Fail(SqlHarnessExitCode.Safety, BudgetMessage(exception), command);
         }
         try
         {
@@ -852,15 +857,19 @@ public sealed class McpToolHandlers(
             // budget through this token.
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _hostShutdown);
             using var reason = McpCallRegistry.Track(linked, ct, _hostShutdown, McpCallMetadata.Read(context?.Params?.Meta));
-            linked.CancelAfter(TimeSpan.FromSeconds(scope.MaxOperationSeconds));
+            linked.CancelAfter(TimeSpan.FromSeconds(process.MaxOperationSeconds));
             var outcome = await run(linked.Token);
             // Same rule as RunDbAsync: a non-success outcome under a cancelled token is a cancellation.
             linked.Token.ThrowIfCancellationRequested();
-            return await McpResultAdapter.AdaptAndCompleteAsync(outcome, command, budget, arguments: context?.Params?.Arguments);
+            return await McpResultAdapter.AdaptAndCompleteAsync(WithTarget(outcome, target), command, budget, arguments: context?.Params?.Arguments);
         }
         catch (OperationCanceledException)
         {
-            return McpCallOutcome.CancelledResult(command, budget);
+            return McpCallOutcome.CancelledResult(command, budget, target);
+        }
+        catch (McpTargetException exception)
+        {
+            return Refuse(exception, command, budget);
         }
         catch (Exception exception) when (exception is McpMappingException
             or McpInputException
@@ -868,15 +877,15 @@ public sealed class McpToolHandlers(
         {
             // Contract rejections carry safe text; input-path rejections may echo the caller's own
             // credential-filtered, length-bounded path and the configured input roots.
-            return Fail(SqlHarnessExitCode.Safety, exception.Message, command, budget);
+            return Fail(SqlHarnessExitCode.Safety, exception.Message, command, budget, target);
         }
         catch (ArtifactReadException exception)
         {
-            return Fail(exception.ExitCode, exception.Message, command, budget);
+            return Fail(exception.ExitCode, exception.Message, command, budget, target);
         }
         catch (Exception)
         {
-            return InternalFailure(command, budget);
+            return InternalFailure(command, budget, target);
         }
     }
 
@@ -886,11 +895,13 @@ public sealed class McpToolHandlers(
     /// </summary>
     private async Task<CallToolResult> RunDbAsync(
         string command,
-        RequestContext<CallToolRequestParams>? context,
+        RequestContext<CallToolRequestParams> context,
+        string address,
+        string[] knownArguments,
         int? maxResultBytes,
         int? maxCellChars,
         int? maxOperationSeconds,
-        Func<CancellationToken, TimeSpan, Task<SqlHarnessOutcome>> run,
+        Func<McpScope, ISqlHarnessModule, CancellationToken, TimeSpan, Task<SqlHarnessOutcome>> run,
         CancellationToken ct,
         Func<AgentQuerySelection?>? querySelection = null)
     {
@@ -898,18 +909,18 @@ public sealed class McpToolHandlers(
         TimeSpan callBudget;
         try
         {
-            budget = McpResultBudget.Resolve(scope.MaxResultBytes, maxResultBytes, maxCellChars, McpLimits.MaxCellCharactersLimit);
+            budget = McpResultBudget.Resolve(process.MaxResultBytes, maxResultBytes, maxCellChars, McpLimits.MaxCellCharactersLimit);
             callBudget = TimeSpan.FromSeconds(
-                McpLimits.ResolveOperationSeconds(scope.MaxOperationSeconds, maxOperationSeconds));
+                McpLimits.ResolveOperationSeconds(process.MaxOperationSeconds, maxOperationSeconds));
         }
         catch (ArgumentOutOfRangeException exception)
         {
-            var message = exception.ParamName == "callMaximumCellCharacters"
-                ? exception.Message
-                : "The requested budget is invalid.";
-            return Fail(SqlHarnessExitCode.Safety, message, command);
+            return Fail(SqlHarnessExitCode.Safety, BudgetMessage(exception), command);
         }
 
+        if (!TryResolve(command, context, address, knownArguments, budget, out var call, out var refused))
+            return refused;
+        var target = call.Echo;
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _hostShutdown);
@@ -920,7 +931,7 @@ public sealed class McpToolHandlers(
             SqlHarnessOutcome outcome;
             try
             {
-                outcome = await run(linked.Token, callBudget);
+                outcome = await run(call, _moduleFactory(call), linked.Token, callBudget);
             }
             catch (Exception exception) when (exception is McpMappingException
                 or McpInputException
@@ -928,11 +939,11 @@ public sealed class McpToolHandlers(
             {
                 // Contract rejections carry safe text; input-path rejections may echo the caller's own
                 // credential-filtered, length-bounded path and the configured input roots.
-                return Fail(SqlHarnessExitCode.Safety, exception.Message, command, budget);
+                return Fail(SqlHarnessExitCode.Safety, exception.Message, command, budget, target);
             }
             catch (ArtifactReadException exception)
             {
-                return Fail(exception.ExitCode, exception.Message, command, budget);
+                return Fail(exception.ExitCode, exception.Message, command, budget, target);
             }
 
             // Core may translate provider cancellation into a failure outcome
@@ -942,37 +953,83 @@ public sealed class McpToolHandlers(
                 linked.Token.ThrowIfCancellationRequested();
             if (outcome.Report is not MutationBrokerResult && !linked.IsCancellationRequested)
                 await progress.ReportAsync(context, command, McpProgressReporter.Finished, linked.Token);
-            return await McpResultAdapter.AdaptAndCompleteAsync(outcome, command, budget, querySelection?.Invoke(), context?.Params?.Arguments);
+            return await McpResultAdapter.AdaptAndCompleteAsync(WithTarget(outcome, target), command, budget, querySelection?.Invoke(), context?.Params?.Arguments);
         }
         catch (OperationCanceledException)
         {
-            return McpCallOutcome.CancelledResult(command, budget);
+            return McpCallOutcome.CancelledResult(command, budget, target);
         }
         catch (InputRequiredException) { throw; }
         catch (Exception)
         {
-            return Fail(SqlHarnessExitCode.SqlExecution, null, command, budget);
+            return Fail(SqlHarnessExitCode.SqlExecution, null, command, budget, target);
         }
     }
 
-    private CallToolResult Fail(SqlHarnessExitCode exitCode, string? message, string command, McpResultBudget? budget = null) =>
+    /// <summary>
+    /// Rejects unknown arguments, then resolves the address. Every failure is a finished result, so a
+    /// caller never runs with a target it did not name.
+    /// </summary>
+    private bool TryResolve(
+        string command, RequestContext<CallToolRequestParams> context, string address, string[] knownArguments,
+        McpResultBudget budget, [NotNullWhen(true)] out McpScope? scope, [NotNullWhen(false)] out CallToolResult? refused)
+    {
+        scope = null;
+        refused = null;
+        try
+        {
+            ThrowIfUnknown(context, knownArguments);
+            scope = process.ResolveScope(address);
+            return true;
+        }
+        catch (McpMappingException exception)
+        {
+            refused = Fail(SqlHarnessExitCode.Safety, exception.Message, command, budget);
+        }
+        catch (McpTargetException exception)
+        {
+            refused = Refuse(exception, command, budget);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            refused = InternalFailure(command, budget);
+        }
+        return false;
+    }
+
+    private static CallToolResult Refuse(McpTargetException exception, string command, McpResultBudget budget) =>
+        McpResultAdapter.Adapt(
+            new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, exception.Message, Error: exception.Error) { Target = exception.Target },
+            command, budget);
+
+    /// <summary>Results built here or by the broker carry no target of their own.</summary>
+    private static SqlHarnessOutcome WithTarget(SqlHarnessOutcome outcome, SqlHarnessTargetEcho? target) =>
+        outcome.Target is null && target is not null ? outcome with { Target = target } : outcome;
+
+    private static string BudgetMessage(ArgumentOutOfRangeException exception) =>
+        exception.ParamName == "callMaximumCellCharacters" ? exception.Message : "The requested budget is invalid.";
+
+    private CallToolResult Fail(
+        SqlHarnessExitCode exitCode, string? message, string command, McpResultBudget? budget = null, SqlHarnessTargetEcho? target = null) =>
         McpResultAdapter.Adapt(
             new SqlHarnessOutcome(
                 exitCode,
                 null,
-                string.IsNullOrWhiteSpace(message) ? "The tool failed without a safe error." : message),
+                string.IsNullOrWhiteSpace(message) ? "The tool failed without a safe error." : message)
+            { Target = target },
             command,
-            budget ?? new McpResultBudget(scope.MaxResultBytes));
+            budget ?? new McpResultBudget(process.MaxResultBytes));
 
-    private CallToolResult InternalFailure(string command, McpResultBudget? budget = null) =>
+    private static CallToolResult InternalFailure(string command, McpResultBudget budget, SqlHarnessTargetEcho? target = null) =>
         McpResultAdapter.Adapt(
             new SqlHarnessOutcome(
                 SqlHarnessExitCode.Safety,
                 null,
                 McpAgentError.InternalMessage,
-                Error: McpAgentError.InternalOutcomeError()),
+                Error: McpAgentError.InternalOutcomeError())
+            { Target = target },
             command,
-            budget ?? new McpResultBudget(scope.MaxResultBytes));
+            budget);
 
     private static async Task ReportApprovalProgressAsync(
         RequestContext<CallToolRequestParams>? context,
@@ -1025,32 +1082,30 @@ internal sealed class UnavailableMutationBrokerClient : IMutationBrokerClient
 /// </summary>
 public static class McpToolCatalog
 {
-    /// <summary>Shared capabilities strings: one definition for the fixed and request catalogs.</summary>
     internal const string ReadOnlyTimeoutDescription =
         "SQL command timeout in seconds, bounded by the call budget; omit for the configured default.";
 
+    internal const string TargetDescription = "Target address exactly as sqlharness_capabilities lists it, with every {variable} filled in.";
+
     public const string CapabilitiesDescription =
-        "Runtime: scopeMode, compareContext, connectionTimeoutSeconds, engines, allowedProfiles, inputRoots, processLimits (including maxQueryTimeoutSeconds), configurationRef; query accepts resultSetOrdinals. After redaction, Message/Hint use max(requested cell limit, 2048), capped at 4096 chars and response bytes; Location.Path uses the requested limit. Tiny budgets keep error code/phase and count omissions. Timeouts in seconds; Azure CLI token budget separate; omitted SQL timeouts use defaultExecutionTimeoutSeconds. Reuse per process; refresh after reconnect/restart.";
+        "Call first. Lists exposed targets (address or template with vars, environment, protection, platform, can, limits, mutationMode), process limits, compareContext, inputRoots and mutation policy. Pass target or platform for engineGuidance (admitted statements, setup, tableIo, mutation, rollback) and parameterTypes. Targets and settings are read per call; refresh after target_policy_denied, unknown_target or a reconnect. Timeouts in seconds; an omitted SQL timeout uses defaultExecutionTimeoutSeconds lowered to the target limit. Error message and hint keep up to max(maxCellChars, 2048) characters.";
     public const string CellCharactersDescription = "0..4096; default 2048.";
     public const string IncludeDiagnosticsDescription = "Add inputRootCount and local directory existence flags.";
     public const string InputRootCursorDescription = "Offset into inputRoots; follow inputRootsNextCursor until it is null.";
     public const string OperationLabelDescription = "Optional plain-text label, max 120 Unicode code points.";
     public const string OperationKeepDescription = "Mark useful; operation and marker may expire under journal retention.";
     private const string OperationAnnotationToolDescription = " Optional label and keep flag are stored with the local journal entry.";
-    /// <summary>Common setup text; each catalog appends its engine's setup guidance.</summary>
-    private const string SetupParameterName = "setup";
-    public const string SetupDescription = "Once per measured session; setup locals do not carry into measured SQL.";
-    public const string ParametersDescription = "Scalar values: culture-invariant text or JSON null. Non-scalar parameter inputs are unsupported by this engine.";
-    public const string SqlServerParametersDescription = "Scalar values: culture-invariant text or JSON null. SQL Server also accepts kind tvp with exactly one of rows/rowsFrom and kind list with exactly one of values/valuesFrom in read-only query, measure, compare, watch, and snapshot operations. Source SQL must pass read-only classification; capabilities reports limits. Mutation rejects non-scalar inputs.";
+    public const string SetupDescription = "Once per measured session; setup locals do not carry into measured SQL. Rules: engineGuidance.setup.";
+    public const string ParametersDescription = "Scalars: culture-invariant text or JSON null. SQL Server also accepts kind tvp (rows or rowsFrom) and list (values or valuesFrom); source SQL must be read-only.";
+    internal const string ScalarParametersDescription = "Scalar values: culture-invariant text or JSON null.";
     public const string ParameterSetFilesDescription = "1..32 .sqljson files under input roots (16 MiB/file; 32 MiB total raw bytes per call); scalar/typed entries; exclusive with parameterSets/matrix; fixed names must not overlap.";
-    public const string SqlServerParameterSetFilesDescription = "1..32 .sqljson files under input roots (16 MiB/file; 32 MiB total raw bytes per call); scalar/typed; TVP/list for read-only measure/compare; exclusive with parameterSets/matrix; fixed names must not overlap.";
     public const string ParameterSetsDescription = "1..32 named sets with matching parameter shapes; exclusive with parameterSetFiles/matrix; fixed names must not overlap.";
     public const string MatrixDescription = "1..32 distinct values for one parameter; exclusive with parameterSets/parameterSetFiles; fixed names must not overlap.";
-    internal const string RollbackFlagDescription = "Opt into approved DML with rollback for every execution, including warmups. Requires expectDatabase. Compare reports cost without result comparison.";
+    internal const string RollbackFlagDescription = "Opt into approved DML with rollback for every execution, including warmups. Requires expectDatabase; SQL Server only. Rules: engineGuidance.rollback. Compare reports cost without result comparison.";
     internal const string RollbackDatabaseDescription = "Exact resolved database name, required with rollbackDml.";
-    public const string MutationDescription = "Persistent change (DML/DDL/GRANT/EXEC) on the scope's profile. Table-valued and list parameters are not supported. SET options are not admitted in mutation batches. Dashboard policy decides. When approval is required, form-capable MCP clients ask the operator; the dashboard handles clients without form support and forms declined without a decision. The broker accepts only the assigned channel's decision. Any status other than success: stop and report; do not retry.";
+    public const string MutationDescription = "Persistent change (DML/DDL/GRANT/EXEC) on the target. Rules: engineGuidance.mutation. Dashboard policy decides. When approval is required, form-capable MCP clients ask the operator; the dashboard handles clients without form support and forms declined without a decision. The broker accepts only the assigned channel's decision. Any status other than success: stop and report; do not retry.";
     public const string MeasureDescription = "Measure repeats. Optimization: subject+textual scope, independent of compare.requireContext. Ordered sets: isolated sessions/setup; failure stops, completed sets retained. Stability: per-set, not cross-set equivalence. TVP/list: no valueHash; low-entropy excluded from unkeyed hashes. statementEvidence: per-case collected counters, not total cost. cardinalityMismatches: largest observed operator row-estimation errors, with plan locations. Optional saved diagnostics; no diagnostic read is required for every optimization: artifactId via sqlharness_artifact sections metrics/statements holds memory, compile, IO. Exact repetitions/row limits: section=statements.";
-    public const string CompareDescription = "Compare baseline/candidate measures+rows. subject/scope follow frozen compare.requireContext (capabilities); request target selects DB. Session/setup per set; failure stops, completed cells retained. Verdict/reasons, not exitCode: pass=no policy elapsed regression, not improvement. Equivalence follows selected order/duplicates/nullability, not domain equivalence. Dry-run validates only; execution not run; reports setup/baseline/candidate classifications. statementEvidence: counters per variant/set/cell, not total cost. cardinalityMismatches: largest observed operator row-estimation errors, with plan locations. Optional saved diagnostics; no diagnostic read is required for every optimization: artifactId via sqlharness_artifact sections metrics/statements holds memory, compile, IO. Exact repetitions/row limits: section=statements.";
+    public const string CompareDescription = "Compare baseline/candidate measures+rows. subject/scope follow frozen compare.requireContext (capabilities). Session/setup per set; failure stops, completed cells retained. Verdict/reasons, not exitCode: pass=no policy elapsed regression, not improvement. Equivalence follows selected order/duplicates/nullability, not domain equivalence. Dry-run validates only; execution not run; reports setup/baseline/candidate classifications. statementEvidence: counters per variant/set/cell, not total cost. cardinalityMismatches: largest observed operator row-estimation errors, with plan locations. Optional saved diagnostics; no diagnostic read is required for every optimization: artifactId via sqlharness_artifact sections metrics/statements holds memory, compile, IO. Exact repetitions/row limits: section=statements.";
     public const string ArtifactSectionDescription = "metrics: grant/compile by planDocumentOrdinal/planQueryOrdinal; STATISTICS IO ScanCount. statements: planDiagnostics, object logicalReads/lobLogicalReads, separate Showplan ActualScans. Missing=unavailable/partial, not zero; exact identities. Operators capped; planShapeStable is shape only; null=insufficient evidence. statement-summary: variant/set/cell/ordinal/hash CPU/elapsed; no operators/repetition; missing values unavailable/null.";
     public const string ArtifactCursorDescription = "Zero-based cursor; continuation by section.";
     public const string ArtifactVariantDescription = "Plan selector: measure/set=query; compare=baseline|candidate.";
@@ -1059,9 +1114,9 @@ public static class McpToolCatalog
     public const string ArtifactRepetitionDescription = "plan repetition; default last measured; missing plan stays missing.";
     public const string ArtifactPageSizeDescription = "Max 512; defaults matrix-cells/operators 32, statements/statement-summary/plan 128; byte budget may return fewer.";
     public const string ArtifactDescription = "Saved artifact offline; maxResultBytes defaults to 65536, capped by process limit. Follow nextCall when present or pass continuation as cursor. Plan clipping gives omittedChildCount/omittedSubtreeCount; statements pages give exact source identities.";
-    public const string WatchDescription = "Poll a bounded query until its stop condition or duration limit. Poll output has no continuation; inspect emitted polls, source omissions, and projection omissions in this response.";
+    public const string WatchDescription = "Poll a bounded query until its stop condition or duration limit. The same static check of visible effects as sqlharness_query applies. Poll output has no continuation; inspect emitted polls, source omissions, and projection omissions in this response.";
     public const string ResultSetOrdinalsDescription = "Zero-based unique non-negative source ordinals; max 64; checked after execution.";
-    public const string QueryDescription = "Duration per execution, not benchmark evidence. Estimated rows are optimizer estimates; actualRows observed; executions count operators. Dry-run: validation: passed; execution: not-run. Output help distinguishes row limits from preview limits. resultSetOrdinals: null preserves output, [] selects none; source order. Success adds sourceResultSetCount, selectedResultSetOrdinals and queryHash (uppercase SHA-256 of exact resolved SQL UTF-8).";
+    public const string QueryDescription = "Run a bounded query. A static check admits only text without visible persistent effects (engineGuidance.query); the database role, prepared outside SQLHarness, limits hidden effects. Duration per execution, not benchmark evidence. Estimated rows are optimizer estimates; actualRows observed; executions count operators. Dry-run: validation: passed; execution: not-run. Output help distinguishes row limits from preview limits. resultSetOrdinals: null preserves output, [] selects none; source order. Success adds sourceResultSetCount, selectedResultSetOrdinals and queryHash (uppercase SHA-256 of exact resolved SQL UTF-8).";
     public const string PlanDescription = "Distill a plan document offline. includeText (default true) returns bounded statement text and predicates; false returns metadata only. Clipped nodes report omittedChildCount and omittedSubtreeCount.";
     public const string RepetitionDescription = "Measured repetition for section=plan; default is the identified last measured run. A run without a saved plan reports missing evidence, never an earlier plan.";
     private const string AnnotationToolName = "sqlharness_annotate";
@@ -1082,9 +1137,6 @@ public static class McpToolCatalog
 
     internal static readonly string[] OperationAnnotationArguments = ["label", "keep"];
 
-    /// <summary>Request scope admits SQL Server profiles only (startup check), so its catalog carries SQL Server guidance.</summary>
-    private const SqlEngine RequestScopeEngine = SqlEngine.SqlServer;
-
     public static IReadOnlyList<McpServerTool> CreateTools(
         McpProcessContext process,
         IMcpClock? clock = null,
@@ -1096,28 +1148,26 @@ public static class McpToolCatalog
         TextWriter? diagnosticLog = null)
     {
         ArgumentNullException.ThrowIfNull(process);
-        if (!process.RequestScope)
-            return CreateTools(process.FixedScope!, moduleFactory?.Invoke(process.FixedScope!) ?? process.Decorate(process.FixedScope!.CreateModule(process.CompareConfig, process.Config.Connection)), clock, hostShutdown, process.CompareConfig, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, process.Config.Journal.OperationAnnotations, process.Config.Execution.DefaultTimeoutSeconds, continuations, diagnosticLog);
-        var requestHandlers = new McpRequestToolHandlers(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey ?? process.MutationSessionKey, diagnosticLog)
-        { Continuations = continuations ?? new() };
-        var factory = new ToolFactory(requestHandlers, RequestScopeEngine, process.MaxQueryTimeoutSeconds, process.Config.Journal.OperationAnnotations);
-        var tools = new List<McpServerTool>(ToolNames.Count)
+        var handlers = new McpToolHandlers(process, clock, hostShutdown, moduleFactory, mutationBroker, mutationSessionKey, diagnosticLog)
         {
-            factory.Tool(ToolNames[0], nameof(McpRequestToolHandlers.CapabilitiesAsync), CapabilitiesDescription, true, false, true, false),
-            factory.Tool(ToolNames[1], nameof(McpRequestToolHandlers.QueryAsync), factory.QueryDescription("Run a bounded query against the supplied request scope. " + QueryDescription), true, false, null, true, true),
-            factory.Tool(ToolNames[2], nameof(McpRequestToolHandlers.MutationAsync), factory.DescribeMutation(), null, false, null, true),
-            factory.Tool(ToolNames[3], nameof(McpRequestToolHandlers.MeasureAsync), factory.BenchmarkDescription(MeasureDescription), null, false, null, true, true),
-            factory.Tool(ToolNames[4], process.CompareConfig.RequireContext ? nameof(McpRequestToolHandlers.CompareAsync) : nameof(McpRequestToolHandlers.CompareWithoutContextAsync), factory.BenchmarkDescription(CompareDescription), null, false, null, true, true),
-            factory.Tool(ToolNames[5], nameof(McpRequestToolHandlers.WatchAsync), WatchDescription, true, false, null, true, true),
-            factory.Tool(ToolNames[6], nameof(McpRequestToolHandlers.SnapshotAsync), "Capture or diff a snapshot against the supplied request scope.", null, false, null, true, true),
-            factory.Tool(ToolNames[7], nameof(McpRequestToolHandlers.PlanAsync), PlanDescription, true, false, true, false),
-            factory.Tool(ToolNames[8], nameof(McpRequestToolHandlers.ArtifactAsync), ArtifactDescription + " Against the supplied request scope.", true, false, true, false),
+            Continuations = continuations ?? new(),
         };
-        if (process.Config.Journal.OperationAnnotations)
-            tools.Add(factory.Tool(AnnotationToolName, nameof(McpRequestToolHandlers.AnnotateAsync), AnnotationToolDescription, false, false, true, false));
-        var expectedCount = process.Config.Journal.OperationAnnotations ? McpLimits.MaxToolsWithOperationAnnotations : McpLimits.MaxToolsWithoutOperationAnnotations;
-        if (tools.Count != expectedCount)
-            throw new InvalidOperationException($"The MCP catalog must serve exactly {expectedCount} tools for the configured annotation mode.");
+        var factory = new ToolFactory(handlers, process.MaxQueryTimeoutSeconds, process.OperationAnnotations);
+        var compare = process.CompareConfig.RequireContext ? nameof(McpToolHandlers.CompareAsync) : nameof(McpToolHandlers.CompareWithoutContextAsync);
+        var tools = new List<McpServerTool>(McpLimits.MaxTools)
+        {
+            factory.Tool(ToolNames[0], nameof(McpToolHandlers.CapabilitiesAsync), CapabilitiesDescription, true, false, true, false),
+            factory.Tool(ToolNames[1], nameof(McpToolHandlers.QueryAsync), QueryDescription, true, false, null, true, true),
+            factory.Tool(ToolNames[2], nameof(McpToolHandlers.MutationAsync), MutationDescription, null, false, null, true),
+            factory.Tool(ToolNames[3], nameof(McpToolHandlers.MeasureAsync), MeasureDescription, null, false, null, true, true),
+            factory.Tool(ToolNames[4], compare, CompareDescription, null, false, null, true, true),
+            factory.Tool(ToolNames[5], nameof(McpToolHandlers.WatchAsync), WatchDescription, true, false, null, true, true),
+            factory.Tool(ToolNames[6], nameof(McpToolHandlers.SnapshotAsync), "Capture a named result (never overwrites) or diff live results against it.", null, false, null, true, true),
+            factory.Tool(ToolNames[7], nameof(McpToolHandlers.PlanAsync), PlanDescription, true, false, true, false),
+            factory.Tool(ToolNames[8], nameof(McpToolHandlers.ArtifactAsync), ArtifactDescription, true, false, true, false),
+        };
+        if (process.OperationAnnotations)
+            tools.Add(factory.Tool(AnnotationToolName, nameof(McpToolHandlers.AnnotateAsync), AnnotationToolDescription, false, false, true, false));
         return tools;
     }
 
@@ -1138,96 +1188,19 @@ public static class McpToolCatalog
         options.ToolCollection = collection;
     }
 
-    public static IReadOnlyList<McpServerTool> CreateTools(
-        McpScope scope,
-        ISqlHarnessModule module,
-        IMcpClock? clock = null,
-        CancellationToken hostShutdown = default,
-        CompareConfig? compareConfig = null,
-        IMutationBrokerClient? mutationBroker = null,
-        string? mutationSessionKey = null,
-        bool operationAnnotationsEnabled = false,
-        int defaultExecutionTimeoutSeconds = ExecutionConfig.DefaultExecutionTimeoutSeconds,
-        McpMutationContinuations? continuations = null,
-        TextWriter? diagnosticLog = null)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        ArgumentNullException.ThrowIfNull(module);
-        var policy = compareConfig ?? SqlHarnessConfig.Default.Compare;
-        var handlers = new McpToolHandlers(scope, module, clock, hostShutdown, compareConfig: policy,
-            mutationBroker: mutationBroker, mutationSessionKey: mutationSessionKey ?? "mcp:" + Guid.NewGuid().ToString("N"),
-            operationAnnotationsEnabled: operationAnnotationsEnabled, defaultExecutionTimeoutSeconds: defaultExecutionTimeoutSeconds,
-            diagnosticLog: diagnosticLog)
-        { Continuations = continuations ?? new() };
-        var factory = new ToolFactory(handlers, scope.ResolvedTarget.Engine, scope.MaxQueryTimeoutSeconds, operationAnnotationsEnabled);
-        var tools = new List<McpServerTool>(ToolNames.Count)
-        {
-            factory.Tool(ToolNames[0], nameof(McpToolHandlers.CapabilitiesAsync), CapabilitiesDescription, true, false, true, false),
-            factory.Tool(ToolNames[1], nameof(McpToolHandlers.QueryAsync), factory.QueryDescription("Run a bounded query passing the static visible-effects text check; no persistent-mutation flags are offered on this path. Hidden effects beyond the text are limited only by the DB account role prepared outside SQLHarness. Exactly one of inline sql (at most 1 MiB) or a file under an input root. " + QueryDescription), true, false, null, true, true),
-            factory.Tool(ToolNames[2], nameof(McpToolHandlers.MutationAsync), factory.DescribeMutation(), null, false, null, true),
-            factory.Tool(ToolNames[3], nameof(McpToolHandlers.MeasureAsync), factory.BenchmarkDescription(MeasureDescription), null, false, null, true, true),
-            factory.Tool(ToolNames[4], policy.RequireContext ? nameof(McpToolHandlers.CompareAsync) : nameof(McpToolHandlers.CompareWithoutContextAsync), factory.BenchmarkDescription(CompareDescription), null, false, null, true, true),
-            factory.Tool(ToolNames[5], nameof(McpToolHandlers.WatchAsync), "Poll a bounded query passing the static visible-effects text check until or untilUnchanged, within interval/maxDuration bounds. " + WatchDescription, true, false, null, true, true),
-            factory.Tool(ToolNames[6], nameof(McpToolHandlers.SnapshotAsync), "Capture a named result (never overwrites) or diff live results against it.", null, false, null, true, true),
-            factory.Tool(ToolNames[7], nameof(McpToolHandlers.PlanAsync), PlanDescription, true, false, true, false),
-            factory.Tool(ToolNames[8], nameof(McpToolHandlers.ArtifactAsync), ArtifactDescription + " Sections: summary, metrics, operators, statements, statement-summary, matrix-cells, and plan.", true, false, true, false),
-        };
-        if (operationAnnotationsEnabled)
-            tools.Add(factory.Tool(AnnotationToolName, nameof(McpToolHandlers.AnnotateAsync), AnnotationToolDescription, false, false, true, false));
-        var expectedCount = operationAnnotationsEnabled ? McpLimits.MaxToolsWithOperationAnnotations : McpLimits.MaxToolsWithoutOperationAnnotations;
-        if (tools.Count != expectedCount)
-            throw new InvalidOperationException($"The MCP catalog must serve exactly {expectedCount} tools for the configured annotation mode.");
-        return tools;
-    }
-
-    public static void Wire(
-        ModelContextProtocol.Server.McpServerOptions options,
-        McpScope scope,
-        ISqlHarnessModule module,
-        IMcpClock? clock = null,
-        CancellationToken hostShutdown = default,
-        CompareConfig? compareConfig = null,
-        IMutationBrokerClient? mutationBroker = null,
-        string? mutationSessionKey = null)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        var collection = new McpServerPrimitiveCollection<McpServerTool>();
-        foreach (var tool in CreateTools(scope, module, clock, hostShutdown, compareConfig, mutationBroker, mutationSessionKey))
-            collection.Add(tool);
-        options.ToolCollection = collection;
-    }
-
-    /// <summary>
-    /// Builds one catalog's tools with the selected engine's guidance from the Core registry.
-    /// The engine's setup text enters through the SDK schema-creation options while each input
-    /// schema is inferred, before registration; served schemas are never rewritten. Each catalog
-    /// owns its options, so independently built catalogs share no description state.
-    /// </summary>
+    /// <summary>Builds the tools and the few schema details the SDK cannot infer from a method signature.</summary>
     private sealed class ToolFactory
     {
-        private readonly object _handlers;
-        private readonly SqlHarnessEngineGuidance _guidance;
-        private readonly SqlEngine _engine;
+        private readonly McpToolHandlers _handlers;
         private readonly AIJsonSchemaCreateOptions _schemaOptions;
         private readonly bool _operationAnnotationsEnabled;
 
-        public ToolFactory(object handlers, SqlEngine engine, int maxQueryTimeoutSeconds, bool operationAnnotationsEnabled)
+        public ToolFactory(McpToolHandlers handlers, int maxQueryTimeoutSeconds, bool operationAnnotationsEnabled)
         {
             _handlers = handlers;
-            _engine = engine;
             _operationAnnotationsEnabled = operationAnnotationsEnabled;
-            _guidance = SqlHarnessCapabilitiesProvider.GuidanceFor(engine);
-            var setup = SetupDescription + " " + _guidance.Setup;
             _schemaOptions = AIJsonSchemaCreateOptions.Default with
             {
-                ParameterDescriptionProvider = parameter => parameter.Name switch
-                {
-                    SetupParameterName => setup,
-                    "parameters" => engine == SqlEngine.SqlServer ? SqlServerParametersDescription : ParametersDescription,
-                    "parameterSetFiles" => engine == SqlEngine.SqlServer ? SqlServerParameterSetFilesDescription : ParameterSetFilesDescription,
-                    "rollbackDml" when engine != SqlEngine.SqlServer => "Unavailable on this engine.",
-                    _ => null,
-                },
                 TransformSchemaNode = (context, schema) =>
                 {
                     if (context.TypeInfo.Type == typeof(int[]) &&
@@ -1253,24 +1226,9 @@ public static class McpToolCatalog
             };
         }
 
-        public string QueryDescription(string common) => string.IsNullOrEmpty(_guidance.Query) ? common : common + " " + _guidance.Query;
-
-        public string DescribeMutation() => _engine == SqlEngine.SqlServer
-            ? MutationDescription + " SQL Server allows one unnamed BEGIN TRANSACTION at the start and COMMIT or ROLLBACK at the end of a single batch. Policy uses the highest risk tier even with ROLLBACK."
-            : MutationDescription;
-
-        public string BenchmarkDescription(string common)
-        {
-            var description = QueryDescription(common);
-            if (_engine != SqlEngine.SqlServer)
-                return description + " PostgreSQL does not support rollbackDml.";
-
-            return description + " IO: engineGuidance.tableIo. " + RollbackBenchmarkPolicy.Guidance;
-        }
-
         public McpServerTool Tool(string name, string method, string description, bool? readOnly, bool? destructive, bool? idempotent, bool? openWorld, bool annotationCapable = false) =>
             new McpNestedArgumentTool(McpServerTool.Create(
-                _handlers.GetType().GetMethod(method) ?? throw new InvalidOperationException($"Unknown MCP tool method '{method}'."),
+                typeof(McpToolHandlers).GetMethod(method) ?? throw new InvalidOperationException($"Unknown MCP tool method '{method}'."),
                 _handlers,
                 new McpServerToolCreateOptions
                 {

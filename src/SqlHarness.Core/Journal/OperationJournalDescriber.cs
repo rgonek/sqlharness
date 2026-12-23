@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 
 using SqlHarness.Core.Mutations;
+using SqlHarness.Core.Targets;
 
 namespace SqlHarness.Core;
 
@@ -21,8 +22,26 @@ internal static class OperationJournalDescriber
         "connection discarded after failed cleanup",
     };
 
-    internal static OperationStart DescribeStart(SqlHarnessOperation operation)
+    /// <param name="bind">Turns a canonical address into its template and variables, so rows aggregate by target.</param>
+    internal static OperationStart DescribeStart(SqlHarnessOperation operation, Func<SqlTargetRequest, SqlTargetRequest>? bind = null)
     {
+        OperationStart Start(string name, SqlTargetRequest target, bool mutation, string? sql, string? candidate)
+        {
+            target = Bind(bind, target);
+            return new OperationStart(
+                name,
+                target.UnsafeDirect ? null : target.Profile,
+                target.Vars.Count == 0 ? null : target.Vars,
+                mutation,
+                sql is null ? null : SqlHash(sql),
+                candidate is null ? null : SqlHash(candidate),
+                sql,
+                candidate)
+            {
+                Environment = target.UnsafeDirect ? null : TargetAddress.EnvironmentOf(target.Profile),
+            };
+        }
+
         var start = operation switch
         {
             SqlHarnessQueryOperation query => Start("query", query.Target, query.AllowMutation, query.Sql, null),
@@ -139,16 +158,18 @@ internal static class OperationJournalDescriber
     internal static string SqlHash(string sql) =>
         "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql))).ToLowerInvariant();
 
-    private static OperationStart Start(string name, SqlTargetRequest target, bool mutation, string? sql, string? candidate) =>
-        new(
-            name,
-            target.UnsafeDirect ? null : target.Profile,
-            target.Vars.Count == 0 ? null : target.Vars,
-            mutation,
-            sql is null ? null : SqlHash(sql),
-            candidate is null ? null : SqlHash(candidate),
-            sql,
-            candidate);
+    private static SqlTargetRequest Bind(Func<SqlTargetRequest, SqlTargetRequest>? bind, SqlTargetRequest target)
+    {
+        try
+        {
+            return bind?.Invoke(target) ?? target;
+        }
+        catch (Exception)
+        {
+            // An unknown address or unreadable targets file is recorded as the caller wrote it.
+            return target;
+        }
+    }
 
     private static OperationStart TargetFree(string name) => new(name, null, null, false, null, null, null, null);
 

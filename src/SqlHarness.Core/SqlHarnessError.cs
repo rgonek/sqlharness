@@ -24,12 +24,14 @@ public sealed record SqlHarnessError(
                 SqlHarnessExitCode.LocalStorage => "local_storage_failed",
                 SqlHarnessExitCode.WatchMaxDuration => "watch_max_duration",
                 SqlHarnessExitCode.SnapshotDifferences => "snapshot_differences",
+                SqlHarnessExitCode.Busy => "busy",
                 _ => "operation_failed",
             },
             phase ?? exitCode switch
             {
                 SqlHarnessExitCode.Safety or SqlHarnessExitCode.TargetMismatch => "validation",
                 SqlHarnessExitCode.Authentication => "authentication",
+                SqlHarnessExitCode.Busy => "admission",
                 SqlHarnessExitCode.SqlExecution => "sql",
                 SqlHarnessExitCode.LocalStorage => "artifact",
                 _ => "execution",

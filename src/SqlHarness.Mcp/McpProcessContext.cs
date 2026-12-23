@@ -1,273 +1,237 @@
-using System.Collections.ObjectModel;
+using System.Collections.Concurrent;
 
 using SqlHarness.Core;
+using SqlHarness.Core.Auth;
 using SqlHarness.Core.Targets;
 
 namespace SqlHarness.Mcp;
 
+/// <summary>One consistent version of the operator files, limited to the targets this process exposes.</summary>
+public sealed record McpPolicy(
+    IReadOnlyDictionary<string, TargetProfile> Profiles,
+    IReadOnlyDictionary<string, TargetProfile> Exposed,
+    SqlHarnessConfig Config);
+
 /// <summary>
-/// Frozen process policy shared by all MCP requests. Request-scoped mode
-/// resolves a fresh immutable target scope for each target-dependent call;
-/// fixed mode retains the established startup-resolved scope.
+/// State shared by all MCP requests. Frozen at startup: the target allowlist, input roots, process
+/// limits and the settings that shape the tool list. Read again for each call: targets.json and
+/// config.json, where unreadable content refuses the call. An address keeps the server, database and
+/// authentication of its first use until the client reconnects.
 /// </summary>
 public sealed class McpProcessContext
 {
+    private readonly record struct TargetIdentity(
+        string Server, string Database, TargetPlatform Platform, AuthSpec Auth, PostgresTransport? Transport);
+
+    private readonly IReadOnlyList<TargetGlob> _targets;
+    private readonly Func<IReadOnlyDictionary<string, TargetProfile>> _loadProfiles;
+    private readonly Func<SqlHarnessConfigLoadResult> _loadConfig;
+    private readonly Func<bool> _dashboardReachability;
+    private readonly ConcurrentDictionary<string, TargetIdentity> _used = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _secrets = new(StringComparer.Ordinal);
+    private Func<ISqlHarnessModule, ISqlHarnessModule> _decorator = static module => module;
+
     private McpProcessContext(
-        bool requestScope,
-        IReadOnlyDictionary<string, TargetProfile> profiles,
-        IReadOnlyList<string> allowedProfiles,
-        McpScope? fixedScope,
-        IReadOnlyList<string> inputRoots,
-        int maxResultBytes,
-        int maxOperationSeconds,
-        int maxQueryTimeoutSeconds,
-        CompareConfig compareConfig,
+        McpServerOptions options,
+        IReadOnlyList<TargetGlob> targets,
         SqlHarnessConfig config,
-        Func<bool> dashboardReachability,
-        string configurationRef)
+        Func<IReadOnlyDictionary<string, TargetProfile>> loadProfiles,
+        Func<SqlHarnessConfigLoadResult> loadConfig,
+        Func<bool> dashboardReachability)
     {
-        ConfigurationRef = configurationRef;
+        ConfigurationRef = "cfg_" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
         MutationSessionKey = "mcp:" + Guid.NewGuid().ToString("N");
-        RequestScope = requestScope;
-        Profiles = profiles;
-        AllowedProfiles = allowedProfiles;
-        FixedScope = fixedScope;
-        InputRoots = inputRoots;
-        MaxResultBytes = maxResultBytes;
-        MaxOperationSeconds = maxOperationSeconds;
-        MaxQueryTimeoutSeconds = maxQueryTimeoutSeconds;
-        CompareConfig = compareConfig;
-        Config = config;
-        DashboardReachability = dashboardReachability;
+        _targets = targets;
+        MaxResultBytes = options.MaxResultBytes;
+        MaxOperationSeconds = options.MaxOperationSeconds;
+        MaxQueryTimeoutSeconds = options.EffectiveMaxQueryTimeoutSeconds;
+        StartupConfig = config;
+        _loadProfiles = loadProfiles;
+        _loadConfig = loadConfig;
+        _dashboardReachability = dashboardReachability;
     }
 
-    /// <summary>Opaque random identity of this process configuration; every page and call returns the same value.</summary>
+    /// <summary>
+    /// Opaque random identity of this process. Not derived from configuration content; not authorization.
+    /// </summary>
     public string ConfigurationRef { get; }
 
     /// <summary>Stable caller identity for mutation deduplication within this MCP process.</summary>
     public string MutationSessionKey { get; }
 
-    public bool RequestScope { get; }
-    public IReadOnlyDictionary<string, TargetProfile> Profiles { get; }
-    public IReadOnlyList<string> AllowedProfiles { get; }
-    public McpScope? FixedScope { get; }
-    public IReadOnlyList<string> InputRoots { get; }
+    /// <summary>Frozen allowlist, as the operator wrote it.</summary>
+    public IReadOnlyList<string> TargetPatterns => _targets.Select(target => target.Text).ToArray();
+
+    public IReadOnlyList<string> InputRoots { get; private set; } = [];
     public int MaxResultBytes { get; }
     public int MaxOperationSeconds { get; }
     public int MaxQueryTimeoutSeconds { get; }
-    public CompareConfig CompareConfig { get; }
-    public SqlHarnessConfig Config { get; }
-    private Func<bool> DashboardReachability { get; }
-    public bool IsDashboardReachable() => DashboardReachability();
 
-    private Func<ISqlHarnessModule, ISqlHarnessModule> _decorator = static module => module;
+    /// <summary>Settings read at startup. Tool schemas and the activity journal depend on them, so they stay fixed.</summary>
+    public SqlHarnessConfig StartupConfig { get; }
+
+    public CompareConfig CompareConfig => StartupConfig.Compare;
+    public bool OperationAnnotations => StartupConfig.Journal.OperationAnnotations;
+    public bool IsDashboardReachable() => _dashboardReachability();
 
     /// <summary>
-    /// Creates process policy from one profile read. Profile definitions and
-    /// nested var maps are copied so caller-owned mutable dictionaries cannot
-    /// redirect later requests.
+    /// Password values of every exposed target seen so far. It only grows: a password replaced in
+    /// targets.json can still appear in a late error.
+    /// </summary>
+    public IReadOnlyList<string> KnownSecrets => _secrets.Keys.ToArray();
+
+    /// <summary>
+    /// Validates the options against the current targets. A pattern that reaches no target is a
+    /// startup error, so a typo cannot silently expose nothing.
     /// </summary>
     public static McpProcessContext Create(
         McpServerOptions options,
         Func<IReadOnlyDictionary<string, TargetProfile>> loadProfiles,
-        CompareConfig? compareConfig = null,
         SqlHarnessConfig? config = null,
+        Func<SqlHarnessConfigLoadResult>? loadConfig = null,
         Func<bool>? dashboardReachability = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(loadProfiles);
+        var startup = config ?? SqlHarnessConfig.Default;
+        if (startup.Journal.OperationAnnotations && !startup.Journal.Enabled)
+            throw new McpStartupException("Operation annotations require the activity journal to be enabled.");
+        var context = new McpProcessContext(
+            options,
+            ParseTargets(options.Targets),
+            startup,
+            loadProfiles,
+            loadConfig ?? (() => new SqlHarnessConfigLoadResult(startup, SqlHarnessConfigStatus.Valid, null)),
+            dashboardReachability ?? (static () => false));
 
-        IReadOnlyDictionary<string, TargetProfile> loaded;
+        IReadOnlyDictionary<string, TargetProfile> profiles;
         try
         {
-            loaded = loadProfiles();
+            profiles = context.LoadProfiles();
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new McpStartupException("The MCP profile data is unavailable.", exception);
+            throw new McpStartupException(
+                exception is SqlHarnessSafetyException ? exception.Message : "The targets file is unavailable.", exception);
         }
-
-        if (loaded is null)
-            throw new McpStartupException("The MCP profile data is unavailable.");
-
-        var profiles = McpScope.FreezeProfiles(loaded);
-        var roots = McpScope.ValidateOptions(options);
-        var allowedProfiles = ValidateAllowlist(options, profiles);
-        var effectiveConfig = config ?? SqlHarnessConfig.Default;
-        if (effectiveConfig.Journal.OperationAnnotations && !effectiveConfig.Journal.Enabled)
-            throw new McpStartupException("Operation annotations require the activity journal to be enabled.");
-
-        if (options.RequestScope)
+        foreach (var target in context._targets)
+            if (!profiles.Any(entry => target.Overlaps(entry.Key, entry.Value.Vars)))
+                throw new McpStartupException($"Target pattern '{target.Text}' matches no configured target.");
+        try
         {
-            if (!string.IsNullOrWhiteSpace(options.Profile) ||
-                (options.Vars is not null && options.Vars.Count != 0))
-                throw new McpStartupException("The MCP startup mode options are invalid.");
-
-            return new McpProcessContext(
-                true,
-                profiles,
-                allowedProfiles,
-                null,
-                roots,
-                options.MaxResultBytes,
-                options.MaxOperationSeconds,
-                options.EffectiveMaxQueryTimeoutSeconds,
-                compareConfig ?? SqlHarnessConfig.Default.Compare,
-                effectiveConfig,
-                dashboardReachability ?? (static () => false),
-                McpScope.NewConfigurationRef());
+            context.InputRoots = McpScope.ValidateOptions(options);
         }
-
-        if (allowedProfiles.Count != 0)
-            throw new McpStartupException("The MCP startup mode options are invalid.");
-        var fixedScope = McpScope.Create(options, profiles);
-        return new McpProcessContext(
-            false,
-            profiles,
-            allowedProfiles,
-            fixedScope,
-            roots,
-            options.MaxResultBytes,
-            options.MaxOperationSeconds,
-            fixedScope.MaxQueryTimeoutSeconds,
-            compareConfig ?? SqlHarnessConfig.Default.Compare,
-            effectiveConfig,
-            dashboardReachability ?? (static () => false),
-            fixedScope.ConfigurationRef);
+        catch (McpStartupException exception)
+        {
+            // The message names the rejected path, which can contain a target's password.
+            throw new McpStartupException(SecretRedactor.Redact(exception.Message, context.KnownSecrets));
+        }
+        return context;
     }
 
-    /// <summary>
-    /// Resolves a per-call target against only the immutable startup
-    /// snapshot. Fixed mode returns its existing startup scope and rejects a
-    /// supplied request scope.
-    /// </summary>
-    public McpScope ResolveScope(McpRequestScope? request)
+    /// <summary>Reads the operator files for one call. Unreadable content refuses the call and never falls back.</summary>
+    public McpPolicy LoadPolicy()
     {
-        if (!RequestScope)
-        {
-            if (request is not null)
-                throw new McpStartupException("The MCP request scope is invalid.");
-            return FixedScope!;
-        }
-
-        if (request is null || string.IsNullOrWhiteSpace(request.Profile) || request.Vars is null)
-            throw new McpStartupException("The MCP request scope is invalid.");
-        if (!AllowedProfiles.Contains(request.Profile, StringComparer.Ordinal))
-            throw new McpStartupException("The MCP request scope is invalid.");
-
-        Dictionary<string, string> supplied;
+        IReadOnlyDictionary<string, TargetProfile> profiles;
         try
         {
-            supplied = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (key, value) in request.Vars)
-            {
-                if (string.IsNullOrWhiteSpace(key) || value is null || !supplied.TryAdd(key, value))
-                    throw new McpStartupException("The MCP request scope is invalid.");
-            }
-        }
-        catch (McpStartupException)
-        {
-            throw;
+            profiles = LoadProfiles();
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new McpStartupException("The MCP request scope is invalid.", exception);
+            var message = exception is SqlHarnessSafetyException ? exception.Message : "The targets file is unavailable.";
+            throw Refused("targets_invalid", message, "The operator must fix targets.json. No reconnect is needed afterwards.");
         }
+        var config = _loadConfig();
+        if (config.Status == SqlHarnessConfigStatus.Invalid)
+            throw Refused("config_invalid", "The SQLHarness config.json is invalid, so no target can be used.",
+                "The operator must fix config.json. No reconnect is needed afterwards.");
+        return new McpPolicy(profiles, Exposed(profiles), config.Config);
+    }
 
-        var profile = Profiles[request.Profile];
-        var canonicalVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var missing = profile.Vars.Keys.Where(key => !supplied.ContainsKey(key)).ToArray();
-        if (missing.Length != 0)
-            throw ProfileResolutionFailure(
-                request.Profile,
-                $"Missing required profile vars: {string.Join(", ", missing)}.");
-
-        foreach (var key in profile.Vars.Keys)
-        {
-            canonicalVars.Add(key, supplied[key]);
-        }
-        if (supplied.Count != canonicalVars.Count)
-            throw new McpStartupException("The MCP request scope is invalid.");
-
-        var targetRequest = new SqlTargetRequest(request.Profile, new ReadOnlyDictionary<string, string>(canonicalVars));
+    /// <summary>Resolves the target of one call against the current operator files.</summary>
+    public McpScope ResolveScope(string? address)
+    {
+        var policy = LoadPolicy();
+        SqlTargetRequest request;
         ResolvedTarget target;
         try
         {
-            target = TargetResolver.Resolve(targetRequest, Profiles);
+            // A target outside the allowlist gets the same answer as one that does not exist.
+            if (!TargetAddress.IsWellFormed(address) || !_targets.Any(pattern => pattern.Matches(address!)))
+                throw new UnknownTargetException(TargetAddress.UnknownMessage(address, policy.Exposed.Keys));
+            request = new SqlTargetRequest(address, new Dictionary<string, string>());
+            if (!TargetAddress.TryMatch(address!, policy.Profiles.Keys, out var template, out var vars))
+                throw new UnknownTargetException(TargetAddress.UnknownMessage(address, policy.Exposed.Keys));
+            request = request with { Profile = template, Vars = vars };
+            target = TargetResolver.Resolve(request, policy.Profiles);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (DescribedSafetyException exception)
         {
-            // The request shape and allowlist have already been checked. At
-            // this point the failure is profile resolution; its safe resolver
-            // message is redacted with the selected profile password below.
-            throw ProfileResolutionFailure(request.Profile, exception.Message, exception);
+            throw Refused(exception.Code, exception.Message, exception.Hint);
+        }
+        catch (SqlHarnessSafetyException exception)
+        {
+            throw Refused("invalid_target", exception.Message, null);
         }
 
-        if (target.Engine != SqlEngine.SqlServer)
-            throw new McpStartupException("The MCP request scope is invalid.");
-
-        return McpScope.CreateResolved(
-            targetRequest,
-            target,
-            InputRoots,
-            Profiles,
-            MaxResultBytes,
-            MaxOperationSeconds,
-            MaxQueryTimeoutSeconds,
-            ConfigurationRef);
+        var identity = new TargetIdentity(target.Server, target.Database, target.Platform, target.Auth, target.Transport);
+        if (_used.GetOrAdd(target.Address!, identity) != identity)
+            throw new McpTargetException(
+                new SqlHarnessError("target_changed", "validation",
+                    $"The server, database or authentication behind target '{target.Address}' changed during this session.",
+                    "Stop and tell the user. The target works again after the MCP client reconnects."),
+                SqlHarnessTargetEcho.From(target));
+        return new McpScope(request, target, policy.Profiles, policy.Config, InputRoots, MaxOperationSeconds, MaxQueryTimeoutSeconds);
     }
 
     /// <summary>Installs the host's module decorator (activity journal); call before wiring tools.</summary>
     public void DecorateModules(Func<ISqlHarnessModule, ISqlHarnessModule> decorator) =>
         _decorator = decorator ?? throw new ArgumentNullException(nameof(decorator));
 
-    public ISqlHarnessModule Decorate(ISqlHarnessModule module) => _decorator(module);
-
-    /// <summary>Composition for target-free tools; it performs no connection.</summary>
-    public ISqlHarnessModule CreateModule() => Decorate(new SqlHarnessModule(() => Profiles, CompareConfig, Config.Connection));
-
-    private McpStartupException ProfileResolutionFailure(string profileName, string reason, Exception? inner = null)
+    /// <summary>Core composition for one call. Construction opens no connection and performs no authentication.</summary>
+    public ISqlHarnessModule CreateModule(McpScope scope)
     {
-        var profilePrefix = $"Profile '{profileName}'";
-        var detail = reason.Contains(profilePrefix, StringComparison.Ordinal)
-            ? reason
-            : $"{profilePrefix}: {reason}";
-        var knownSecrets = new List<string>();
-        if (Profiles.TryGetValue(profileName, out var profile) &&
-            !string.IsNullOrWhiteSpace(profile.PasswordEnvVar) &&
-            Environment.GetEnvironmentVariable(profile.PasswordEnvVar) is { Length: > 0 } password)
-            knownSecrets.Add(password);
-
-        return new McpStartupException(SecretRedactor.Redact(detail, knownSecrets), inner)
+        ArgumentNullException.ThrowIfNull(scope);
+        return _decorator(new SqlHarnessModule(() => scope.Profiles, CompareConfig, scope.Config.Connection, MaxQueryTimeoutSeconds)
         {
-            ExposeSafeMessage = true,
-        };
+            LoadConcurrency = () => scope.Config.Concurrency,
+        });
     }
 
-    private static IReadOnlyList<string> ValidateAllowlist(
-        McpServerOptions options,
-        IReadOnlyDictionary<string, TargetProfile> profiles)
+    /// <summary>Composition for target-free tools; it performs no connection.</summary>
+    public ISqlHarnessModule CreateModule() =>
+        _decorator(new SqlHarnessModule(static () => new Dictionary<string, TargetProfile>(), CompareConfig));
+
+    private IReadOnlyDictionary<string, TargetProfile> LoadProfiles()
     {
-        var supplied = options.AllowedProfiles;
-        if (supplied is null || supplied.Count == 0)
-        {
-            if (options.RequestScope)
-                throw new McpStartupException("The MCP allowed-profile list is invalid.");
-            return Array.Empty<string>();
-        }
+        var profiles = _loadProfiles() ?? throw new InvalidOperationException("The profile loader returned nothing.");
+        foreach (var profile in Exposed(profiles).Values)
+            foreach (var variable in new[] { profile.PasswordEnvVar, profile.Mutations?.Writer?.PasswordEnvVar })
+                if (!string.IsNullOrWhiteSpace(variable) && Environment.GetEnvironmentVariable(variable) is { Length: > 0 } password)
+                    _secrets.TryAdd(password, 0);
+        return profiles;
+    }
 
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<string>(supplied.Count);
-        foreach (var name in supplied)
-        {
-            if (string.IsNullOrWhiteSpace(name) || !seen.Add(name) || !profiles.TryGetValue(name, out var profile))
-                throw new McpStartupException("The MCP allowed-profile list is invalid.");
-            if (!string.IsNullOrWhiteSpace(profile.Engine) &&
-                !string.Equals(profile.Engine, "sqlserver", StringComparison.OrdinalIgnoreCase))
-                throw new McpStartupException("The MCP allowed-profile list is invalid.");
-            result.Add(name);
-        }
+    private IReadOnlyDictionary<string, TargetProfile> Exposed(IReadOnlyDictionary<string, TargetProfile> profiles) =>
+        profiles.Where(entry => _targets.Any(target => target.Overlaps(entry.Key, entry.Value.Vars)))
+            .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+            .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
 
-        return Array.AsReadOnly(result.ToArray());
+    private McpTargetException Refused(string code, string message, string? hint) =>
+        new(new SqlHarnessError(code, "validation", SecretRedactor.Redact(message, KnownSecrets), hint));
+
+    private static IReadOnlyList<TargetGlob> ParseTargets(IReadOnlyList<string>? targets)
+    {
+        if (targets is null || targets.Count == 0)
+            throw new McpStartupException("At least one --targets address or glob is required, for example --targets \"uat/**\".");
+        try
+        {
+            return targets.Distinct(StringComparer.Ordinal).Select(TargetGlob.Parse).ToArray();
+        }
+        catch (SqlHarnessSafetyException exception)
+        {
+            throw new McpStartupException(exception.Message, exception);
+        }
     }
 }

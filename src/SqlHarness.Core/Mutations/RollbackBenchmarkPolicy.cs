@@ -17,14 +17,18 @@ public static class RollbackBenchmarkPolicy
         "Large writes or rollback can grow the log and tempdb. External trigger effects and consumed identity/sequence values are not undone. " +
         "The statements artifact shows observed plan logical/physical reads, CPU and elapsed. Plan reads can be incomplete.";
 
+    /// <summary>A rejection that points at the full rules instead of repeating them.</summary>
+    internal static SqlHarnessSafetyException Rejected(string message) => new DescribedSafetyException(
+        "safety_rejected", message, "Rules: engineGuidance.rollback in the capabilities of this target.");
+
     internal static void RequireTarget(SqlTargetRequest request, ResolvedTarget target, string? expectDatabase)
     {
         if (target.Engine != SqlEngine.SqlServer)
-            throw new SqlHarnessSafetyException("Rollback DML is supported only on SQL Server.");
+            throw Rejected("Rollback DML is supported only on SQL Server.");
         if (string.IsNullOrWhiteSpace(request.Profile))
-            throw new SqlHarnessSafetyException("Rollback DML requires a named target profile with a mutation writer.");
+            throw Rejected("Rollback DML requires a named target profile with a mutation writer.");
         if (!string.Equals(target.Database, expectDatabase, StringComparison.Ordinal))
-            throw new SqlHarnessSafetyException("Rollback DML requires expectDatabase to match the resolved database exactly.");
+            throw Rejected("Rollback DML requires expectDatabase to match the resolved database exactly.");
     }
 
     internal static MutationRequest Prepare(
@@ -32,10 +36,10 @@ public static class RollbackBenchmarkPolicy
         IReadOnlyList<SqlHarnessParameterInput> parameters, int timeout, int repeat, string sessionKey, string? runId = null)
     {
         if (parameters.Any(parameter => ParameterKindParser.Parse(parameter) != ParameterKind.Scalar))
-            throw new SqlHarnessSafetyException(Restrictions);
+            throw Rejected(Restrictions);
         if (!OperationLimits.IsQueryTimeoutSeconds(timeout, OperationLimits.CliQueryTimeoutSecondsMax) ||
             repeat is < 1 or > 100 || string.IsNullOrWhiteSpace(sessionKey))
-            throw new SqlHarnessSafetyException("Invalid rollback benchmark timeout, repetitions or session.");
+            throw Rejected("Invalid rollback benchmark timeout, repetitions or session.");
 
         var classifier = new SqlSafetyClassifier();
         var primary = classifier.Classify(sql, SqlUsage.RollbackBenchmark, target.Database, false);
@@ -48,7 +52,7 @@ public static class RollbackBenchmarkPolicy
             hasWrite |= alternative.HasMutation;
         }
         if (!hasWrite)
-            throw new SqlHarnessSafetyException("Rollback DML requires a persistent INSERT, UPDATE or DELETE in the measured SQL.");
+            throw Rejected("Rollback DML requires a persistent INSERT, UPDATE or DELETE in the measured SQL.");
 
         var bound = SqlParameterParser.Bind(parameters);
         SqlParameterReferenceValidator.Validate(bound, sql, candidate);
@@ -61,7 +65,7 @@ public static class RollbackBenchmarkPolicy
     internal static AuthSpec RequireWriter(ResolvedTarget target, TargetProfile profile)
     {
         if (profile.Mutations?.Writer is not { } writer)
-            throw new SqlHarnessSafetyException("The mutation writer is not configured.");
+            throw Rejected("The mutation writer is not configured.");
 
         return writer.SameAsReader
             ? target.Auth
@@ -74,10 +78,10 @@ public static class RollbackBenchmarkPolicy
     {
         var writer = RequireWriter(target, profile);
         if (options.ApprovalBroker is not { } broker)
-            throw new SqlHarnessSafetyException("Dashboard approval is unavailable for the rollback benchmark.");
+            throw Rejected("Dashboard approval is unavailable for the rollback benchmark.");
         var result = await broker.SubmitAsync(request, progress: null, ct);
         if (!string.Equals(result.Status, Approved, StringComparison.Ordinal))
-            throw new SqlHarnessSafetyException($"Rollback benchmark approval failed: {result.Message ?? result.Status}.");
+            throw Rejected($"Rollback benchmark approval failed: {result.Message ?? result.Status}.");
         ct.ThrowIfCancellationRequested();
         return target with { Auth = writer };
     }

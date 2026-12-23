@@ -10,6 +10,8 @@
     <InternalsVisibleTo Include="SqlHarness.Mcp.Tests" />
     <InternalsVisibleTo Include="SqlHarness.Mcp.WorkflowHost" />
     <InternalsVisibleTo Include="SqlHarness.Dashboard" />
+    <InternalsVisibleTo Include="SqlHarness.Mcp" />
+    <InternalsVisibleTo Include="sqlharness" />
   </ItemGroup>
 
   <ItemGroup>

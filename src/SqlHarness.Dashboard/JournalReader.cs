@@ -82,7 +82,8 @@ public sealed class JournalReader(string databasePath, IProcessInfo processes)
         s.dashboard_evidence_version,
         CASE WHEN s.dashboard_evidence_version = 1 AND instr(o.sql_text, char(0)) = 0 THEN substr(o.sql_text, 1, 240) END AS sql_preview,
         CASE WHEN s.dashboard_evidence_version = 1 AND instr(o.sql_text, char(0)) = 0 AND length(substr(o.sql_text, 241, 1)) > 0 THEN 1 ELSE 0 END AS sql_preview_truncated,
-        CASE WHEN s.dashboard_evidence_version = 1 THEN o.records_affected END AS records_affected
+        CASE WHEN s.dashboard_evidence_version = 1 THEN o.records_affected END AS records_affected,
+        o.environment
         """;
 
     private const string SessionColumns = """
@@ -1953,6 +1954,7 @@ public sealed class JournalReader(string databasePath, IProcessInfo processes)
         SqlPreview = NullableString(r, 43),
         SqlPreviewTruncated = r.GetInt64(44) != 0,
         RecordsAffected = NullableInt(r, 45),
+        Environment = NullableString(r, 46),
     };
 
     private static IReadOnlyList<string> StringArray(string? text)

@@ -212,7 +212,7 @@ public sealed class AgentOutputTests
     }
 
     [Theory]
-    [InlineData("query", "first", "secret-value", "Unexpected positional argument 2. Expected [profile].")]
+    [InlineData("query", "first", "secret-value", "Unexpected positional argument 2. Expected [target].")]
     [InlineData("query", "first", "--file", "Option --file requires a value.")]
     [InlineData("query", "first", "--file=", "Option --file requires a value.")]
     [InlineData("query", "first", "--file:", "Option --file requires a value.")]
@@ -726,14 +726,12 @@ public sealed class AgentOutputTests
     public async Task Agent_validation_errors_respect_configured_budget_and_error_floor()
     {
         var output = new StringWriter();
-        var module = new FakeModule(new SqlHarnessOutcome(SqlHarnessExitCode.Success, null, null));
-        var largeKey = new string('a', 10000);
-        var exit = await SqlHarnessCli.Create(module, output).RunAsync([
-            "query", "prod", "--var", $"{largeKey}=one", "--var", $"{largeKey}=two",
+        var module = new FakeModule(new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, new string('a', 10000)));
+        var exit = await SqlHarnessCli.Create(module, output, new StringReader("SELECT 1"), stdinRedirected: true).RunAsync([
+            "query", "prod/app",
             "--output", "agent", "--max-output-bytes", "4096", "--max-cell-chars", "128"]);
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
-        Assert.Empty(module.Operations);
         Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(output.ToString()), 1, 4096);
         using var json = JsonDocument.Parse(output.ToString());
         Assert.True(json.RootElement.GetProperty("error").GetProperty("message").GetString()!.Length <= Math.Max(128, AgentOutputLimits.DefaultCellCharacters));

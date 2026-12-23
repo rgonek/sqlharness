@@ -80,31 +80,29 @@ public sealed class McpSecretRedactionTests
     }
 
     [Fact]
-    public async Task Request_scope_core_error_keeps_parameter_value_but_not_SQL_or_scope_sentinels()
+    public async Task Core_error_keeps_the_parameter_value_but_not_the_SQL()
     {
         const string SqlSentinel = "request-sql-sentinel-7741";
-        const string VariableSentinel = "request-var-secret-5528";
         const string ParameterSentinel = "request-param-secret-9360";
         var process = McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a"] },
+            new McpServerOptions { Targets = ["test/sample-a/**"] },
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["sample-a"] = new(
+                ["test/sample-a/{tenant}"] = new(
                     "mcp-unreachable.invalid", "request-redaction-db",
                     new Dictionary<string, string> { ["tenant"] = ".*" }, "integrated"),
             });
-        var handlers = new McpRequestToolHandlers(process);
+        var handlers = new McpToolHandlers(process);
 
         var result = await handlers.QueryAsync(
             null!,
-            new McpRequestScopeArgument("sample-a", new Dictionary<string, string> { ["tenant"] = VariableSentinel }),
+            "test/sample-a/tenant-1",
             $"SELECT @n -- {SqlSentinel}",
             parameters: [new McpParameterArgument { Name = "n", Type = "int", Value = ParameterSentinel }]);
 
         Assert.True(result.IsError == true, TextOf(result));
         var text = TextOf(result);
         Assert.DoesNotContain(SqlSentinel, text, StringComparison.Ordinal);
-        Assert.DoesNotContain(VariableSentinel, text, StringComparison.Ordinal);
         Assert.Contains(ParameterSentinel, text, StringComparison.Ordinal);
         using var document = JsonDocument.Parse(text);
         Assert.Empty(McpResultAdapter.ValidateEnvelope(document.RootElement));
@@ -127,23 +125,23 @@ public sealed class McpSecretRedactionTests
         Environment.SetEnvironmentVariable("SQLHARNESS_HOME", home);
         try
         {
-            var scope = McpScope.Create(
-                new McpServerOptions { Profile = "mcp-012" },
+            var scope = McpTest.Scope(
+                new McpServerOptions { Targets = ["test/mcp-012"] },
                 new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
                 {
-                    ["mcp-012"] = new TargetProfile(
+                    ["test/mcp-012"] = new TargetProfile(
                         "mcp-unreachable.invalid", "reportdb",
                         new Dictionary<string, string>(), "integrated"),
                 });
-            var handlers = new McpToolHandlers(scope, scope.CreateModule(new CompareConfig { RequireContext = false }));
+            var handlers = McpTest.Handlers(scope, McpTest.Module(scope, new CompareConfig { RequireContext = false }));
 
             var matrix = await handlers.CompareWithoutContextAsync(
                 null!,
-                new McpSqlSourceArgument { Sql = "SELECT @n" },
+                "test/mcp-012", new McpSqlSourceArgument { Sql = "SELECT @n" },
                 new McpSqlSourceArgument { Sql = "SELECT @n" },
                 matrix: new McpMatrixArgument { Name = "n", Type = "int", Values = ["1", CommaSecret] });
             var query = await handlers.QueryAsync(
-                null!, "SELECT @n",
+                null!, "test/mcp-012", "SELECT @n",
                 parameters: [new McpParameterArgument { Name = "n", Type = "int", Value = FirstHalf + "=" + SecondHalf }]);
 
             foreach (var result in new[] { matrix, query })
@@ -271,16 +269,11 @@ public sealed class McpSecretRedactionTests
     }
 
     [Fact]
-    public async Task Startup_failure_names_the_profile_and_reason_without_secret_values()
+    public async Task Startup_failure_names_the_pattern_that_matches_nothing()
     {
         var options = new McpServerOptions
         {
-            Profile = "missing-profile",
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["tenant"] = "acme",
-                ["apiKey"] = FictionalSecret,
-            },
+            Targets = ["test/missing-profile"],
         };
         var log = new StringWriter();
 
@@ -294,10 +287,7 @@ public sealed class McpSecretRedactionTests
 
         Assert.Equal((int)SqlHarnessExitCode.Safety, exit);
         var text = log.ToString();
-        Assert.Contains("The MCP profile 'missing-profile' or its variables are invalid.", text, StringComparison.Ordinal);
-        Assert.Contains("Unknown profile 'missing-profile'.", text, StringComparison.Ordinal);
-        Assert.DoesNotContain(FictionalSecret, text, StringComparison.Ordinal);
-        Assert.DoesNotContain("acme", text, StringComparison.Ordinal);
+        Assert.Contains("Target pattern 'test/missing-profile' matches no configured target.", text, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -310,7 +300,7 @@ public sealed class McpSecretRedactionTests
         const string marker = "t3-marker-transport-5c19";
         var profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t3"] = new TargetProfile(
+            ["test/mcp-t3"] = new TargetProfile(
                 "mcp-unreachable.invalid", "reportdb",
                 new Dictionary<string, string>(), "integrated"),
         };
@@ -319,7 +309,7 @@ public sealed class McpSecretRedactionTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         Task<int> hostTask = McpHost.RunAsync(
-            new McpServerOptions { Profile = "mcp-t3" },
+            new McpServerOptions { Targets = ["test/mcp-t3"] },
             new FailingReadStream(new IOException("t3-boom-" + marker)),
             output,
             log,

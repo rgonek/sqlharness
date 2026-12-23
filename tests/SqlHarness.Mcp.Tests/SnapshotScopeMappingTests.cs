@@ -8,7 +8,8 @@ namespace SqlHarness.Mcp.Tests;
 // ownerless baselines before touching data. Capture still never sets force.
 public sealed class SnapshotScopeMappingTests
 {
-    private const string ProfileName = "snap-scope-t4";
+    private const string ProfileName = "test/snap-scope-t4/{tenant}";
+    private const string Target = "test/snap-scope-t4/frozen";
 
     [Fact]
     public async Task Snapshot_mapping_threads_frozen_scope_owner()
@@ -33,14 +34,14 @@ public sealed class SnapshotScopeMappingTests
     public async Task Snapshot_baseline_and_capture_owners_follow_each_resolved_request_scope()
     {
         var process = McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a", "sample-b"] },
+            new McpServerOptions { Targets = ["test/sample-a/**", "test/sample-b/**"] },
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["sample-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
-                ["sample-b"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
+                ["test/sample-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+                ["test/sample-b/{tenant}"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
             });
-        var a = process.ResolveScope(new McpRequestScope("sample-a", new Dictionary<string, string> { ["tenant"] = "a" }));
-        var b = process.ResolveScope(new McpRequestScope("sample-b", new Dictionary<string, string> { ["tenant"] = "b" }));
+        var a = process.ResolveScope("test/sample-a/a");
+        var b = process.ResolveScope("test/sample-b/b");
 
         var baseline = await McpOperationMapper.MapSnapshotAsync(
             a, "diff", "shared-label", "SELECT 1", null, null, 30, 50, CancellationToken.None);
@@ -55,11 +56,10 @@ public sealed class SnapshotScopeMappingTests
         Assert.False(b.Owner.Matches(baseline.Owner));
     }
 
-    private static McpScope Scope() => McpScope.Create(
+    private static McpScope Scope() => McpTest.Scope(
         new McpServerOptions
         {
-            Profile = ProfileName,
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+            Targets = [Target],
         },
         new Dictionary<string, TargetProfile>
         {

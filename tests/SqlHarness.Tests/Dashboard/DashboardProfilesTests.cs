@@ -13,7 +13,7 @@ public sealed class DashboardProfilesTests
     {
         using var home = new TempHome();
         var path = TargetsPath(home);
-        File.WriteAllText(path, "{\"p\":{\"server\":\"s\",\"database\":\"d\",\"auth\":\"integrated\",\"vars\":{}}}");
+        File.WriteAllText(path, TestTargets.Document("""{ "dev/p": { "server": "s", "database": "d", "auth": "integrated" } }"""));
         await using var dashboard = await DashboardServerTests.StartAuthenticated(home);
         var (server, client) = dashboard;
         var revision = JsonDocument.Parse(await client.GetStringAsync("/api/profiles")).RootElement.GetProperty("revision").GetString();
@@ -30,23 +30,23 @@ public sealed class DashboardProfilesTests
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(badHost)).StatusCode);
         using var oversized = Request(new string('x', 1024 * 1024 + 1));
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await client.SendAsync(oversized)).StatusCode);
-        using var unknown = Request("{\"name\":\"p\",\"expectedRevision\":\"x\",\"profile\":{},\"path\":\"elsewhere\"}");
+        using var unknown = Request("{\"name\":\"p\",\"expectedRevision\":\"x\",\"target\":{},\"path\":\"elsewhere\"}");
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(unknown)).StatusCode);
-        using var nestedDuplicate = Request("{\"name\":\"p\",\"expectedRevision\":\"x\",\"profile\":{\"server\":\"s\",\"SERVER\":\"t\"}}");
+        using var nestedDuplicate = Request("{\"name\":\"p\",\"expectedRevision\":\"x\",\"target\":{\"connection\":\"s\",\"CONNECTION\":\"t\"}}");
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(nestedDuplicate)).StatusCode);
         using var duplicate = Request("{\"name\":\"p\",\"name\":\"p\"}");
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(duplicate)).StatusCode);
-        var body = JsonSerializer.Serialize(new { name = "p", expectedRevision = revision, profile = new { server = "new", database = "d", auth = "integrated", vars = new Dictionary<string, string>() } });
-        var invalidAuth = JsonSerializer.Serialize(new { name = "p", expectedRevision = revision, profile = new { server = "s", database = "d", auth = "sql", vars = new Dictionary<string, string>() } });
-        using var invalid = Request(invalidAuth);
+        var body = JsonSerializer.Serialize(new { name = "dev/p", expectedRevision = revision, target = new { connection = "c1", database = "new" } });
+        var invalidConnection = JsonSerializer.Serialize(new { name = "dev/p", expectedRevision = revision, target = new { connection = "missing", database = "d" } });
+        using var invalid = Request(invalidConnection);
         var invalidResponse = await client.SendAsync(invalid);
         Assert.Equal(HttpStatusCode.BadRequest, invalidResponse.StatusCode);
-        Assert.Equal("auth", JsonDocument.Parse(await invalidResponse.Content.ReadAsStringAsync()).RootElement.GetProperty("errors")[0].GetProperty("field").GetString());
+        Assert.Equal("connection", JsonDocument.Parse(await invalidResponse.Content.ReadAsStringAsync()).RootElement.GetProperty("errors")[0].GetProperty("field").GetString());
         using var valid = Request(body);
         Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(valid)).StatusCode);
         using var stale = Request(body);
         Assert.Equal(HttpStatusCode.Conflict, (await client.SendAsync(stale)).StatusCode);
-        Assert.Contains("new", File.ReadAllText(path));
+        Assert.Contains("\"database\":\"new\"", File.ReadAllText(path));
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class DashboardProfilesTests
         var response = await anonymous.SendAsync(rejected);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.DoesNotContain("secret marker", await response.Content.ReadAsStringAsync());
-        using var guarded = Request("{\"name\":\"p\",\"expectedRevision\":\"x\",\"profile\":{\"server\":\"s\",\"database\":\"d\",\"vars\":{},\"auth\":\"integrated\"}}");
+        using var guarded = Request("{\"name\":\"p\",\"expectedRevision\":\"x\",\"target\":{\"connection\":\"c1\",\"database\":\"d\"}}");
         var failure = await client.SendAsync(guarded);
         Assert.Equal(HttpStatusCode.InternalServerError, failure.StatusCode);
         Assert.DoesNotContain("secret marker", await failure.Content.ReadAsStringAsync());
@@ -80,10 +80,10 @@ public sealed class DashboardProfilesTests
     public async Task Profiles_report_inherited_policy_and_follow_global_changes()
     {
         using var home = new TempHome();
-        File.WriteAllText(TargetsPath(home), """
-            { "p": { "server": "s", "database": "d", "auth": "integrated", "vars": {}, "environment": "staging",
+        File.WriteAllText(TargetsPath(home), TestTargets.Document("""
+            { "staging/p": { "server": "s", "database": "d", "auth": "integrated",
               "mutations": { "writer": { "sameAsReader": true } } } }
-            """);
+            """));
         var config = Path.Combine(home.Path, "config.json");
         File.WriteAllText(config, """{ "mutations": { "defaultMode": "operator" } }""");
         await using var dashboard = await DashboardServerTests.StartAuthenticated(home);
@@ -92,6 +92,7 @@ public sealed class DashboardProfilesTests
         Assert.Equal("operator", profile.GetProperty("mutationMode").GetString());
         Assert.Equal(JsonValueKind.Null, profile.GetProperty("configuredMode").ValueKind);
         Assert.Equal("global", profile.GetProperty("modeSource").GetString());
+        Assert.Equal("operator", profile.GetProperty("inheritedMode").GetString());
         Assert.True(profile.GetProperty("writerConfigured").GetBoolean());
         File.WriteAllText(config, """{ "mutations": { "defaultMode": "yolo" } }""");
         profile = JsonDocument.Parse(await client.GetStringAsync("/api/profiles")).RootElement.GetProperty("profiles")[0];
@@ -103,14 +104,14 @@ public sealed class DashboardProfilesTests
     public async Task Profiles_list_names_templates_and_auth_metadata()
     {
         using var home = new TempHome();
-        File.WriteAllText(TargetsPath(home), """
+        File.WriteAllText(TargetsPath(home), TestTargets.Document("""
             {
-              "zeta": { "server": "localhost,1433", "database": "db", "auth": "integrated", "vars": {} },
-              "pg": { "engine": "postgres", "server": "pg.example", "database": "app_{env}", "auth": "sql",
+              "uat/zeta": { "server": "localhost,1433", "database": "db", "auth": "integrated", "protection": "guarded", "policy": { "maxConcurrency": 2 } },
+              "uat/pg/{country}": { "engine": "postgres", "server": "pg.example", "database": "app_{country}", "auth": "sql",
                       "sqlUser": "reader", "passwordEnvVar": "SQLH_TEST_PG_PASSWORD", "sslMode": "verify-full",
-                      "vars": { "env": "uat|test" } }
+                      "vars": { "country": "pl|ro" } }
             }
-            """);
+            """));
         await using var dashboard = await DashboardServerTests.StartAuthenticated(home);
         var (_, client) = dashboard;
 
@@ -120,13 +121,19 @@ public sealed class DashboardProfilesTests
         Assert.Equal(OperatingSystem.IsWindows(), body.GetProperty("editingSupported").GetBoolean());
         Assert.Equal(OperatingSystem.IsWindows() ? JsonValueKind.Null : JsonValueKind.String, body.GetProperty("editingUnavailableReason").ValueKind);
         var profiles = body.GetProperty("profiles").EnumerateArray().ToArray();
-        Assert.Equal(["pg", "zeta"], profiles.Select(p => p.GetProperty("name").GetString()));
+        Assert.Equal(["uat/pg/{country}", "uat/zeta"], profiles.Select(p => p.GetProperty("name").GetString()));
         Assert.Equal("postgres", profiles[0].GetProperty("engine").GetString());
-        Assert.Equal("app_{env}", profiles[0].GetProperty("database").GetString());
+        Assert.Equal("app_{country}", profiles[0].GetProperty("database").GetString());
         Assert.Equal("SQLH_TEST_PG_PASSWORD", profiles[0].GetProperty("passwordEnvVar").GetString());
-        Assert.Equal("env", profiles[0].GetProperty("vars")[0].GetProperty("name").GetString());
-        Assert.Equal("uat|test", profiles[0].GetProperty("vars")[0].GetProperty("rule").GetString());
-        Assert.Equal("sqlserver", profiles[1].GetProperty("engine").GetString());
+        Assert.Equal("country", profiles[0].GetProperty("vars")[0].GetProperty("name").GetString());
+        Assert.Equal("pl|ro", profiles[0].GetProperty("vars")[0].GetProperty("rule").GetString());
+        Assert.Equal("sqlserver", profiles[1].GetProperty("platform").GetString());
+        Assert.Equal("c1", profiles[1].GetProperty("connection").GetString());
+        Assert.Equal("guarded", profiles[1].GetProperty("protection").GetString());
+        Assert.Equal(["query", "snapshot", "watch", "mutation"], profiles[1].GetProperty("can").EnumerateArray().Select(item => item.GetString()!));
+        Assert.Equal(30, profiles[1].GetProperty("maxQueryTimeoutSeconds").GetInt32());
+        Assert.Equal(2, profiles[1].GetProperty("maxConcurrency").GetInt32());
+        Assert.Equal("never", profiles[1].GetProperty("inheritedMode").GetString());
     }
 
     [Theory]
@@ -138,9 +145,9 @@ public sealed class DashboardProfilesTests
     public async Task Profiles_report_the_effective_tls_label(string fields, string expected)
     {
         using var home = new TempHome();
-        File.WriteAllText(TargetsPath(home), $$"""
-            { "p": { {{fields}}, "server": "s", "database": "d", "auth": "sql", "sqlUser": "u", "passwordEnvVar": "SQLH_TEST_TLS_PW", "vars": {} } }
-            """);
+        File.WriteAllText(TargetsPath(home), TestTargets.Document($$"""
+            { "dev/p": { {{fields}}, "server": "s", "database": "d", "auth": "sql", "sqlUser": "u", "passwordEnvVar": "SQLH_TEST_TLS_PW" } }
+            """));
         await using var dashboard = await DashboardServerTests.StartAuthenticated(home);
         var (_, client) = dashboard;
 
@@ -154,11 +161,11 @@ public sealed class DashboardProfilesTests
     public async Task Profiles_expose_mutation_policy_without_writer_environment_values()
     {
         using var home = new TempHome();
-        File.WriteAllText(TargetsPath(home), """
-            { "p": { "server": "s", "database": "d", "auth": "integrated", "vars": {}, "environment": "staging",
+        File.WriteAllText(TargetsPath(home), TestTargets.Document("""
+            { "staging/p": { "server": "s", "database": "d", "auth": "integrated",
                      "mutations": { "mode": "yolo", "acknowledgeProductionYolo": true,
                                     "writer": { "sqlUser": "writer", "passwordEnvVar": "SQLH_WRITER_PASSWORD" } } } }
-            """);
+            """));
         await using var dashboard = await DashboardServerTests.StartAuthenticated(home);
         var (_, client) = dashboard;
 
@@ -169,7 +176,7 @@ public sealed class DashboardProfilesTests
         Assert.Equal("yolo", profile.GetProperty("mutationMode").GetString());
         Assert.Equal("separate", profile.GetProperty("mutationWriterKind").GetString());
         Assert.True(profile.GetProperty("acknowledgeProductionYolo").GetBoolean());
-        Assert.Equal("SQLH_WRITER_PASSWORD", profile.GetProperty("editableProfile").GetProperty("mutations").GetProperty("writer").GetProperty("passwordEnvVar").GetString());
+        Assert.Equal("SQLH_WRITER_PASSWORD", profile.GetProperty("editableTarget").GetProperty("policy").GetProperty("mutations").GetProperty("writer").GetProperty("passwordEnvVar").GetString());
     }
 
     [Fact]
@@ -180,9 +187,9 @@ public sealed class DashboardProfilesTests
         Environment.SetEnvironmentVariable(variable, "SQLH_PASSWORD_VALUE_MARKER");
         try
         {
-            File.WriteAllText(TargetsPath(home), $$"""
-                { "p": { "server": "s", "database": "d", "auth": "sql", "sqlUser": "u", "passwordEnvVar": "{{variable}}", "vars": {} } }
-                """);
+            File.WriteAllText(TargetsPath(home), TestTargets.Document($$"""
+                { "dev/p": { "server": "s", "database": "d", "auth": "sql", "sqlUser": "u", "passwordEnvVar": "{{variable}}" } }
+                """));
             await using var dashboard = await DashboardServerTests.StartAuthenticated(home);
             var (_, client) = dashboard;
 
@@ -198,14 +205,15 @@ public sealed class DashboardProfilesTests
     }
 
     [Fact]
-    public async Task Invalid_sibling_is_not_offered_for_editing()
+    public async Task Legacy_file_is_invalid_and_names_the_migrate_command()
     {
         using var home = new TempHome();
-        File.WriteAllText(TargetsPath(home), "{\"p\":{\"server\":\"s\",\"database\":\"d\",\"auth\":\"bogus\",\"vars\":{}}}");
+        File.WriteAllText(TargetsPath(home), "{\"p\":{\"server\":\"s\",\"database\":\"d\",\"auth\":\"integrated\",\"vars\":{}}}");
         await using var dashboard = await DashboardServerTests.StartAuthenticated(home);
         var (_, client) = dashboard;
         var response = JsonDocument.Parse(await client.GetStringAsync("/api/profiles")).RootElement;
         Assert.Equal("invalid", response.GetProperty("status").GetString());
+        Assert.Contains("sqlharness targets migrate", response.GetProperty("message").GetString(), StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, response.GetProperty("revision").ValueKind);
         Assert.Empty(response.GetProperty("profiles").EnumerateArray());
     }

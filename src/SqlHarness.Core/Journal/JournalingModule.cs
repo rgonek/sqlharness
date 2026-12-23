@@ -22,6 +22,7 @@ public sealed class JournalingModule : ISqlHarnessModule
     private readonly Func<string?>? _rootsJson;
     private readonly Func<CancellationToken, AgentCallMetadata?>? _callMetadata;
     private readonly DiagnosticsConfig _diagnostics;
+    private readonly Func<SqlTargetRequest, SqlTargetRequest>? _bindTarget;
 
     public JournalingModule(
         ISqlHarnessModule inner,
@@ -30,7 +31,8 @@ public sealed class JournalingModule : ISqlHarnessModule
         Func<CancellationToken, string?>? cancelReason = null,
         Func<string?>? rootsJson = null,
         Func<CancellationToken, AgentCallMetadata?>? callMetadata = null,
-        DiagnosticsConfig? diagnostics = null)
+        DiagnosticsConfig? diagnostics = null,
+        Func<SqlTargetRequest, SqlTargetRequest>? bindTarget = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         ArgumentNullException.ThrowIfNull(journal);
@@ -41,6 +43,7 @@ public sealed class JournalingModule : ISqlHarnessModule
         _rootsJson = rootsJson;
         _callMetadata = callMetadata;
         _diagnostics = diagnostics ?? new DiagnosticsConfig();
+        _bindTarget = bindTarget;
     }
 
     public Task<SqlHarnessOutcome> ExecuteAsync(SqlHarnessOperation operation, CancellationToken ct = default) =>
@@ -178,7 +181,7 @@ public sealed class JournalingModule : ISqlHarnessModule
             return null;
         try
         {
-            var start = OperationJournalDescriber.DescribeStart(operation);
+            var start = OperationJournalDescriber.DescribeStart(operation, _bindTarget);
             if (CallMetadata(ct) is { } agent)
                 start = start with { Agent = agent };
             var current = _rootsJson is null ? session : session with { RootsJson = Roots() };

@@ -21,7 +21,7 @@ public sealed class McpOperationAnnotationWiringTests
 
     private static IReadOnlyDictionary<string, TargetProfile> Profiles() => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
     {
-        ["profile"] = new("server.invalid", "db", new Dictionary<string, string>(), "integrated"),
+        ["test/profile"] = new("server.invalid", "db", new Dictionary<string, string>(), "integrated"),
     };
 
     private static SqlHarnessConfig EnabledConfig() => new()
@@ -32,11 +32,11 @@ public sealed class McpOperationAnnotationWiringTests
     [Fact]
     public async Task Fixed_scope_query_forwards_call_time_annotations()
     {
-        var scope = McpScope.Create(new McpServerOptions { Profile = "profile" }, Profiles());
+        var scope = McpTest.Scope(new McpServerOptions { Targets = ["test/profile"] }, Profiles());
         var module = new CaptureModule();
-        var handlers = new McpToolHandlers(scope, module, operationAnnotationsEnabled: true);
+        var handlers = McpTest.Handlers(scope, module, annotations: true);
 
-        await handlers.QueryAsync(null!, sql: "SELECT 1", label: "fixed label", keep: true);
+        await handlers.QueryAsync(null!, "test/profile", sql: "SELECT 1", label: "fixed label", keep: true);
 
         var query = Assert.IsType<SqlHarnessQueryOperation>(module.Operation);
         Assert.Equal("fixed label", query.AgentLabel);
@@ -47,12 +47,12 @@ public sealed class McpOperationAnnotationWiringTests
     [Fact]
     public async Task Request_scope_query_forwards_call_time_annotations()
     {
-        var process = McpProcessContext.Create(new McpServerOptions { RequestScope = true, AllowedProfiles = ["profile"] }, Profiles, config: EnabledConfig());
+        var process = McpProcessContext.Create(new McpServerOptions { Targets = ["test/profile"] }, Profiles, config: EnabledConfig());
         var module = new CaptureModule();
-        var handlers = new McpRequestToolHandlers(process, moduleFactory: _ => module);
+        var handlers = new McpToolHandlers(process, moduleFactory: _ => module);
 
-        await handlers.QueryAsync(null!, new McpRequestScopeArgument("profile", new Dictionary<string, string>()),
-            sql: "SELECT 1", label: "request label", keep: false);
+        await handlers.QueryAsync(null!, "test/profile",
+            "SELECT 1", label: "request label", keep: false);
 
         var query = Assert.IsType<SqlHarnessQueryOperation>(module.Operation);
         Assert.Equal("request label", query.AgentLabel);

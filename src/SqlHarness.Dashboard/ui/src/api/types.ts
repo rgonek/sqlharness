@@ -94,6 +94,7 @@ export type OperationSummary = {
   agentKeep: boolean
   ownerStarred: boolean
   ownerNote: string | null
+  environment?: string | null
 }
 export type OperationAnnotation = { agentLabel: string | null; agentKeep: boolean; ownerStarred: boolean; ownerNote: string | null }
 export type OperationAnnotationPatch = { starred?: boolean; note?: string | null }
@@ -579,23 +580,28 @@ export type MutationSettings = { defaultMode: "never" | "operator" | "yolo"; ver
 export type ExecutionSettings = {
   defaultTimeoutSeconds: number
 }
-export type Settings = { journal: JournalSettings; dashboard: DashboardSettings; compare: { requireContext: boolean }; diagnostics: DiagnosticsSettings; mutations: MutationSettings; connection: { timeoutSeconds: number }; execution: ExecutionSettings }
+/** maxPerConnection 0 = unlimited. */
+export type ConcurrencySettings = { maxPerConnection: number; queueSeconds: number }
+export type Settings = { journal: JournalSettings; dashboard: DashboardSettings; compare: { requireContext: boolean }; diagnostics: DiagnosticsSettings; mutations: MutationSettings; connection: { timeoutSeconds: number }; execution: ExecutionSettings; concurrency: ConcurrencySettings }
 export type SettingsFileStatus = "missing" | "valid" | "invalid"
 export type SettingsResponse = { status: SettingsFileStatus; path: string; settings: Settings }
 export type FieldError = { field: string; message: string }
 export type TranscriptCoverage = { agentKind: string; transport: string; exact: number; inferred: number; unassigned: number }
 export type TranscriptStatus = { enabled: boolean; matched: number; unmatched: number; readErrors: number; lastCycleAt: string | null; coverage?: TranscriptCoverage[] }
 
-export type TargetProfile = {
-  server: string; database: string; vars: Record<string, string>; auth: string
-  sqlUser?: string | null; passwordEnvVar?: string | null; trustServerCertificate?: boolean
-  engine?: string | null; sslMode?: string | null; rootCertificate?: string | null; environment?: string | null
-  mutations?: { mode?: string | null; writer?: { sqlUser?: string | null; passwordEnvVar?: string | null; sameAsReader?: boolean } | null; acknowledgeProductionYolo?: boolean } | null
+export type TargetMutations = { mode?: string | null; writer?: { sqlUser?: string | null; passwordEnvVar?: string | null; sameAsReader?: boolean } | null; acknowledgeProductionYolo?: boolean }
+export type TargetPolicy = {
+  mutations?: TargetMutations | null; maxQueryTimeoutSeconds?: number; maxOperationSeconds?: number; maxConcurrency?: number
+  allowedOperations?: string[]; deniedOperations?: string[]
 }
+/** One entry of targets in targets.json. */
+export type TargetDefinition = { connection: string; database: string; vars?: Record<string, string>; policy?: TargetPolicy }
 export type ProfileVariable = { name: string; rule: string }
 export type ProfileView = {
   name: string
+  platform: string
   engine: string
+  connection: string | null
   server: string
   database: string
   auth: string
@@ -607,11 +613,18 @@ export type ProfileView = {
   rootCertificate: string | null
   vars: ProfileVariable[]
   environment: string | null
+  protection: string
+  can: string[]
+  maxQueryTimeoutSeconds: number | null
+  maxOperationSeconds: number | null
+  maxConcurrency: number | null
   mutationMode: string
   mutationWriterKind: string | null
   acknowledgeProductionYolo: boolean
   configuredMode: string | null; effectiveMode: string; modeSource: string; writerConfigured: boolean; productionAcknowledgementRequired: boolean
-  editableProfile: TargetProfile | null
+  /** Mode in force when the target sets none: environment, protection class, then the global default. */
+  inheritedMode: string
+  editableTarget: TargetDefinition | null
 }
 export type ProfilesResponse = { status: "missing" | "valid" | "invalid"; profiles: ProfileView[]; message: string | null; revision: string | null; editingSupported: boolean; editingUnavailableReason: string | null }
 

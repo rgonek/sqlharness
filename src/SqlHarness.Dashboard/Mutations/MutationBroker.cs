@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 
 using SqlHarness.Core.Mutations;
+using SqlHarness.Core.Targets;
 
 namespace SqlHarness.Dashboard.Mutations;
 
@@ -44,7 +45,7 @@ internal sealed class MutationBroker
     private readonly Dictionary<string, PendingRequest> _pendingById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingRequest> _mcpHandles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _deniedDigests = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _executingProfiles = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _executingTargets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<MutationEventEnvelope> _events = new();
     private readonly Dictionary<MutationBrokerSubscription, Channel<MutationEventEnvelope>> _subscriptions = [];
     private long _eventSequence;
@@ -251,7 +252,7 @@ internal sealed class MutationBroker
                 Transition(pending, transition.Value);
                 if (transition == MutationState.Approved)
                 {
-                    busy = !_executingProfiles.Add(pending.Request.Profile);
+                    busy = !_executingTargets.Add(TargetKey(pending.Request));
                     if (!busy) pending.State = MutationState.Executing;
                 }
                 else if (transition == MutationState.Denied)
@@ -319,7 +320,7 @@ internal sealed class MutationBroker
             else
             {
                 approved = pending;
-                busy = !_executingProfiles.Add(pending.Request.Profile);
+                busy = !_executingTargets.Add(TargetKey(pending.Request));
                 if (!busy) pending.State = MutationState.Executing;
                 dispatchEvents = QueueEventUnderLock(new MutationRemoved(pending.View.RequestId, MutationState.Approved, pending.Channel));
             }
@@ -388,7 +389,7 @@ internal sealed class MutationBroker
             requestAborted.ThrowIfCancellationRequested();
             if (operationDeadline is { } deadline && time.GetUtcNow() >= deadline)
                 return Task.FromResult(Result(MutationStatus.Timeout));
-            if (!_executingProfiles.Add(request.Profile)) return Task.FromResult(Result(MutationStatus.Busy));
+            if (!_executingTargets.Add(TargetKey(request))) return Task.FromResult(Result(MutationStatus.Busy));
         }
         return RunExecutionAsync(request, requestId, MutationExecutionOrigin.Automatic, null);
     }
@@ -410,7 +411,7 @@ internal sealed class MutationBroker
         }
         finally
         {
-            lock (_gate) _executingProfiles.Remove(request.Profile);
+            lock (_gate) _executingTargets.Remove(TargetKey(request));
         }
 
         if (pending is not null)
@@ -503,6 +504,9 @@ internal sealed class MutationBroker
             }
         }
     }
+
+    /// <summary>One mutation runs at a time per target address, not per template.</summary>
+    private static string TargetKey(MutationRequest request) => TargetAddress.Format(request.Profile, request.Vars);
 
     private static void DisposePendingSignals(PendingRequest pending)
     {

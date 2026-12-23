@@ -14,6 +14,7 @@ using ModelContextProtocol.Server;
 using SqlHarness.Core;
 using SqlHarness.Core.Targets;
 using SqlHarness.Mcp.Tools;
+using SqlHarness.Tests;
 
 using Xunit.Abstractions;
 
@@ -29,7 +30,8 @@ namespace SqlHarness.Mcp.Tests;
 [Collection("McpScopeHome")]
 public sealed class McpToolSchemaTests : IDisposable
 {
-    private const string ProfileName = "mcp-t3-schema";
+    private const string ProfileName = "test/mcp-t3-schema/{tenant}";
+    private const string Target = "test/mcp-t3-schema/frozen";
     private const string SecretSql = "SELECT * FROM Secrets WHERE x = 's3cr3t-value-xyz'";
     private const string SecretValue = "p4ss-value-abc";
 
@@ -61,10 +63,10 @@ public sealed class McpToolSchemaTests : IDisposable
         _targetsFile = Path.Combine(_home, "targets.json");
         File.WriteAllText(
             _targetsFile,
-            "{\""
+            TestTargets.Document("{\""
             + ProfileName
             + "\": {\"server\": \"mcp-unreachable.invalid\", \"database\": \"reportdb\", "
-            + "\"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}}");
+            + "\"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}}"));
     }
 
     public void Dispose()
@@ -82,11 +84,10 @@ public sealed class McpToolSchemaTests : IDisposable
         }
     }
 
-    private McpScope Scope() => McpScope.Create(
+    private McpScope Scope() => McpTest.Scope(
         new McpServerOptions
         {
-            Profile = ProfileName,
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+            Targets = [Target],
         },
         ProfileStore.Load(_targetsFile));
 
@@ -99,9 +100,9 @@ public sealed class McpToolSchemaTests : IDisposable
 
         public McpClient Client { get; private set; } = null!;
 
-        public static async Task<ServedCatalog> CreateAsync(McpScope scope) => await CreateAsync(scope, scope.CreateModule());
+        public static async Task<ServedCatalog> CreateAsync(McpScope scope) => await CreateAsync(scope, McpTest.Module(scope));
         public static async Task<ServedCatalog> CreateAsync(McpScope scope, CompareConfig compareConfig) =>
-            await CreateAsync(scope, scope.CreateModule(compareConfig), compareConfig);
+            await CreateAsync(scope, McpTest.Module(scope, compareConfig), compareConfig);
         public static async Task<ServedCatalog> CreateAsync(McpScope scope, ISqlHarnessModule module)
             => await CreateAsync(scope, module, SqlHarnessConfig.Default.Compare);
         private static async Task<ServedCatalog> CreateAsync(McpScope scope, ISqlHarnessModule module, CompareConfig compareConfig)
@@ -112,7 +113,7 @@ public sealed class McpToolSchemaTests : IDisposable
                 ServerInfo = new Implementation { Name = McpHost.ServerName, Version = "t3-test" },
                 ProtocolVersion = McpHost.FallbackProtocolVersion,
             };
-            McpToolCatalog.Wire(serverOptions, scope, module, compareConfig: compareConfig);
+            McpTest.Wire(serverOptions, scope, module, compareConfig: compareConfig);
             var server = McpServer.Create(
                 new StreamServerTransport(
                     catalog._clientToServer.Reader.AsStream(),
@@ -196,7 +197,7 @@ public sealed class McpToolSchemaTests : IDisposable
             var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var clientToServer = new Pipe();
             var serverToClient = new Pipe();
-            var options = new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] };
+            var options = new McpServerOptions { Targets = [Target] };
             var log = new StringWriter();
             var serverTask = McpHost.RunAsync(options, clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), log,
                 () => scope.Profiles, cts.Token);
@@ -309,7 +310,7 @@ public sealed class McpToolSchemaTests : IDisposable
     public void Catalog_registers_exactly_the_9_spec_tools()
     {
         var scope = Scope();
-        var tools = McpToolCatalog.CreateTools(scope, scope.CreateModule());
+        var tools = McpTest.Tools(scope, McpTest.Module(scope));
         Assert.Equal(9, McpLimits.MaxToolsWithoutOperationAnnotations);
         Assert.Equal(McpLimits.MaxToolsWithoutOperationAnnotations, tools.Count);
         Assert.Equal(ExpectedTools, tools.Select(tool => tool.ProtocolTool.Name));
@@ -356,7 +357,7 @@ public sealed class McpToolSchemaTests : IDisposable
     {
         Assert.False(SqlHarnessConfig.Default.Journal.OperationAnnotations);
         var scope = Scope();
-        var offProcess = McpProcessContext.Create(new McpServerOptions { Profile = ProfileName, Vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
+        var offProcess = McpProcessContext.Create(new McpServerOptions { Targets = [Target] },
             () => scope.Profiles);
         await using var off = await ServedCatalog.CreateAsync(offProcess);
         var offTools = await off.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
@@ -380,7 +381,7 @@ public sealed class McpToolSchemaTests : IDisposable
         {
             Journal = JsonSerializer.Deserialize<JournalConfig>("{\"Enabled\":true,\"OperationAnnotations\":true}")!,
         };
-        var onProcess = McpProcessContext.Create(new McpServerOptions { Profile = ProfileName, Vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
+        var onProcess = McpProcessContext.Create(new McpServerOptions { Targets = [Target] },
             () => scope.Profiles, config: enabledConfig);
         await using var on = await ServedCatalog.CreateAsync(onProcess);
         var onTools = await on.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
@@ -423,8 +424,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var requestProcess = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
+            Targets = [Target],
         }, () => scope.Profiles, config: enabledConfig);
         await using var requestOn = await ServedCatalog.CreateAsync(requestProcess);
         var requestTools = await requestOn.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
@@ -437,6 +437,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var rejected = await off.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = "SELECT 1",
             ["label"] = "hidden when off",
         }, cancellationToken: CancellationToken.None);
@@ -446,10 +447,9 @@ public sealed class McpToolSchemaTests : IDisposable
     private static void AssertCapabilitiesContractDiscoverable(IEnumerable<McpClientTool> tools)
     {
         var description = tools.Single(tool => tool.Name == "sqlharness_capabilities").Description!;
-        Assert.Contains("connectionTimeoutSeconds", description, StringComparison.Ordinal);
-        Assert.Contains("max(requested cell limit, 2048)", description, StringComparison.Ordinal);
-        Assert.Contains("Location.Path uses the requested limit", description, StringComparison.Ordinal);
-        Assert.Contains("Tiny budgets keep error code/phase and count omissions", description, StringComparison.Ordinal);
+        Assert.StartsWith("Call first.", description, StringComparison.Ordinal);
+        foreach (var member in new[] { "targets", "environment", "protection", "limits", "mutationMode", "compareContext", "engineGuidance", "parameterTypes", "max(maxCellChars, 2048)" })
+            Assert.Contains(member, description, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -461,7 +461,7 @@ public sealed class McpToolSchemaTests : IDisposable
             Journal = JsonSerializer.Deserialize<JournalConfig>("{\"Enabled\":false,\"OperationAnnotations\":true}")!,
         };
         Assert.Throws<McpStartupException>(() => McpProcessContext.Create(
-            new McpServerOptions { Profile = ProfileName, Vars = new Dictionary<string, string> { ["tenant"] = "frozen" } }, () => scope.Profiles, config: config));
+            new McpServerOptions { Targets = [Target] }, () => scope.Profiles, config: config));
     }
 
     [Fact]
@@ -475,12 +475,14 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var watch = await served.Client.CallToolAsync("sqlharness_watch", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = "SELECT 1",
             ["untilUnchanged"] = 1,
             ["maxCellChars"] = 2048,
         }, cancellationToken: CancellationToken.None);
         var snapshot = await served.Client.CallToolAsync("sqlharness_snapshot", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["action"] = "diff",
             ["name"] = "sample",
             ["sql"] = "SELECT 1",
@@ -493,6 +495,7 @@ public sealed class McpToolSchemaTests : IDisposable
         }, cancellationToken: CancellationToken.None);
         var artifact = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "artifact1",
             ["section"] = "summary",
             ["cursor"] = 1,
@@ -500,6 +503,7 @@ public sealed class McpToolSchemaTests : IDisposable
         }, cancellationToken: CancellationToken.None);
         var rejected = await served.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = "SELECT 1",
             ["maxCellChars"] = 4097,
         }, cancellationToken: CancellationToken.None);
@@ -523,13 +527,12 @@ public sealed class McpToolSchemaTests : IDisposable
     }
 
     [Fact]
-    public async Task Request_scope_schema_is_required_only_on_the_target_tools()
+    public async Task Target_address_is_required_only_on_the_target_tools()
     {
         var scope = Scope();
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
+            Targets = [Target],
         }, () => scope.Profiles);
         await using var requestServed = await ServedCatalog.CreateAsync(process);
         var requestTools = await requestServed.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
@@ -557,10 +560,8 @@ public sealed class McpToolSchemaTests : IDisposable
             Assert.Contains("target", Required(requestSchemas[tool]));
             Assert.True(Properties(requestSchemas[tool]).TryGetProperty("target", out var scopeSchema), requestSchemas[tool].GetRawText());
             Assert.True(scopeSchema.TryGetProperty("type", out var scopeType), requestSchemas[tool].GetRawText());
-            Assert.Equal("object", scopeType.GetString());
-            Assert.Equal(new[] { "profile", "vars" }, scopeSchema.GetProperty("required").EnumerateArray().Select(value => value.GetString()).Order(StringComparer.Ordinal));
-            Assert.True(scopeSchema.GetProperty("properties").TryGetProperty("profile", out _));
-            Assert.True(scopeSchema.GetProperty("properties").TryGetProperty("vars", out _));
+            Assert.Equal("string", scopeType.GetString());
+            Assert.False(scopeSchema.TryGetProperty("enum", out _));
         }
         Assert.Contains("subject", Required(requestSchemas["sqlharness_compare"]));
         Assert.Contains("scope", Required(requestSchemas["sqlharness_compare"]));
@@ -581,30 +582,6 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.DoesNotContain("allowMutation", rawNames);
         Assert.DoesNotContain("approved", rawNames);
         Assert.DoesNotContain("confirmDatabase", rawNames);
-
-        await using var fixedServed = await ServedCatalog.CreateAsync(scope);
-        var fixedTools = await fixedServed.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
-        Assert.InRange(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(fixedTools.Select(tool => tool.ProtocolTool).ToArray())), 1, McpLimits.ToolsListRegressionTestBudgetBytes);
-        var fixedSchemas = fixedTools.ToDictionary(tool => tool.Name, ServedSchema, StringComparer.Ordinal);
-        foreach (var tool in targetTools)
-            Assert.DoesNotContain("target", Properties(fixedSchemas[tool]).EnumerateObject().Select(property => property.Name));
-        foreach (var tool in projectedTools)
-            Assert.True(Properties(fixedSchemas[tool]).TryGetProperty("maxCellChars", out _), $"{tool} must expose maxCellChars.");
-        var fixedArtifactProperties = Properties(fixedSchemas["sqlharness_artifact"]);
-        Assert.Equal(["summary", "metrics", "operators", "statements", "statement-summary", "matrix-cells", "plan"], EnumOf(fixedSchemas["sqlharness_artifact"], "section"));
-        Assert.True(fixedArtifactProperties.TryGetProperty("maxResultBytes", out var fixedArtifactBudget), fixedSchemas["sqlharness_artifact"].GetRawText());
-        Assert.Equal(McpLimits.MinCallToolResultBudgetBytes, fixedArtifactBudget.GetProperty("minimum").GetInt32());
-        Assert.Equal(McpLimits.MaxCallToolResultBudgetBytes, fixedArtifactBudget.GetProperty("maximum").GetInt32());
-        Assert.True(fixedArtifactProperties.TryGetProperty("pageSize", out var fixedArtifactPageSize), fixedSchemas["sqlharness_artifact"].GetRawText());
-        Assert.Equal(1, fixedArtifactPageSize.GetProperty("minimum").GetInt32());
-        Assert.Equal(512, fixedArtifactPageSize.GetProperty("maximum").GetInt32());
-        Assert.False(Properties(fixedSchemas["sqlharness_capabilities"]).TryGetProperty("maxCellChars", out _));
-        Assert.Contains("subject", Required(fixedSchemas["sqlharness_compare"]));
-        Assert.Contains("scope", Required(fixedSchemas["sqlharness_compare"]));
-        Assert.True(Properties(fixedSchemas["sqlharness_measure"]).TryGetProperty("subject", out _));
-        Assert.True(Properties(fixedSchemas["sqlharness_measure"]).TryGetProperty("scope", out _));
-        Assert.DoesNotContain("subject", Required(fixedSchemas["sqlharness_measure"]));
-        Assert.DoesNotContain("scope", Required(fixedSchemas["sqlharness_measure"]));
     }
 
     [Fact]
@@ -626,11 +603,10 @@ public sealed class McpToolSchemaTests : IDisposable
         const int statementCount = raisedPageSize + 1;
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            Profile = ProfileName,
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+            Targets = [Target],
             MaxResultBytes = 262144,
         }, () => ProfileStore.Load(_targetsFile));
-        var scope = process.FixedScope!;
+        var scope = process.ResolveScope(Target);
         Directory.CreateDirectory(SqlHarnessPaths.CompareDir);
         var statements = Enumerable.Range(0, statementCount).Select(ordinal => new ArtifactStatementMetric(
             "baseline", "synthetic-parameter-set-name-with-stable-source-identity-regression", null, ordinal, new string((char)('a' + ordinal % 26), 64), 1, 2, 1,
@@ -644,11 +620,13 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var defaultResult = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "large-statements",
             ["section"] = "statements",
         }, cancellationToken: CancellationToken.None);
         var raisedResult = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "large-statements",
             ["section"] = "statements",
             ["maxResultBytes"] = 131072,
@@ -689,6 +667,7 @@ public sealed class McpToolSchemaTests : IDisposable
             Assert.InRange(++pageCount, 2, statementCount);
             var nextPage = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
             {
+                ["target"] = Target,
                 ["id"] = "large-statements",
                 ["section"] = "statements",
                 ["cursor"] = next,
@@ -734,6 +713,7 @@ public sealed class McpToolSchemaTests : IDisposable
         compactCalls++;
         var first = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "compact-statement-summary",
             ["section"] = "statement-summary",
             ["pageSize"] = 2,
@@ -769,6 +749,7 @@ public sealed class McpToolSchemaTests : IDisposable
         compactCalls++;
         var second = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "compact-statement-summary",
             ["section"] = "statement-summary",
             ["cursor"] = 2,
@@ -785,6 +766,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var full = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "compact-statement-summary",
             ["section"] = "statements",
             ["pageSize"] = 2,
@@ -792,8 +774,9 @@ public sealed class McpToolSchemaTests : IDisposable
         }, cancellationToken: CancellationToken.None);
         var fullText = Assert.Single(full.Content.OfType<TextContentBlock>()).Text;
         const string frozenStatementsPage0 = """{"schemaVersion":3,"status":"success","result":{"artifactId":"compact-statement-summary","artifactKind":"compare","statements":[{"variant":"baseline","parameterSet":"set-\u754C\u0022\\","matrixCell":9,"statementOrdinal":4,"statementHash":"hash-\u754C","cpuTimeMilliseconds":null,"elapsedTimeMilliseconds":123,"degreeOfParallelism":null,"topOperators":[{"nodeId":1,"physicalOp":"Index Seek","object":"[dbo].[Sensitive]","index":"IX_Secret","estimatedRows":1,"actualRows":2,"executions":3}],"counterAttribution":"unavailable","hiddenWork":[],"limitations":[],"objectIoAvailability":"unavailable"},{"variant":"candidate","matrixCell":null,"statementOrdinal":0,"statementHash":"hash-two","cpuTimeMilliseconds":456,"elapsedTimeMilliseconds":null,"degreeOfParallelism":null,"topOperators":[],"counterAttribution":"unavailable","hiddenWork":[],"limitations":[],"objectIoAvailability":"unavailable"}],"omittedStatements":0,"planDiagnosticsAvailability":"unavailable","runPlanDiagnostics":[],"planDiagnosticCases":[],"statisticsIoScanCountAvailability":"unavailable","statisticsIoScanCountRuns":[],"omittedStatisticsIoScanCountRuns":0,"omittedRunPlanDiagnostics":0,"omittedPlanDiagnosticCases":0,"evidenceAvailability":"unavailable","continuation":2}}""";
-        const string statementsNextCall = ""","nextCall":{"tool":"sqlharness_artifact","arguments":{"id":"compact-statement-summary","section":"statements","cursor":2,"pageSize":2,"maxResultBytes":4096}}""";
-        Assert.Equal(frozenStatementsPage0[..^1] + statementsNextCall + "}", fullText);
+        const string statementsNextCall = ""","nextCall":{"tool":"sqlharness_artifact","arguments":{"id":"compact-statement-summary","section":"statements","cursor":2,"target":"test/mcp-t3-schema/frozen","pageSize":2,"maxResultBytes":4096}}""";
+        const string targetEcho = ""","target":{"address":"test/mcp-t3-schema/frozen","environment":"test","protection":"open","database":"reportdb"}}""";
+        Assert.StartsWith(frozenStatementsPage0[..^1] + statementsNextCall + targetEcho, fullText, StringComparison.Ordinal);
         var fullBytes = Encoding.UTF8.GetByteCount(fullText);
         var fullCalls = 1;
         Assert.InRange(fullBytes, 1, 4096);
@@ -811,6 +794,7 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Single(firstFullResult.GetProperty("statements")[0].GetProperty("topOperators").EnumerateArray());
         var fullSecond = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "compact-statement-summary",
             ["section"] = "statements",
             ["cursor"] = 2,
@@ -819,7 +803,7 @@ public sealed class McpToolSchemaTests : IDisposable
         }, cancellationToken: CancellationToken.None);
         var fullSecondText = Assert.Single(fullSecond.Content.OfType<TextContentBlock>()).Text;
         const string frozenStatementsPage1 = """{"schemaVersion":3,"status":"success","result":{"artifactId":"compact-statement-summary","artifactKind":"compare","statements":[{"variant":"candidate","parameterSet":"set-c","matrixCell":2,"statementOrdinal":1,"statementHash":"hash-three","cpuTimeMilliseconds":78,"elapsedTimeMilliseconds":90,"degreeOfParallelism":null,"topOperators":[],"counterAttribution":"unavailable","hiddenWork":[],"limitations":[],"objectIoAvailability":"unavailable"}],"omittedStatements":0,"planDiagnosticsAvailability":"unavailable","runPlanDiagnostics":[],"planDiagnosticCases":[],"statisticsIoScanCountAvailability":"unavailable","statisticsIoScanCountRuns":[],"omittedStatisticsIoScanCountRuns":0,"omittedRunPlanDiagnostics":0,"omittedPlanDiagnosticCases":0,"evidenceAvailability":"unavailable"}}""";
-        Assert.Equal(frozenStatementsPage1, fullSecondText);
+        Assert.StartsWith(frozenStatementsPage1[..^1] + targetEcho, fullSecondText, StringComparison.Ordinal);
         fullCalls++;
         fullBytes += Encoding.UTF8.GetByteCount(fullSecondText);
         Assert.InRange(Encoding.UTF8.GetByteCount(fullSecondText), 1, 4096);
@@ -835,9 +819,10 @@ public sealed class McpToolSchemaTests : IDisposable
         }, reconstructed);
         Assert.True(compactBytes < fullBytes, $"Compact retrieval {compactBytes} bytes must be smaller than full retrieval {fullBytes} bytes for this fixture.");
         var summaryNextCall = statementsNextCall.Replace("\"section\":\"statements\"", "\"section\":\"statement-summary\"", StringComparison.Ordinal);
-        Assert.EndsWith(summaryNextCall + "}", firstText, StringComparison.Ordinal);
-        Assert.Equal(816 + Encoding.UTF8.GetByteCount(summaryNextCall), compactBytes);
-        Assert.Equal(2019 + Encoding.UTF8.GetByteCount(statementsNextCall), fullBytes);
+        Assert.EndsWith(summaryNextCall + targetEcho, firstText, StringComparison.Ordinal);
+        var echoBytes = 2 * (Encoding.UTF8.GetByteCount(targetEcho) - 1);
+        Assert.Equal(816 + echoBytes + Encoding.UTF8.GetByteCount(summaryNextCall), compactBytes);
+        Assert.Equal(2019 + echoBytes + Encoding.UTF8.GetByteCount(statementsNextCall), fullBytes);
         Assert.Equal(2, compactCalls);
         Assert.Equal(2, fullCalls);
         _output.WriteLine($"complete statement retrieval: statement-summary={compactBytes} UTF-8 bytes / {compactCalls} calls; statements={fullBytes} UTF-8 bytes / {fullCalls} calls");
@@ -853,10 +838,11 @@ public sealed class McpToolSchemaTests : IDisposable
     public async Task Artifact_page_size_accepts_only_supported_windows(int? pageSize, string section, bool accepted)
     {
         var process = ArtifactProcess();
-        WriteStatementsArtifact("page-size-statements", process.FixedScope!.Owner, SyntheticArtifactStatements());
+        WriteStatementsArtifact("page-size-statements", process.ResolveScope(Target).Owner, SyntheticArtifactStatements());
         await using var served = await ServedCatalog.CreateAsync(process);
         var arguments = new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["id"] = "page-size-statements",
             ["section"] = section,
         };
@@ -883,13 +869,14 @@ public sealed class McpToolSchemaTests : IDisposable
     {
         var process = ArtifactProcess();
         WriteStatementsArtifact("foreign-statements",
-            new ArtifactOwner("other-profile", new Dictionary<string, string>(), "sqlserver", "other", "other"),
+            new ArtifactOwner("test/other", "sqlserver", "other", "other"),
             SyntheticArtifactStatements());
         await using var served = await ServedCatalog.CreateAsync(process);
         foreach (var id in new[] { "missing-artifact", "foreign-statements" })
         {
             var refused = await served.Client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
             {
+                ["target"] = Target,
                 ["id"] = id,
                 ["section"] = "plan",
                 ["variant"] = "secret-selector",
@@ -919,8 +906,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
     private McpProcessContext ArtifactProcess() => McpProcessContext.Create(new McpServerOptions
     {
-        Profile = ProfileName,
-        Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+        Targets = [Target],
         MaxResultBytes = 262144,
     }, () => ProfileStore.Load(_targetsFile));
 
@@ -946,8 +932,8 @@ public sealed class McpToolSchemaTests : IDisposable
         var scope = Scope();
         var onPolicy = new CompareConfig { RequireContext = true };
         var offPolicy = new CompareConfig { RequireContext = false };
-        var onProcess = McpProcessContext.Create(new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] }, () => scope.Profiles, onPolicy);
-        var offProcess = McpProcessContext.Create(new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] }, () => scope.Profiles, offPolicy);
+        var onProcess = McpProcessContext.Create(new McpServerOptions { Targets = [Target] }, () => scope.Profiles, new SqlHarnessConfig { Compare = onPolicy });
+        var offProcess = McpProcessContext.Create(new McpServerOptions { Targets = [Target] }, () => scope.Profiles, new SqlHarnessConfig { Compare = offPolicy });
         await using var onServed = await ServedCatalog.CreateAsync(onProcess);
         await using var offServed = await ServedCatalog.CreateAsync(offProcess);
         var onTools = await onServed.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
@@ -973,6 +959,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var hidden = await offServed.Client.CallToolAsync("sqlharness_compare", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["baseline"] = new { sql = "SELECT 1" },
             ["candidate"] = new { sql = "SELECT 1" },
             ["subject"] = "query",
@@ -982,6 +969,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var hiddenFixed = await fixedOffServed.Client.CallToolAsync("sqlharness_compare", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["baseline"] = new { sql = "SELECT 1" },
             ["candidate"] = new { sql = "SELECT 1" },
             ["subject"] = "query",
@@ -989,7 +977,7 @@ public sealed class McpToolSchemaTests : IDisposable
         }, cancellationToken: CancellationToken.None);
         Assert.True(hiddenFixed.IsError == true);
 
-        var target = new { profile = ProfileName, vars = new Dictionary<string, string> { ["tenant"] = "frozen" } };
+        var target = Target;
         var validContext = await onServed.Client.CallToolAsync("sqlharness_compare", new Dictionary<string, object?>
         {
             ["target"] = target,
@@ -1004,6 +992,7 @@ public sealed class McpToolSchemaTests : IDisposable
         var dml = new { sql = "DELETE dbo.Sample WHERE Id = 1;" };
         var measureRollback = await fixedOffServed.Client.CallToolAsync("sqlharness_measure", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["query"] = dml,
             ["rollbackDml"] = true,
             ["expectDatabase"] = "reportdb",
@@ -1026,6 +1015,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var oldScopeAlias = await offServed.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["scope"] = target,
             ["dryRun"] = true,
             ["sql"] = "SELECT 1",
@@ -1080,6 +1070,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var wrongScopeType = await onServed.Client.CallToolAsync("sqlharness_compare", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["baseline"] = new { sql = "SELECT 1" },
             ["candidate"] = new { sql = "SELECT 1" },
             ["subject"] = "query",
@@ -1111,7 +1102,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var result = await restartedHost.Client.CallToolAsync("sqlharness_compare", new Dictionary<string, object?>
         {
-            ["target"] = new { profile = ProfileName, vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
+            ["target"] = Target,
             ["baseline"] = new { sql = "SELECT 1" },
             ["candidate"] = new { sql = "SELECT 1" },
             ["dryRun"] = true,
@@ -1127,8 +1118,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var fixedProcess = McpProcessContext.Create(new McpServerOptions
         {
-            Profile = ProfileName,
-            Vars = new Dictionary<string, string> { ["tenant"] = "frozen" },
+            Targets = [Target],
         }, () => scope.Profiles, config: config);
         await using var fixedServed = await ServedCatalog.CreateAsync(fixedProcess);
         var fixedCapabilities = await fixedServed.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: CancellationToken.None);
@@ -1138,8 +1128,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var requestProcess = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
+            Targets = [Target],
         }, () => scope.Profiles, config: config);
         await using var requestServed = await ServedCatalog.CreateAsync(requestProcess);
         var requestCapabilities = await requestServed.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: CancellationToken.None);
@@ -1149,32 +1138,28 @@ public sealed class McpToolSchemaTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, 300, 900, 300, false)]
-    [InlineData(true, 300, 900, 300, true)]
-    [InlineData(false, 750, 900, 750, true)]
-    [InlineData(true, 750, 900, 750, false)]
-    [InlineData(false, 1200, 900, 900, false)]
-    [InlineData(true, 1200, 900, 900, true)]
+    [InlineData(300, 900, 300, false)]
+    [InlineData(300, 900, 300, true)]
+    [InlineData(750, 900, 750, true)]
+    [InlineData(750, 900, 750, false)]
+    [InlineData(1200, 900, 900, false)]
+    [InlineData(1200, 900, 900, true)]
     public async Task Read_only_timeout_matches_schema_capabilities_and_execution(
-        bool requestScope, int commandCeiling, int operationCeiling, int expectedCeiling, bool requireCompareContext)
+        int commandCeiling, int operationCeiling, int expectedCeiling, bool requireCompareContext)
     {
         const string sql = "SELECT 789 AS timeout_probe";
         const string candidate = "SELECT 789 AS candidate_probe";
-        var vars = new Dictionary<string, string> { ["tenant"] = "frozen" };
         var compareConfig = new CompareConfig { RequireContext = requireCompareContext };
-        var config = new SqlHarnessConfig { Execution = new ExecutionConfig { DefaultTimeoutSeconds = 47 } };
+        var config = new SqlHarnessConfig { Compare = compareConfig, Execution = new ExecutionConfig { DefaultTimeoutSeconds = 47 } };
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = requestScope,
-            Profile = requestScope ? string.Empty : ProfileName,
-            Vars = requestScope ? new Dictionary<string, string>() : vars,
-            AllowedProfiles = requestScope ? [ProfileName] : [],
+            Targets = [Target],
             MaxOperationSeconds = operationCeiling,
             MaxQueryTimeoutSeconds = commandCeiling,
-        }, () => Scope().Profiles, compareConfig, config);
+        }, () => Scope().Profiles, config);
         var sessions = new CoreSessionFactory(blockFirstSession: false);
         await using var served = await ServedCatalog.CreateAsync(process, scope =>
-            new SqlHarnessModule(sessions, scope.ProfileProvider, compareConfig: compareConfig,
+            new SqlHarnessModule(sessions, () => scope.Profiles, compareConfig: compareConfig,
                 maxQueryTimeoutSeconds: scope.MaxQueryTimeoutSeconds));
 
         var capabilities = await served.Client.CallToolAsync("sqlharness_capabilities", cancellationToken: CancellationToken.None);
@@ -1188,9 +1173,7 @@ public sealed class McpToolSchemaTests : IDisposable
             Assert.Equal(1, schema.GetProperty("minimum").GetInt32());
             Assert.Equal(expectedCeiling, schema.GetProperty("maximum").GetInt32());
 
-            var arguments = new Dictionary<string, object?>();
-            if (requestScope)
-                arguments["target"] = new { profile = ProfileName, vars };
+            var arguments = new Dictionary<string, object?> { ["target"] = Target };
 
             if (name == "sqlharness_query")
                 arguments["sql"] = sql;
@@ -1252,23 +1235,22 @@ public sealed class McpToolSchemaTests : IDisposable
         var scope = Scope();
         var error = Assert.Throws<McpStartupException>(() => McpProcessContext.Create(new McpServerOptions
         {
-            Profile = ProfileName,
+            Targets = [Target],
             MaxQueryTimeoutSeconds = ceiling,
         }, () => scope.Profiles));
         Assert.Contains("--max-query-timeout-seconds", error.Message);
     }
 
     [Fact]
-    public async Task Request_calls_resolve_each_supplied_scope_and_target_free_tools_need_none()
+    public async Task Calls_resolve_each_supplied_target_and_target_free_tools_need_none()
     {
         var scope = Scope();
         var profiles = scope.Profiles.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-        profiles["sample-b"] = new TargetProfile("mcp-b.invalid", "reportdb-b",
+        profiles["test/sample-b/{tenant}"] = new TargetProfile("mcp-b.invalid", "reportdb-b",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "^b$" }, "integrated");
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName, "sample-b"],
+            Targets = [Target, "test/sample-b/**"],
         }, () => profiles);
         await using var served = await ServedCatalog.CreateAsync(process);
 
@@ -1276,16 +1258,15 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.False(capabilities.IsError == true);
         var capabilityDocument = JsonDocument.Parse(Assert.Single(capabilities.Content.OfType<TextContentBlock>()).Text);
         var capability = capabilityDocument.RootElement.GetProperty("result");
-        Assert.Equal("request", capability.GetProperty("scopeMode").GetString());
         Assert.Equal(30, capability.GetProperty("connectionTimeoutSeconds").GetInt32());
-        Assert.Equal(new[] { ProfileName, "sample-b" }, capability.GetProperty("allowedProfiles").EnumerateArray().Select(value => value.GetString()));
-        Assert.DoesNotContain("frozen", capabilityDocument.RootElement.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(new[] { ProfileName, "test/sample-b/{tenant}" }, capability.GetProperty("targets").EnumerateArray().Select(value => value.GetProperty("template").GetString()));
+        Assert.DoesNotContain("reportdb", capabilityDocument.RootElement.GetRawText(), StringComparison.Ordinal);
 
         var valid = new Dictionary<string, object?>
         {
             ["dryRun"] = true,
             ["sql"] = "SELECT 1",
-            ["target"] = new { profile = ProfileName, vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
+            ["target"] = Target,
         };
         var first = await served.Client.CallToolAsync("sqlharness_query", valid, cancellationToken: CancellationToken.None);
         Assert.False(first.IsError == true);
@@ -1293,14 +1274,14 @@ public sealed class McpToolSchemaTests : IDisposable
         {
             ["dryRun"] = true,
             ["sql"] = "SELECT 1",
-            ["target"] = new { profile = "sample-b", vars = new Dictionary<string, string> { ["tenant"] = "b" } },
+            ["target"] = "test/sample-b/b",
         }, cancellationToken: CancellationToken.None);
         Assert.False(second.IsError == true);
         var wrongB = await served.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
             ["dryRun"] = true,
             ["sql"] = "SELECT 1",
-            ["target"] = new { profile = "sample-b", vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
+            ["target"] = "test/sample-b/frozen",
         }, cancellationToken: CancellationToken.None);
         Assert.Equal("error", ServedEnvelope(wrongB, "sqlharness_query").GetProperty("status").GetString());
         var malformedScope = new Dictionary<string, object?>
@@ -1315,14 +1296,14 @@ public sealed class McpToolSchemaTests : IDisposable
         var noScope = await served.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" }, cancellationToken: CancellationToken.None);
         Assert.True(noScope.IsError == true);
 
-        await using var fixedServed = await ServedCatalog.CreateAsync(scope);
-        var fixedWithScope = await fixedServed.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
+        var withUnknownArgument = await served.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["dryRun"] = true,
             ["sql"] = "SELECT 1",
-            ["scope"] = new { profile = ProfileName, vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
+            ["scope"] = Target,
         }, cancellationToken: CancellationToken.None);
-        Assert.True(fixedWithScope.IsError == true);
+        Assert.True(withUnknownArgument.IsError == true);
 
         var planXml = File.ReadAllText(McpStdioProcessHarness.FindRepositoryFile("tests", "SqlHarness.Tests", "Fixtures", "distiller-sample.sqlplan"));
         var plan = await served.Client.CallToolAsync("sqlharness_plan", new Dictionary<string, object?> { ["content"] = planXml }, cancellationToken: CancellationToken.None);
@@ -1374,11 +1355,10 @@ public sealed class McpToolSchemaTests : IDisposable
     private McpScope ScopeWithInputRoot()
     {
         Directory.CreateDirectory(Path.Combine(_home, "plan-inputs"));
-        return McpScope.Create(
+        return McpTest.Scope(
             new McpServerOptions
             {
-                Profile = ProfileName,
-                Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+                Targets = [Target],
                 InputRoots = [Path.Combine(_home, "plan-inputs")],
             },
             ProfileStore.Load(_targetsFile));
@@ -1391,8 +1371,7 @@ public sealed class McpToolSchemaTests : IDisposable
             return await ServedCatalog.CreateAsync(scope);
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
+            Targets = [Target],
             InputRoots = [Path.Combine(_home, "plan-inputs")],
         }, () => scope.Profiles);
         return await ServedCatalog.CreateAsync(process);
@@ -1523,154 +1502,121 @@ public sealed class McpToolSchemaTests : IDisposable
     }
 
     [Fact]
-    public async Task Plan_tool_schema_declares_include_text_defaulting_to_true_in_both_modes()
+    public async Task Plan_tool_schema_declares_include_text_defaulting_to_true()
     {
         var scope = ScopeWithInputRoot();
-        var process = McpProcessContext.Create(new McpServerOptions
+        await using var served = await ServedCatalog.CreateAsync(scope);
+        var tools = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
+        var plan = tools.Single(tool => tool.Name == "sqlharness_plan");
+        var include = Properties(ServedSchema(plan)).GetProperty("includeText");
+        Assert.Equal("boolean", include.GetProperty("type").GetString());
+        Assert.True(include.GetProperty("default").GetBoolean());
+        Assert.DoesNotContain("includeText", Required(ServedSchema(plan)));
+        Assert.Contains("includeText", plan.Description ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("bounded statement text and predicates", plan.Description ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("returns metadata only", plan.Description ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain("Sanitized projection only", plan.Description ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Cell_limit_argument_describes_error_diagnostic_floor()
+    {
+        var scope = ScopeWithInputRoot();
+        await using var served = await ServedCatalog.CreateAsync(scope);
+        var tools = await ServedToolsAsync(served);
+        var toolsListBytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(tools));
+        _output.WriteLine($"tools/list: {toolsListBytes} UTF-8 bytes of {McpLimits.ToolsListRegressionTestBudgetBytes} regression-test ceiling.");
+        Assert.InRange(toolsListBytes, 1, McpLimits.ToolsListRegressionTestBudgetBytes);
+        var capabilities = ToolDescription(tools, "sqlharness_capabilities");
+        Assert.Contains("Error message and hint keep up to max(maxCellChars, 2048) characters", capabilities, StringComparison.Ordinal);
+        foreach (var tool in ExpectedTools.Where(name => name != "sqlharness_capabilities"))
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
-        }, () => scope.Profiles);
-        await using var fixedServed = await ServedCatalog.CreateAsync(scope);
-        await using var requestServed = await ServedCatalog.CreateAsync(process);
-        foreach (var served in new[] { fixedServed, requestServed })
-        {
-            var tools = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
-            var plan = tools.Single(tool => tool.Name == "sqlharness_plan");
-            var include = Properties(ServedSchema(plan)).GetProperty("includeText");
-            Assert.Equal("boolean", include.GetProperty("type").GetString());
-            Assert.True(include.GetProperty("default").GetBoolean());
-            Assert.DoesNotContain("includeText", Required(ServedSchema(plan)));
-            Assert.Contains("includeText", plan.Description ?? string.Empty, StringComparison.Ordinal);
-            Assert.Contains("bounded statement text and predicates", plan.Description ?? string.Empty, StringComparison.Ordinal);
-            Assert.Contains("returns metadata only", plan.Description ?? string.Empty, StringComparison.Ordinal);
-            Assert.DoesNotContain("Sanitized projection only", plan.Description ?? string.Empty, StringComparison.Ordinal);
+            var description = ArgumentDescription(tools, tool, "maxCellChars");
+            Assert.Equal(McpToolCatalog.CellCharactersDescription, description);
+            Assert.Contains("0..4096", description, StringComparison.Ordinal);
+            Assert.Contains("default 2048", description, StringComparison.Ordinal);
         }
     }
 
     [Fact]
-    public async Task Cell_limit_argument_describes_error_diagnostic_floor_in_both_modes()
+    public async Task Tools_list_explains_optimization_evidence_semantics()
     {
         var scope = ScopeWithInputRoot();
-        var process = McpProcessContext.Create(new McpServerOptions
-        {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
-        }, () => scope.Profiles);
-        await using var fixedServed = await ServedCatalog.CreateAsync(scope);
-        await using var requestServed = await ServedCatalog.CreateAsync(process);
+        await using var served = await ServedCatalog.CreateAsync(scope);
+        var tools = await ServedToolsAsync(served);
+        var query = ToolDescription(tools, "sqlharness_query");
+        var measure = ToolDescription(tools, "sqlharness_measure");
+        var compare = ToolDescription(tools, "sqlharness_compare");
+        var watch = ToolDescription(tools, "sqlharness_watch");
+        var plan = ToolDescription(tools, "sqlharness_plan");
+        var artifact = ToolDescription(tools, "sqlharness_artifact");
+        var artifactSection = ArgumentDescription(tools, "sqlharness_artifact", "section");
+        var artifactCursor = ArgumentDescription(tools, "sqlharness_artifact", "cursor");
+        var artifactVariant = ArgumentDescription(tools, "sqlharness_artifact", "variant");
+        var artifactStatement = ArgumentDescription(tools, "sqlharness_artifact", "statement");
+        var artifactParameterSet = ArgumentDescription(tools, "sqlharness_artifact", "parameterSet");
+        var artifactRepetition = ArgumentDescription(tools, "sqlharness_artifact", "repetition");
+        var artifactPageSize = ArgumentDescription(tools, "sqlharness_artifact", "pageSize");
 
-        foreach (var (mode, served) in new[] { ("fixed", fixedServed), ("request", requestServed) })
-        {
-            var tools = await ServedToolsAsync(served);
-            var toolsListBytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(tools));
-            _output.WriteLine($"{mode} tools/list: {toolsListBytes} UTF-8 bytes of {McpLimits.ToolsListRegressionTestBudgetBytes} regression-test ceiling.");
-            Assert.InRange(toolsListBytes, 1, McpLimits.ToolsListRegressionTestBudgetBytes);
-            var capabilities = ToolDescription(tools, "sqlharness_capabilities");
-            Assert.Contains("After redaction, Message/Hint use max(requested cell limit, 2048)", capabilities, StringComparison.Ordinal);
-            Assert.Contains("capped at 4096 chars and response bytes", capabilities, StringComparison.Ordinal);
-            Assert.Contains("Location.Path uses the requested limit", capabilities, StringComparison.Ordinal);
-            Assert.Contains("Tiny budgets keep error code/phase and count omissions", capabilities, StringComparison.Ordinal);
-            foreach (var tool in ExpectedTools.Where(name => name != "sqlharness_capabilities"))
-            {
-                var description = ArgumentDescription(tools, tool, "maxCellChars");
-                Assert.Equal(McpToolCatalog.CellCharactersDescription, description);
-                Assert.Contains("0..4096", description, StringComparison.Ordinal);
-                Assert.Contains("default 2048", description, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    [Fact]
-    public async Task Tools_list_explains_optimization_evidence_semantics_in_both_modes()
-    {
-        var scope = ScopeWithInputRoot();
-        var process = McpProcessContext.Create(new McpServerOptions
-        {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
-        }, () => scope.Profiles);
-        await using var fixedServed = await ServedCatalog.CreateAsync(scope);
-        await using var requestServed = await ServedCatalog.CreateAsync(process);
-
-        foreach (var served in new[] { fixedServed, requestServed })
-        {
-            var tools = await ServedToolsAsync(served);
-            var query = ToolDescription(tools, "sqlharness_query");
-            var measure = ToolDescription(tools, "sqlharness_measure");
-            var compare = ToolDescription(tools, "sqlharness_compare");
-            var watch = ToolDescription(tools, "sqlharness_watch");
-            var plan = ToolDescription(tools, "sqlharness_plan");
-            var artifact = ToolDescription(tools, "sqlharness_artifact");
-            var artifactSection = ArgumentDescription(tools, "sqlharness_artifact", "section");
-            var artifactCursor = ArgumentDescription(tools, "sqlharness_artifact", "cursor");
-            var artifactVariant = ArgumentDescription(tools, "sqlharness_artifact", "variant");
-            var artifactStatement = ArgumentDescription(tools, "sqlharness_artifact", "statement");
-            var artifactParameterSet = ArgumentDescription(tools, "sqlharness_artifact", "parameterSet");
-            var artifactRepetition = ArgumentDescription(tools, "sqlharness_artifact", "repetition");
-            var artifactPageSize = ArgumentDescription(tools, "sqlharness_artifact", "pageSize");
-
-            Assert.Contains("not benchmark evidence", query, StringComparison.Ordinal);
-            Assert.Contains("estimated", query, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("actualRows", query, StringComparison.Ordinal);
-            Assert.Contains("executions", query, StringComparison.Ordinal);
-            Assert.Contains("validation: passed", query, StringComparison.Ordinal);
-            Assert.Contains("execution: not-run", query, StringComparison.Ordinal);
-            Assert.Contains("Measure repeats. Optimization: subject+textual scope, independent of compare.requireContext", measure, StringComparison.Ordinal);
-            Assert.Contains("Ordered sets: isolated sessions/setup", measure, StringComparison.Ordinal);
-            Assert.Contains("sessions/setup", measure, StringComparison.Ordinal);
-            Assert.Contains("failure stops, completed sets retained", measure, StringComparison.Ordinal);
-            Assert.Contains("Stability: per-set", measure, StringComparison.Ordinal);
-            Assert.Contains("not cross-set equivalence", measure, StringComparison.Ordinal);
-            Assert.Contains("TVP/list: no valueHash", measure, StringComparison.Ordinal);
-            Assert.Contains("low-entropy excluded from unkeyed hashes", measure, StringComparison.Ordinal);
-            Assert.Contains("statementEvidence: per-case collected counters, not total cost", measure, StringComparison.Ordinal);
-            Assert.Contains("Exact repetitions/row limits: section=statements", measure, StringComparison.Ordinal);
-            Assert.Contains("Optional saved diagnostics", measure, StringComparison.Ordinal);
-            Assert.Contains("no diagnostic read is required for every optimization", measure, StringComparison.Ordinal);
-            Assert.Contains("subject/scope follow frozen compare.requireContext", compare, StringComparison.Ordinal);
-            Assert.Contains("request target selects DB", compare, StringComparison.Ordinal);
-            Assert.Contains("Session/setup per set; failure stops, completed cells retained", compare, StringComparison.Ordinal);
-            Assert.Contains("Verdict/reasons, not exitCode", compare, StringComparison.Ordinal);
-            Assert.Contains("pass=no policy elapsed regression, not improvement", compare, StringComparison.Ordinal);
-            Assert.Contains("Equivalence follows selected order/duplicates/nullability, not domain equivalence", compare, StringComparison.Ordinal);
-            Assert.Contains("Dry-run validates only; execution not run; reports setup/baseline/candidate classifications", compare, StringComparison.Ordinal);
-            Assert.Contains("baseline/candidate classifications", compare, StringComparison.Ordinal);
-            Assert.Contains("statementEvidence: counters per variant/set/cell, not total cost", compare, StringComparison.Ordinal);
-            Assert.Contains("Exact repetitions/row limits: section=statements", compare, StringComparison.Ordinal);
-            Assert.Contains("Optional saved diagnostics", compare, StringComparison.Ordinal);
-            Assert.Contains("no diagnostic read is required for every optimization", compare, StringComparison.Ordinal);
-            Assert.Contains("no continuation", watch, StringComparison.Ordinal);
-            Assert.Contains("projection omissions", watch, StringComparison.Ordinal);
-            Assert.Contains("omittedChildCount", plan, StringComparison.Ordinal);
-            Assert.Contains("omittedSubtreeCount", plan, StringComparison.Ordinal);
-            Assert.Contains("Saved artifact", artifact, StringComparison.Ordinal);
-            Assert.Contains("exact source identities", artifact, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("continuation", artifact, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("planDiagnostics", artifactSection, StringComparison.Ordinal);
-            Assert.Contains("planQueryOrdinal", artifactSection, StringComparison.Ordinal);
-            Assert.Contains("lobLogicalReads", artifactSection, StringComparison.Ordinal);
-            Assert.Contains("STATISTICS IO ScanCount", artifactSection, StringComparison.Ordinal);
-            Assert.Contains("Showplan ActualScans", artifactSection, StringComparison.Ordinal);
-            Assert.Contains("zero-based", artifactCursor, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("continuation", artifactCursor, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("measure/set=query", artifactVariant, StringComparison.Ordinal);
-            Assert.Contains("baseline", artifactVariant, StringComparison.Ordinal);
-            Assert.Contains("candidate", artifactVariant, StringComparison.Ordinal);
-            Assert.Contains("zero-based", artifactStatement, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("plan", artifactStatement, StringComparison.Ordinal);
-            Assert.Contains("parameter-set", artifactParameterSet, StringComparison.Ordinal);
-            Assert.Contains("plan", artifactParameterSet, StringComparison.Ordinal);
-            Assert.Contains("plan", artifactRepetition, StringComparison.Ordinal);
-            Assert.Contains("last", artifactRepetition, StringComparison.Ordinal);
-            Assert.Contains("matrix-cells", artifactPageSize, StringComparison.Ordinal);
-            Assert.Contains("32", artifactPageSize, StringComparison.Ordinal);
-            Assert.Contains("statements", artifactPageSize, StringComparison.Ordinal);
-            Assert.Contains("128", artifactPageSize, StringComparison.Ordinal);
-            Assert.Contains("512", artifactPageSize, StringComparison.Ordinal);
-            Assert.Contains("byte budget", artifactPageSize, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("fewer", artifactPageSize, StringComparison.OrdinalIgnoreCase);
-        }
+        Assert.Contains("not benchmark evidence", query, StringComparison.Ordinal);
+        Assert.Contains("estimated", query, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("actualRows", query, StringComparison.Ordinal);
+        Assert.Contains("executions", query, StringComparison.Ordinal);
+        Assert.Contains("validation: passed", query, StringComparison.Ordinal);
+        Assert.Contains("execution: not-run", query, StringComparison.Ordinal);
+        Assert.Contains("Measure repeats. Optimization: subject+textual scope, independent of compare.requireContext", measure, StringComparison.Ordinal);
+        Assert.Contains("Ordered sets: isolated sessions/setup", measure, StringComparison.Ordinal);
+        Assert.Contains("sessions/setup", measure, StringComparison.Ordinal);
+        Assert.Contains("failure stops, completed sets retained", measure, StringComparison.Ordinal);
+        Assert.Contains("Stability: per-set", measure, StringComparison.Ordinal);
+        Assert.Contains("not cross-set equivalence", measure, StringComparison.Ordinal);
+        Assert.Contains("TVP/list: no valueHash", measure, StringComparison.Ordinal);
+        Assert.Contains("low-entropy excluded from unkeyed hashes", measure, StringComparison.Ordinal);
+        Assert.Contains("statementEvidence: per-case collected counters, not total cost", measure, StringComparison.Ordinal);
+        Assert.Contains("Exact repetitions/row limits: section=statements", measure, StringComparison.Ordinal);
+        Assert.Contains("Optional saved diagnostics", measure, StringComparison.Ordinal);
+        Assert.Contains("no diagnostic read is required for every optimization", measure, StringComparison.Ordinal);
+        Assert.Contains("subject/scope follow frozen compare.requireContext", compare, StringComparison.Ordinal);
+        Assert.Contains("Session/setup per set; failure stops, completed cells retained", compare, StringComparison.Ordinal);
+        Assert.Contains("Verdict/reasons, not exitCode", compare, StringComparison.Ordinal);
+        Assert.Contains("pass=no policy elapsed regression, not improvement", compare, StringComparison.Ordinal);
+        Assert.Contains("Equivalence follows selected order/duplicates/nullability, not domain equivalence", compare, StringComparison.Ordinal);
+        Assert.Contains("Dry-run validates only; execution not run; reports setup/baseline/candidate classifications", compare, StringComparison.Ordinal);
+        Assert.Contains("baseline/candidate classifications", compare, StringComparison.Ordinal);
+        Assert.Contains("statementEvidence: counters per variant/set/cell, not total cost", compare, StringComparison.Ordinal);
+        Assert.Contains("Exact repetitions/row limits: section=statements", compare, StringComparison.Ordinal);
+        Assert.Contains("Optional saved diagnostics", compare, StringComparison.Ordinal);
+        Assert.Contains("no diagnostic read is required for every optimization", compare, StringComparison.Ordinal);
+        Assert.Contains("no continuation", watch, StringComparison.Ordinal);
+        Assert.Contains("projection omissions", watch, StringComparison.Ordinal);
+        Assert.Contains("omittedChildCount", plan, StringComparison.Ordinal);
+        Assert.Contains("omittedSubtreeCount", plan, StringComparison.Ordinal);
+        Assert.Contains("Saved artifact", artifact, StringComparison.Ordinal);
+        Assert.Contains("exact source identities", artifact, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("continuation", artifact, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("planDiagnostics", artifactSection, StringComparison.Ordinal);
+        Assert.Contains("planQueryOrdinal", artifactSection, StringComparison.Ordinal);
+        Assert.Contains("lobLogicalReads", artifactSection, StringComparison.Ordinal);
+        Assert.Contains("STATISTICS IO ScanCount", artifactSection, StringComparison.Ordinal);
+        Assert.Contains("Showplan ActualScans", artifactSection, StringComparison.Ordinal);
+        Assert.Contains("zero-based", artifactCursor, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("continuation", artifactCursor, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("measure/set=query", artifactVariant, StringComparison.Ordinal);
+        Assert.Contains("baseline", artifactVariant, StringComparison.Ordinal);
+        Assert.Contains("candidate", artifactVariant, StringComparison.Ordinal);
+        Assert.Contains("zero-based", artifactStatement, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("plan", artifactStatement, StringComparison.Ordinal);
+        Assert.Contains("parameter-set", artifactParameterSet, StringComparison.Ordinal);
+        Assert.Contains("plan", artifactParameterSet, StringComparison.Ordinal);
+        Assert.Contains("plan", artifactRepetition, StringComparison.Ordinal);
+        Assert.Contains("last", artifactRepetition, StringComparison.Ordinal);
+        Assert.Contains("matrix-cells", artifactPageSize, StringComparison.Ordinal);
+        Assert.Contains("32", artifactPageSize, StringComparison.Ordinal);
+        Assert.Contains("statements", artifactPageSize, StringComparison.Ordinal);
+        Assert.Contains("128", artifactPageSize, StringComparison.Ordinal);
+        Assert.Contains("512", artifactPageSize, StringComparison.Ordinal);
+        Assert.Contains("byte budget", artifactPageSize, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("fewer", artifactPageSize, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -1702,51 +1648,39 @@ public sealed class McpToolSchemaTests : IDisposable
     }
 
     [Fact]
-    public async Task Query_result_set_selector_schema_and_description_match_in_fixed_and_request_modes()
+    public async Task Query_result_set_selector_schema_and_description_match()
     {
-        await using var fixedServed = await ServedCatalog.CreateAsync(Scope());
-        await using var requestServed = await ServedCatalog.CreateAsync(RequestProcess());
-        foreach (var served in new[] { fixedServed, requestServed })
-        {
-            var tools = await ServedToolsAsync(served);
-            var query = Assert.Single(tools, tool => tool.Name == "sqlharness_query");
-            var selector = Properties(query.InputSchema).GetProperty("resultSetOrdinals");
-            Assert.Equal(JsonValueKind.Null, selector.GetProperty("default").ValueKind);
-            Assert.Equal(64, selector.GetProperty("maxItems").GetInt32());
-            Assert.Equal("integer", selector.GetProperty("items").GetProperty("type").GetString());
-            Assert.Equal(0, selector.GetProperty("items").GetProperty("minimum").GetInt32());
-            Assert.False(selector.TryGetProperty("minimum", out _));
-            Assert.Contains("max 64", selector.GetProperty("description").GetString(), StringComparison.Ordinal);
-            Assert.Contains("null preserves output", query.Description, StringComparison.Ordinal);
-            Assert.Contains("source order", query.Description, StringComparison.Ordinal);
-            var capabilities = Assert.Single(tools, tool => tool.Name == "sqlharness_capabilities");
-            Assert.Contains("resultSetOrdinals", capabilities.Description, StringComparison.Ordinal);
-        }
+        await using var served = await ServedCatalog.CreateAsync(Scope());
+        var tools = await ServedToolsAsync(served);
+        var query = Assert.Single(tools, tool => tool.Name == "sqlharness_query");
+        var selector = Properties(query.InputSchema).GetProperty("resultSetOrdinals");
+        Assert.Equal(JsonValueKind.Null, selector.GetProperty("default").ValueKind);
+        Assert.Equal(64, selector.GetProperty("maxItems").GetInt32());
+        Assert.Equal("integer", selector.GetProperty("items").GetProperty("type").GetString());
+        Assert.Equal(0, selector.GetProperty("items").GetProperty("minimum").GetInt32());
+        Assert.False(selector.TryGetProperty("minimum", out _));
+        Assert.Contains("max 64", selector.GetProperty("description").GetString(), StringComparison.Ordinal);
+        Assert.Contains("null preserves output", query.Description, StringComparison.Ordinal);
+        Assert.Contains("source order", query.Description, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Query_dry_run_accepts_valid_result_set_selectors_in_fixed_and_request_modes_without_database_connections()
+    public async Task Query_dry_run_accepts_valid_result_set_selectors_without_database_connections()
     {
-        await using var fixedServed = await ServedCatalog.CreateAsync(Scope());
-        await using var requestServed = await ServedCatalog.CreateAsync(RequestProcess());
-        var target = new { profile = ProfileName, vars = new Dictionary<string, string> { ["tenant"] = "frozen" } };
-        foreach (var (served, requestTarget) in new[] { (fixedServed, (object?)null), (requestServed, target) })
+        await using var served = await ServedCatalog.CreateAsync(Scope());
+        foreach (var ordinals in new[] { Array.Empty<int>(), new[] { 0 } })
         {
-            foreach (var ordinals in new[] { Array.Empty<int>(), new[] { 0 } })
+            var arguments = new Dictionary<string, object?>
             {
-                var arguments = new Dictionary<string, object?>
-                {
-                    ["sql"] = "SELECT 1",
-                    ["dryRun"] = true,
-                    ["resultSetOrdinals"] = ordinals,
-                };
-                if (requestTarget is not null)
-                    arguments["target"] = requestTarget;
-                var result = await served.Client.CallToolAsync("sqlharness_query", arguments, cancellationToken: CancellationToken.None);
+                ["target"] = Target,
+                ["sql"] = "SELECT 1",
+                ["dryRun"] = true,
+                ["resultSetOrdinals"] = ordinals,
+            };
+            var result = await served.Client.CallToolAsync("sqlharness_query", arguments, cancellationToken: CancellationToken.None);
 
-                Assert.False(result.IsError == true, string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text)));
-                Assert.Equal("success", ServedEnvelope(result, "sqlharness_query").GetProperty("status").GetString());
-            }
+            Assert.False(result.IsError == true, string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text)));
+            Assert.Equal("success", ServedEnvelope(result, "sqlharness_query").GetProperty("status").GetString());
         }
     }
 
@@ -1755,6 +1689,7 @@ public sealed class McpToolSchemaTests : IDisposable
     {
         var queryArguments = new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = "SELECT 1",
             ["resultSetOrdinals"] = new[] { 0 },
         };
@@ -1789,6 +1724,7 @@ public sealed class McpToolSchemaTests : IDisposable
         {
             var result = await zeroSets.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
             {
+                ["target"] = Target,
                 ["sql"] = "SELECT 1",
                 ["resultSetOrdinals"] = Array.Empty<int>(),
             }, cancellationToken: CancellationToken.None);
@@ -1813,6 +1749,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var result = await served.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = "SELECT 1",
             ["resultSetOrdinals"] = new[] { 0 },
         }, cancellationToken: CancellationToken.None);
@@ -1847,6 +1784,7 @@ public sealed class McpToolSchemaTests : IDisposable
 
         var result = await served.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = "SELECT 1",
             ["resultSetOrdinals"] = new[] { 1 },
         }, cancellationToken: CancellationToken.None);
@@ -1887,6 +1825,7 @@ public sealed class McpToolSchemaTests : IDisposable
             Scope(), new CannedModule(new SqlHarnessOutcome(SqlHarnessExitCode.Success, report, null)));
         var result = await served.Client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = "SELECT 1",
             ["resultSetOrdinals"] = new[] { 0 },
             ["maxResultBytes"] = McpLimits.MinCallToolResultBudgetBytes,
@@ -1943,12 +1882,12 @@ public sealed class McpToolSchemaTests : IDisposable
         var schemas = await ServedSchemasAsync(Scope());
 
         var query = schemas["sqlharness_query"];
-        Assert.Empty(Required(query));
+        Assert.Equal(["target"], Required(query));
         Assert.True(Properties(query).GetProperty("timeout").GetProperty("default").ValueKind is JsonValueKind.Null or JsonValueKind.Undefined);
         Assert.Equal(50, Properties(query).GetProperty("maxRows").GetProperty("default").GetInt32());
 
         var measure = schemas["sqlharness_measure"];
-        Assert.Equal(["query"], Required(measure));
+        Assert.Equal(["query", "target"], Required(measure).Order(StringComparer.Ordinal));
         Assert.True(Properties(measure).TryGetProperty("subject", out _));
         Assert.True(Properties(measure).TryGetProperty("scope", out _));
         foreach (var tool in new[] { measure, schemas["sqlharness_compare"] })
@@ -1962,7 +1901,7 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Equal(5, Properties(measure).GetProperty("repeat").GetProperty("default").GetInt32());
 
         var compare = schemas["sqlharness_compare"];
-        Assert.Equal(["baseline", "candidate", "scope", "subject"], Required(compare).Order().ToArray());
+        Assert.Equal(["baseline", "candidate", "scope", "subject", "target"], Required(compare).Order().ToArray());
         Assert.Equal(["ordered", "multiset", "set", "off"], EnumOf(compare, "compareResults"));
         Assert.Equal("ordered", Properties(compare).GetProperty("compareResults").GetProperty("default").GetString());
         Assert.Equal("boolean", Properties(compare).GetProperty("compareNullability").GetProperty("type").GetString());
@@ -1971,12 +1910,12 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Equal(["name", "type", "values"], matrix.GetProperty("required").EnumerateArray().Select(item => item.GetString()!).Order().ToArray());
 
         var watch = schemas["sqlharness_watch"];
-        Assert.Empty(Required(watch));
+        Assert.Equal(["target"], Required(watch));
         Assert.True(Properties(watch).TryGetProperty("until", out _));
         Assert.True(Properties(watch).TryGetProperty("untilUnchanged", out _));
 
         var snapshot = schemas["sqlharness_snapshot"];
-        Assert.Equal(["action", "name"], Required(snapshot).Order().ToArray());
+        Assert.Equal(["action", "name", "target"], Required(snapshot).Order().ToArray());
         Assert.Equal(["capture", "diff"], EnumOf(snapshot, "action"));
         Assert.False(Properties(snapshot).TryGetProperty("force", out _));
 
@@ -1986,7 +1925,7 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.True(Properties(plan).TryGetProperty("file", out _));
 
         var artifact = schemas["sqlharness_artifact"];
-        Assert.Equal(["id", "section"], Required(artifact).Order().ToArray());
+        Assert.Equal(["id", "section", "target"], Required(artifact).Order().ToArray());
         Assert.Equal(["summary", "metrics", "operators", "statements", "statement-summary", "matrix-cells", "plan"], EnumOf(artifact, "section"));
         Assert.Contains("cursor", Properties(artifact).EnumerateObject().Select(property => property.Name));
 
@@ -1999,71 +1938,53 @@ public sealed class McpToolSchemaTests : IDisposable
     }
 
     [Fact]
-    public async Task Served_capabilities_use_one_shared_description_and_reject_include_details_in_both_modes()
+    public async Task Served_capabilities_use_one_shared_description_and_reject_include_details()
     {
         var scope = Scope();
-        var process = McpProcessContext.Create(new McpServerOptions
-        {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
-        }, () => scope.Profiles);
-        await using var fixedServed = await ServedCatalog.CreateAsync(scope);
-        await using var requestServed = await ServedCatalog.CreateAsync(process);
-        foreach (var served in new[] { fixedServed, requestServed })
-        {
-            var tools = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
-            var tool = tools.Single(item => item.Name == "sqlharness_capabilities");
-            Assert.Equal(McpToolCatalog.CapabilitiesDescription, tool.Description);
-            var schema = ServedSchema(tool);
-            Assert.Equal(McpToolCatalog.IncludeDiagnosticsDescription, Properties(schema).GetProperty("includeDiagnostics").GetProperty("description").GetString());
-            Assert.Equal(McpToolCatalog.InputRootCursorDescription, Properties(schema).GetProperty("inputRootCursor").GetProperty("description").GetString());
+        await using var served = await ServedCatalog.CreateAsync(scope);
+        var tools = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
+        var tool = tools.Single(item => item.Name == "sqlharness_capabilities");
+        Assert.Equal(McpToolCatalog.CapabilitiesDescription, tool.Description);
+        var schema = ServedSchema(tool);
+        Assert.Equal(McpToolCatalog.IncludeDiagnosticsDescription, Properties(schema).GetProperty("includeDiagnostics").GetProperty("description").GetString());
+        Assert.Equal(McpToolCatalog.InputRootCursorDescription, Properties(schema).GetProperty("inputRootCursor").GetProperty("description").GetString());
 
-            var rejected = await served.Client.CallToolAsync(
-                "sqlharness_capabilities",
-                new Dictionary<string, object?> { ["includeDetails"] = true },
-                cancellationToken: CancellationToken.None);
-            Assert.True(rejected.IsError == true);
-            Assert.Equal("safety_rejected", ServedEnvelope(rejected, "sqlharness_capabilities").GetProperty("error").GetProperty("code").GetString());
-        }
+        var rejected = await served.Client.CallToolAsync(
+            "sqlharness_capabilities",
+            new Dictionary<string, object?> { ["includeDetails"] = true },
+            cancellationToken: CancellationToken.None);
+        Assert.True(rejected.IsError == true);
+        Assert.Equal("safety_rejected", ServedEnvelope(rejected, "sqlharness_capabilities").GetProperty("error").GetProperty("code").GetString());
     }
 
     [Fact]
-    public async Task Served_capabilities_accept_the_input_root_cursor_and_still_reject_unknown_arguments_in_both_modes()
+    public async Task Served_capabilities_accept_the_input_root_cursor_and_still_reject_unknown_arguments()
     {
         var scope = Scope();
-        var process = McpProcessContext.Create(new McpServerOptions
-        {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
-        }, () => scope.Profiles);
-        await using var fixedServed = await ServedCatalog.CreateAsync(scope);
-        await using var requestServed = await ServedCatalog.CreateAsync(process);
-        foreach (var served in new[] { fixedServed, requestServed })
-        {
-            var tools = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
-            var schema = ServedSchema(tools.Single(tool => tool.Name == "sqlharness_capabilities"));
-            Assert.True(Properties(schema).TryGetProperty("inputRootCursor", out _));
+        await using var served = await ServedCatalog.CreateAsync(scope);
+        var tools = await served.Client.ListToolsAsync(cancellationToken: CancellationToken.None);
+        var schema = ServedSchema(tools.Single(tool => tool.Name == "sqlharness_capabilities"));
+        Assert.True(Properties(schema).TryGetProperty("inputRootCursor", out _));
 
-            var paged = await served.Client.CallToolAsync(
-                "sqlharness_capabilities",
-                new Dictionary<string, object?> { ["inputRootCursor"] = 0, ["includeDiagnostics"] = true },
-                cancellationToken: CancellationToken.None);
-            Assert.False(paged.IsError == true);
-            var result = ServedEnvelope(paged, "sqlharness_capabilities").GetProperty("result");
-            Assert.Equal(0, result.GetProperty("inputRoots").GetArrayLength());
-            Assert.True(result.GetProperty("inputRootsComplete").GetBoolean());
+        var paged = await served.Client.CallToolAsync(
+            "sqlharness_capabilities",
+            new Dictionary<string, object?> { ["inputRootCursor"] = 0, ["includeDiagnostics"] = true },
+            cancellationToken: CancellationToken.None);
+        Assert.False(paged.IsError == true);
+        var result = ServedEnvelope(paged, "sqlharness_capabilities").GetProperty("result");
+        Assert.Equal(0, result.GetProperty("inputRoots").GetArrayLength());
+        Assert.True(result.GetProperty("inputRootsComplete").GetBoolean());
 
-            var unknown = await served.Client.CallToolAsync(
-                "sqlharness_capabilities",
-                new Dictionary<string, object?> { ["inputRootCursor"] = 0, ["bogus"] = SecretValue },
-                cancellationToken: CancellationToken.None);
-            Assert.True(unknown.IsError == true);
-            var envelope = ServedEnvelope(unknown, "sqlharness_capabilities");
-            Assert.Equal("safety_rejected", envelope.GetProperty("error").GetProperty("code").GetString());
-            Assert.Contains("inputRootCursor", envelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
-            Assert.Contains("bogus", envelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
-            Assert.DoesNotContain(SecretValue, envelope.GetRawText(), StringComparison.Ordinal);
-        }
+        var unknown = await served.Client.CallToolAsync(
+            "sqlharness_capabilities",
+            new Dictionary<string, object?> { ["inputRootCursor"] = 0, ["bogus"] = SecretValue },
+            cancellationToken: CancellationToken.None);
+        Assert.True(unknown.IsError == true);
+        var envelope = ServedEnvelope(unknown, "sqlharness_capabilities");
+        Assert.Equal("safety_rejected", envelope.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("inputRootCursor", envelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("bogus", envelope.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(SecretValue, envelope.GetRawText(), StringComparison.Ordinal);
     }
 
     // 012/T2: a matrix value is a string or JSON null (typed NULL).
@@ -2087,7 +2008,7 @@ public sealed class McpToolSchemaTests : IDisposable
         var result = await served.Client.CallToolAsync(
             "sqlharness_compare",
             (Dictionary<string, object?>)JsonSerializer.Deserialize(
-                "{\"baseline\":{\"sql\":\"SELECT @Label\"},\"candidate\":{\"sql\":\"SELECT @Label\"},\"subject\":\"query\",\"scope\":\"whole\","
+                "{\"target\":\"" + Target + "\",\"baseline\":{\"sql\":\"SELECT @Label\"},\"candidate\":{\"sql\":\"SELECT @Label\"},\"subject\":\"query\",\"scope\":\"whole\","
                 + "\"parameters\":[{\"name\":\"label\",\"type\":\"int\",\"value\":\"7\"}],"
                 + "\"matrix\":{\"name\":\"Label\",\"type\":\"nvarchar(20)\",\"values\":[\"a,b\",\"\",null,\"null\"]}}",
                 typeof(Dictionary<string, object?>))!,
@@ -2121,30 +2042,18 @@ public sealed class McpToolSchemaTests : IDisposable
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Unknown_top_level_argument_names_are_reported_without_values(bool requestScoped)
+    [Fact]
+    public async Task Unknown_top_level_argument_names_are_reported_without_values()
     {
-        var scope = Scope();
-        var arguments = new Dictionary<string, object?> { ["sql"] = SecretSql, ["bogus"] = SecretValue };
-        if (requestScoped)
-            arguments["target"] = new { profile = ProfileName, vars = new Dictionary<string, string>() };
-        await using var served = requestScoped
-            ? await ServedCatalog.CreateAsync(McpProcessContext.Create(new McpServerOptions
-            {
-                RequestScope = true,
-                AllowedProfiles = [ProfileName],
-            }, () => scope.Profiles))
-            : await ServedCatalog.CreateAsync(scope);
+        var arguments = new Dictionary<string, object?> { ["target"] = Target, ["sql"] = SecretSql, ["bogus"] = SecretValue };
+        await using var served = await ServedCatalog.CreateAsync(Scope());
         var result = await served.Client.CallToolAsync("sqlharness_query", arguments, cancellationToken: CancellationToken.None);
         Assert.True(result.IsError == true);
         var envelope = ServedEnvelope(result, "sqlharness_query");
         var message = envelope.GetProperty("error").GetProperty("message").GetString();
         Assert.Contains("Unknown argument 'bogus'. Supported arguments:", message, StringComparison.Ordinal);
         Assert.Contains("parameters", message, StringComparison.Ordinal);
-        if (requestScoped)
-            Assert.Contains("target", message, StringComparison.Ordinal);
+        Assert.Contains("target", message, StringComparison.Ordinal);
         Assert.DoesNotContain(SecretValue, envelope.GetRawText(), StringComparison.Ordinal);
         Assert.DoesNotContain(SecretSql, envelope.GetRawText(), StringComparison.Ordinal);
     }
@@ -2152,18 +2061,17 @@ public sealed class McpToolSchemaTests : IDisposable
     [Theory]
     [InlineData(false, "query.sqll", "sql, file")]
     [InlineData(true, "parameterSets[0].parameters[0].typ", "type")]
-    public async Task Request_scoped_measure_names_the_unknown_nested_field(bool useParameterSets, string path, string supported)
+    public async Task Measure_names_the_unknown_nested_field(bool useParameterSets, string path, string supported)
     {
         var scope = Scope();
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
+            Targets = [Target],
         }, () => scope.Profiles);
         await using var served = await ServedCatalog.CreateAsync(process);
         var arguments = new Dictionary<string, object?>
         {
-            ["target"] = new { profile = ProfileName, vars = new Dictionary<string, string>() },
+            ["target"] = Target,
             ["query"] = useParameterSets ? new { sql = "SELECT @id" } : new { sqll = SecretSql },
             ["dryRun"] = true,
         };
@@ -2184,6 +2092,7 @@ public sealed class McpToolSchemaTests : IDisposable
     {
         var arguments = new Dictionary<string, object?>
         {
+            ["target"] = Target,
             ["sql"] = SecretSql,
             ["parameters"] = new object[]
             {
@@ -2203,9 +2112,9 @@ public sealed class McpToolSchemaTests : IDisposable
     }
 
     [Fact]
-    public async Task No_schema_property_names_a_target_auth_mutation_or_force_field()
+    public async Task No_schema_property_names_an_auth_mutation_or_force_field()
     {
-        var banned = new[] { "target", "auth", "mutation", "allowmutation", "confirmdatabase", "unsafedirect", "server", "database", "password", "secret", "credential", "engine", "vars", "force" };
+        var banned = new[] { "auth", "mutation", "allowmutation", "confirmdatabase", "unsafedirect", "server", "database", "password", "secret", "credential", "engine", "vars", "force" };
         var schemas = await ServedSchemasAsync(Scope());
         foreach (var (name, schema) in schemas)
         {
@@ -2239,7 +2148,7 @@ public sealed class McpToolSchemaTests : IDisposable
         await using var served = await ServedCatalog.CreateAsync(Scope());
         var success = await served.Client.CallToolAsync(
             "sqlharness_query",
-            new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" },
+            new Dictionary<string, object?> { ["target"] = Target, ["dryRun"] = true, ["sql"] = "SELECT 1" },
             cancellationToken: CancellationToken.None);
         Assert.False(success.IsError == true);
         var successEnvelope = ServedEnvelope(success, "sqlharness_query");
@@ -2248,7 +2157,7 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Equal("read-only", successEnvelope.GetProperty("result").GetProperty("tier").GetString());
         var failure = await served.Client.CallToolAsync(
             "sqlharness_query",
-            new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1", ["bogus"] = 1 },
+            new Dictionary<string, object?> { ["target"] = Target, ["dryRun"] = true, ["sql"] = "SELECT 1", ["bogus"] = 1 },
             cancellationToken: CancellationToken.None);
         Assert.True(failure.IsError == true);
         var failureEnvelope = ServedEnvelope(failure, "sqlharness_query");
@@ -2267,6 +2176,7 @@ public sealed class McpToolSchemaTests : IDisposable
             "sqlharness_compare",
             new Dictionary<string, object?>
             {
+                ["target"] = Target,
                 ["baseline"] = new Dictionary<string, object?> { ["sql"] = "SELECT 1" },
                 ["candidate"] = new Dictionary<string, object?> { ["sql"] = "SELECT 1" },
                 ["subject"] = "query",
@@ -2285,7 +2195,7 @@ public sealed class McpToolSchemaTests : IDisposable
         await using var watchServed = await ServedCatalog.CreateAsync(Scope(), watchModule);
         var watch = await watchServed.Client.CallToolAsync(
             "sqlharness_watch",
-            new Dictionary<string, object?> { ["sql"] = "SELECT 1" },
+            new Dictionary<string, object?> { ["target"] = Target, ["sql"] = "SELECT 1" },
             cancellationToken: CancellationToken.None);
         Assert.False(watch.IsError == true);
         var watchEnvelope = ServedEnvelope(watch, "sqlharness_watch");
@@ -2301,7 +2211,7 @@ public sealed class McpToolSchemaTests : IDisposable
         await using var snapshotServed = await ServedCatalog.CreateAsync(Scope(), snapshotModule);
         var snapshot = await snapshotServed.Client.CallToolAsync(
             "sqlharness_snapshot",
-            new Dictionary<string, object?> { ["action"] = "diff", ["name"] = "before-import", ["sql"] = "SELECT 1" },
+            new Dictionary<string, object?> { ["target"] = Target, ["action"] = "diff", ["name"] = "before-import", ["sql"] = "SELECT 1" },
             cancellationToken: CancellationToken.None);
         Assert.False(snapshot.IsError == true);
         var snapshotEnvelope = ServedEnvelope(snapshot, "sqlharness_snapshot");
@@ -2318,7 +2228,7 @@ public sealed class McpToolSchemaTests : IDisposable
         // outside SQLHarness) and stay consistent with the T1 safetyAnalysis
         // fields without duplicating their values. No effect guarantees.
         var scope = Scope();
-        var tools = McpToolCatalog.CreateTools(scope, scope.CreateModule());
+        var tools = McpTest.Tools(scope, McpTest.Module(scope));
         var byName = tools.ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
         var query = byName["sqlharness_query"].ProtocolTool.Description ?? string.Empty;
 
@@ -2336,7 +2246,7 @@ public sealed class McpToolSchemaTests : IDisposable
             Assert.DoesNotContain("without mutation", text, StringComparison.OrdinalIgnoreCase);
         }
 
-        Assert.Contains("Read-only Query (allowMutation=false) and CompareSetup", query, StringComparison.Ordinal);
+        Assert.Contains("engineGuidance.query", query, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -2350,7 +2260,7 @@ public sealed class McpToolSchemaTests : IDisposable
         await using var served = await ServedCatalog.CreateAsync(Scope());
         var result = await served.Client.CallToolAsync(
             "sqlharness_query",
-            new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = sql },
+            new Dictionary<string, object?> { ["target"] = Target, ["dryRun"] = true, ["sql"] = sql },
             cancellationToken: CancellationToken.None);
         Assert.True(result.IsError == true);
         var text = Assert.Single(result.Content.OfType<TextContentBlock>()).Text;
@@ -2370,7 +2280,7 @@ public sealed class McpToolSchemaTests : IDisposable
         var before = Directory.GetFiles(_home, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
         var dryRun = await served.Client.CallToolAsync(
             "sqlharness_query",
-            new Dictionary<string, object?> { ["dryRun"] = true, ["sql"] = "SELECT 1" },
+            new Dictionary<string, object?> { ["target"] = Target, ["dryRun"] = true, ["sql"] = "SELECT 1" },
             cancellationToken: CancellationToken.None);
         Assert.NotEqual(true, dryRun.IsError);
         await served.Client.CallToolAsync(
@@ -2387,7 +2297,7 @@ public sealed class McpToolSchemaTests : IDisposable
         // claim "read-only" — the preflight only checks effects visible in
         // the text, the same reason the query description avoids the phrase.
         var scope = Scope();
-        var tools = McpToolCatalog.CreateTools(scope, scope.CreateModule());
+        var tools = McpTest.Tools(scope, McpTest.Module(scope));
         var byName = tools.ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
         foreach (var name in new[] { "sqlharness_watch" })
         {
@@ -2403,58 +2313,57 @@ public sealed class McpToolSchemaTests : IDisposable
         Assert.Contains("visible", byName["sqlharness_watch"].ProtocolTool.Description ?? string.Empty, StringComparison.OrdinalIgnoreCase);
     }
 
-    private const string PgProfileName = "mcp-t3-schema-pg";
+    private const string PgProfileName = "test/mcp-t3-schema-pg";
 
     // Distinctive registry tokens: SQL Server setup orders #temp creation before the first
     // parameter reference; PostgreSQL setup warns about user functions and READ ONLY commands.
-    private static readonly string[] SqlServerTokens = ["#temp", "first parameter reference", "engineGuidance.tableIo"];
     private static readonly string[] PostgresTokens = ["READ ONLY", "TEMP setup", "user function", "least-privilege"];
 
-    [Fact]
-    public async Task Table_io_rule_is_in_sqlserver_capabilities_and_omitted_for_postgres()
+    private static async Task<JsonElement> CapabilitiesAsync(McpScope scope, string argument, string value)
     {
-        foreach (var (scope, hasRule) in new[] { (Scope(), true), (PostgresScope(), false) })
-        {
-            await using var served = await ServedCatalog.CreateAsync(scope);
-            var response = await served.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: CancellationToken.None);
-            using var document = JsonDocument.Parse(Assert.Single(response.Content.OfType<TextContentBlock>()).Text);
-            var result = document.RootElement.GetProperty("result");
-            var guidance = result.GetProperty("engineGuidance");
-            if (hasRule)
-            {
-                var rule = guidance.GetProperty("tableIo").GetString()!;
-                Assert.Contains("exact raw bare # plus eight hexadecimal characters", rule, StringComparison.Ordinal);
-                Assert.Contains("Explicit local-temp suffixes retain local-temp identity", rule, StringComparison.Ordinal);
-                Assert.Contains("Other raw forms and legacy values without producer identity remain Unknown", rule, StringComparison.Ordinal);
-                Assert.Contains("not a Microsoft cross-version guarantee", rule, StringComparison.Ordinal);
-            }
-            else
-            {
-                Assert.False(guidance.TryGetProperty("tableIo", out _));
-            }
-        }
+        await using var served = await ServedCatalog.CreateAsync(scope);
+        var response = await served.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?> { [argument] = value }, cancellationToken: CancellationToken.None);
+        Assert.False(response.IsError == true);
+        using var document = JsonDocument.Parse(Assert.Single(response.Content.OfType<TextContentBlock>()).Text);
+        return document.RootElement.GetProperty("result").Clone();
     }
 
     [Fact]
-    public async Task Fabric_guidance_is_in_sqlserver_capabilities_and_omitted_for_postgres()
+    public async Task Engine_guidance_follows_the_requested_target()
     {
-        foreach (var (scope, hasFabric) in new[] { (Scope(), true), (PostgresScope(), false) })
+        var sqlServer = (await CapabilitiesAsync(Scope(), "target", Target)).GetProperty("engineGuidance");
+        var postgres = (await CapabilitiesAsync(PostgresScope(), "target", PgProfileName)).GetProperty("engineGuidance");
+
+        Assert.Contains("Read-only Query (allowMutation=false) and CompareSetup", sqlServer.GetProperty("query").GetString(), StringComparison.Ordinal);
+        foreach (var token in new[] { "#temp", "first parameter reference" })
+            Assert.Contains(token, sqlServer.GetProperty("setup").GetString(), StringComparison.Ordinal);
+        var postgresText = postgres.GetProperty("query").GetString() + postgres.GetProperty("setup").GetString();
+        var sqlServerText = sqlServer.GetProperty("query").GetString() + sqlServer.GetProperty("setup").GetString();
+        foreach (var token in PostgresTokens)
         {
-            await using var served = await ServedCatalog.CreateAsync(scope);
-            var response = await served.Client.CallToolAsync("sqlharness_capabilities", new Dictionary<string, object?>(), cancellationToken: CancellationToken.None);
-            using var document = JsonDocument.Parse(Assert.Single(response.Content.OfType<TextContentBlock>()).Text);
-            var guidance = document.RootElement.GetProperty("result").GetProperty("engineGuidance");
-            if (hasFabric)
-            {
-                var fabric = guidance.GetProperty("fabric").GetString()!;
-                Assert.Contains("datawarehouse.fabric.microsoft.com", fabric, StringComparison.Ordinal);
-                Assert.Contains("TVPs", fabric, StringComparison.Ordinal);
-            }
-            else
-            {
-                Assert.False(guidance.TryGetProperty("fabric", out _));
-            }
+            Assert.Contains(token, postgresText, StringComparison.Ordinal);
+            Assert.DoesNotContain(token, sqlServerText, StringComparison.Ordinal);
         }
+        Assert.DoesNotContain("SQL Server", postgresText, StringComparison.Ordinal);
+        Assert.False(postgres.TryGetProperty("tableIo", out _));
+
+        var rule = sqlServer.GetProperty("tableIo").GetString()!;
+        Assert.Contains("exact raw bare # plus eight hexadecimal characters", rule, StringComparison.Ordinal);
+        Assert.Contains("Explicit local-temp suffixes retain local-temp identity", rule, StringComparison.Ordinal);
+        Assert.Contains("Other raw forms and legacy values without producer identity remain Unknown", rule, StringComparison.Ordinal);
+        Assert.Contains("not a Microsoft cross-version guarantee", rule, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Fabric_guidance_is_available_by_platform()
+    {
+        var fabric = await CapabilitiesAsync(Scope(), "platform", "fabric");
+
+        Assert.Empty(fabric.GetProperty("targets").EnumerateArray());
+        var guidance = fabric.GetProperty("engineGuidance");
+        Assert.Contains("Table-valued parameters are rejected", guidance.GetProperty("query").GetString(), StringComparison.Ordinal);
+        Assert.False(guidance.TryGetProperty("tableIo", out _));
+        Assert.False(guidance.TryGetProperty("rollback", out _));
     }
 
     private McpScope PostgresScope()
@@ -2465,14 +2374,14 @@ public sealed class McpToolSchemaTests : IDisposable
                 "mcp-unreachable.invalid", "pgdb", new Dictionary<string, string>(), "sql",
                 SqlUser: "mcp", PasswordEnvVar: "SQLHARNESS_MCP_TEST_PW", Engine: "postgres"),
         };
-        return McpScope.Create(new McpServerOptions { Profile = PgProfileName }, profiles);
+        return McpTest.Scope(new McpServerOptions { Targets = [PgProfileName] }, profiles);
     }
 
     private McpProcessContext RequestProcess()
     {
         var scope = Scope();
         return McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] }, () => scope.Profiles);
+            new McpServerOptions { Targets = [Target] }, () => scope.Profiles);
     }
 
     private static async Task<IReadOnlyList<Tool>> ServedToolsAsync(ServedCatalog served) =>
@@ -2484,65 +2393,32 @@ public sealed class McpToolSchemaTests : IDisposable
     private static string ArgumentDescription(IReadOnlyList<Tool> tools, string name, string argument) =>
         Properties(Assert.Single(tools, tool => tool.Name == name).InputSchema).GetProperty(argument).GetProperty("description").GetString() ?? string.Empty;
 
-    private void AssertEngineGuidance(IReadOnlyList<Tool> tools, string[] expected, string[] foreign)
+    [Fact]
+    public async Task Tools_list_is_the_same_for_every_platform_and_points_to_engine_guidance()
     {
-        var bytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(tools));
-        _output.WriteLine($"tools/list bytes: {bytes} of {McpLimits.ToolsListRegressionTestBudgetBytes} regression-test ceiling.");
-        Assert.True(bytes <= McpLimits.ToolsListRegressionTestBudgetBytes, $"tools/list is {bytes} bytes of the regression-test ceiling.");
-        var setups = new[]
+        await using var sqlServer = await ServedCatalog.CreateAsync(Scope());
+        await using var postgres = await ServedCatalog.CreateAsync(PostgresScope());
+        var tools = await ServedToolsAsync(sqlServer);
+        var json = JsonSerializer.Serialize(tools);
+
+        Assert.Equal(json, JsonSerializer.Serialize(await ServedToolsAsync(postgres)));
+        string[] engineTokens = ["#temp", "first parameter reference", "allowlist", .. PostgresTokens];
+        foreach (var token in engineTokens)
+            Assert.DoesNotContain(token, json, StringComparison.Ordinal);
+        foreach (var tool in new[] { "sqlharness_measure", "sqlharness_compare" })
         {
-            ArgumentDescription(tools, "sqlharness_measure", "setup"),
-            ArgumentDescription(tools, "sqlharness_compare", "setup"),
-        };
-        foreach (var setup in setups)
-        {
+            var setup = ArgumentDescription(tools, tool, "setup");
             Assert.Contains("once per measured session", setup, StringComparison.OrdinalIgnoreCase);
-            // Engine-neutral fact (plan 064 decision 6): stated for every engine, once.
             Assert.Contains("do not carry", setup, StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(1, Regex.Count(setup, "do not (carry|cross)", RegexOptions.IgnoreCase));
+            Assert.Contains("engineGuidance.setup", setup, StringComparison.Ordinal);
+            Assert.Contains("engineGuidance.rollback", ArgumentDescription(tools, tool, "rollbackDml"), StringComparison.Ordinal);
         }
-        var query = ToolDescription(tools, "sqlharness_query");
-        var guided = string.Join("\n", setups.Append(query)
-            .Append(ToolDescription(tools, "sqlharness_measure"))
-            .Append(ToolDescription(tools, "sqlharness_compare")));
-        foreach (var token in expected)
-            Assert.Contains(token, guided, StringComparison.Ordinal);
-        var all = JsonSerializer.Serialize(tools);
-        foreach (var token in foreign)
-            Assert.DoesNotContain(token, all, StringComparison.Ordinal);
+        Assert.Contains("engineGuidance.query", ToolDescription(tools, "sqlharness_query"), StringComparison.Ordinal);
+        Assert.Contains("engineGuidance.mutation", ToolDescription(tools, "sqlharness_mutation"), StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Fixed_sql_server_catalog_carries_only_sql_server_guidance()
-    {
-        await using var served = await ServedCatalog.CreateAsync(Scope());
-        var tools = await ServedToolsAsync(served);
-        AssertEngineGuidance(tools, SqlServerTokens, PostgresTokens);
-        Assert.Contains("Read-only Query (allowMutation=false) and CompareSetup", ToolDescription(tools, "sqlharness_measure"), StringComparison.Ordinal);
-        Assert.Contains("Read-only Query (allowMutation=false) and CompareSetup", ToolDescription(tools, "sqlharness_compare"), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Fixed_postgres_catalog_carries_only_postgres_guidance()
-    {
-        var scope = PostgresScope();
-        Assert.Equal(SqlEngine.Postgres, scope.ResolvedTarget.Engine);
-        await using var served = await ServedCatalog.CreateAsync(scope);
-        AssertEngineGuidance(await ServedToolsAsync(served), PostgresTokens, [.. SqlServerTokens, "SQL Server", "#temps"]);
-    }
-
-    [Fact]
-    public async Task Request_scope_catalog_carries_sql_server_guidance()
-    {
-        await using var served = await ServedCatalog.CreateAsync(RequestProcess());
-        var tools = await ServedToolsAsync(served);
-        AssertEngineGuidance(tools, SqlServerTokens, PostgresTokens);
-        Assert.Contains("Read-only Query (allowMutation=false) and CompareSetup", ToolDescription(tools, "sqlharness_measure"), StringComparison.Ordinal);
-        Assert.Contains("Read-only Query (allowMutation=false) and CompareSetup", ToolDescription(tools, "sqlharness_compare"), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Non_scalar_parameter_descriptions_name_read_only_paths_and_mutation_rejection()
+    public async Task Non_scalar_parameters_are_described_for_reads_and_absent_from_the_mutation_schema()
     {
         await using var served = await ServedCatalog.CreateAsync(Scope());
         var tools = await ServedToolsAsync(served);
@@ -2552,48 +2428,27 @@ public sealed class McpToolSchemaTests : IDisposable
         var matrix = ArgumentDescription(tools, "sqlharness_measure", "matrix");
         var mutationParameters = ArgumentDescription(tools, "sqlharness_mutation", "parameters");
 
-        Assert.Contains("read-only query, measure, compare, watch, and snapshot", parameters, StringComparison.Ordinal);
-        Assert.Contains("Mutation rejects non-scalar inputs", parameters, StringComparison.Ordinal);
-        Assert.Contains("read-only measure/compare", parameterSetFiles, StringComparison.Ordinal);
+        Assert.Contains("kind tvp", parameters, StringComparison.Ordinal);
+        Assert.Contains("source SQL must be read-only", parameters, StringComparison.Ordinal);
         Assert.Contains("fixed names must not overlap", parameterSetFiles, StringComparison.Ordinal);
         Assert.Contains("matching parameter shapes", parameterSets, StringComparison.Ordinal);
         Assert.Contains("fixed names must not overlap", parameterSets, StringComparison.Ordinal);
         Assert.Contains("fixed names must not overlap", matrix, StringComparison.Ordinal);
-        Assert.Contains("Table-valued and list parameters are not supported", ToolDescription(tools, "sqlharness_mutation"), StringComparison.Ordinal);
-        Assert.Contains("Mutation rejects non-scalar inputs", mutationParameters, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Engine_guidance_changes_descriptions_only()
-    {
-        await using var sqlServer = await ServedCatalog.CreateAsync(Scope());
-        await using var postgres = await ServedCatalog.CreateAsync(PostgresScope());
-        var sqlServerTools = (await ServedToolsAsync(sqlServer)).ToDictionary(tool => tool.Name, StringComparer.Ordinal);
-        var postgresTools = (await ServedToolsAsync(postgres)).ToDictionary(tool => tool.Name, StringComparer.Ordinal);
-
-        Assert.Equal(sqlServerTools.Keys.Order(StringComparer.Ordinal), postgresTools.Keys.Order(StringComparer.Ordinal));
-        foreach (var (name, tool) in sqlServerTools)
-        {
-            var other = postgresTools[name];
-            Assert.Equal(Structure(tool.InputSchema), Structure(other.InputSchema));
-            Assert.Equal(JsonSerializer.Serialize(tool.Annotations), JsonSerializer.Serialize(other.Annotations));
-            Assert.Null(other.OutputSchema);
-        }
-
-        Assert.NotEqual(
-            ArgumentDescription([.. sqlServerTools.Values], "sqlharness_measure", "setup"),
-            ArgumentDescription([.. postgresTools.Values], "sqlharness_measure", "setup"));
+        Assert.Equal("Scalar values: culture-invariant text or JSON null.", mutationParameters);
+        var mutationItem = Properties(Assert.Single(tools, tool => tool.Name == "sqlharness_mutation").InputSchema)
+            .GetProperty("parameters").GetProperty("items").GetProperty("properties");
+        Assert.Equal(["name", "type", "value"], mutationItem.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
     }
 
     [Fact]
     public void Independently_built_catalogs_share_no_description_objects()
     {
         var sqlServerScope = Scope();
-        var sqlServer = McpToolCatalog.CreateTools(sqlServerScope, sqlServerScope.CreateModule());
+        var sqlServer = McpTest.Tools(sqlServerScope, McpTest.Module(sqlServerScope));
         var before = JsonSerializer.Serialize(sqlServer.Select(tool => tool.ProtocolTool));
         var postgresScope = PostgresScope();
-        var postgres = McpToolCatalog.CreateTools(postgresScope, postgresScope.CreateModule());
-        var again = McpToolCatalog.CreateTools(sqlServerScope, sqlServerScope.CreateModule());
+        var postgres = McpTest.Tools(postgresScope, McpTest.Module(postgresScope));
+        var again = McpTest.Tools(sqlServerScope, McpTest.Module(sqlServerScope));
 
         Assert.Equal(before, JsonSerializer.Serialize(sqlServer.Select(tool => tool.ProtocolTool)));
         Assert.Equal(before, JsonSerializer.Serialize(again.Select(tool => tool.ProtocolTool)));
@@ -2604,35 +2459,11 @@ public sealed class McpToolSchemaTests : IDisposable
         }
     }
 
-    // Structural schema with every description removed: types, required, enums and defaults stay.
-    private static string Structure(JsonElement schema)
-    {
-        static System.Text.Json.Nodes.JsonNode? Strip(System.Text.Json.Nodes.JsonNode? node)
-        {
-            switch (node)
-            {
-                case System.Text.Json.Nodes.JsonObject obj:
-                    obj.Remove("description");
-                    foreach (var (_, child) in obj.ToList())
-                        Strip(child);
-                    break;
-                case System.Text.Json.Nodes.JsonArray array:
-                    foreach (var child in array)
-                        Strip(child);
-                    break;
-            }
-
-            return node;
-        }
-
-        return Strip(System.Text.Json.Nodes.JsonNode.Parse(schema.GetRawText()))!.ToJsonString();
-    }
-
     [Fact]
-    public void Handler_and_dto_members_name_no_target_auth_mutation_or_force_field()
+    public void Handler_and_dto_members_name_no_auth_mutation_or_force_field()
     {
-        var banned = new[] { "target", "auth", "mutation", "allowmutation", "confirmdatabase", "unsafedirect", "server", "database", "password", "secret", "credential", "engine", "vars", "force" };
-        var dtoTypes = new[] { typeof(McpParameterArgument), typeof(McpParameterSetArgument), typeof(McpSqlSourceArgument), typeof(McpMatrixArgument) };
+        var banned = new[] { "auth", "mutation", "allowmutation", "confirmdatabase", "unsafedirect", "server", "database", "password", "secret", "credential", "engine", "vars", "force" };
+        var dtoTypes = new[] { typeof(McpParameterArgument), typeof(McpScalarParameterArgument), typeof(McpParameterSetArgument), typeof(McpSqlSourceArgument), typeof(McpMatrixArgument) };
         foreach (var type in dtoTypes)
         {
             foreach (var member in type.GetMembers(BindingFlags.Public | BindingFlags.Instance))

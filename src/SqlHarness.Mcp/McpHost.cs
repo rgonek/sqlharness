@@ -8,11 +8,9 @@ using SqlHarness.Core.Targets;
 namespace SqlHarness.Mcp;
 
 /// <summary>
-/// Local stdio host for one profile-scoped MCP server process (spec
-/// section 2): stdout carries only protocol frames, while operator diagnostics go to
-/// stderr with resolved credential redaction. T2 starts
-/// the transport with a frozen scope and clean shutdown; the explicit T3
-/// tool catalog registers exactly 9 tools on the frozen scope.
+/// Local stdio host for one MCP server process that serves an operator-chosen
+/// set of targets: stdout carries only protocol frames, while operator diagnostics go to
+/// stderr with resolved credential redaction.
 /// </summary>
 public static class McpHost
 {
@@ -35,7 +33,7 @@ public static class McpHost
     /// initialize revisions are normalized by the transport input wrapper before
     /// SDK parsing. Tool-call identity is recorded from the request-scoped server.
     /// </summary>
-    public static ModelContextProtocol.Server.McpServerOptions CreateServerOptions(McpClientIdentity? identity = null)
+    public static ModelContextProtocol.Server.McpServerOptions CreateServerOptions(McpClientIdentity? identity = null, string? instructions = null)
     {
         var options = new ModelContextProtocol.Server.McpServerOptions
         {
@@ -45,6 +43,7 @@ public static class McpHost
                 Version = ServerVersion,
             },
             ProtocolVersion = null,
+            ServerInstructions = instructions,
         };
         if (identity is not null)
         {
@@ -59,7 +58,7 @@ public static class McpHost
     }
 
     /// <summary>
-    /// Serves the frozen startup scope over process stdio.
+    /// Serves the configured targets over process stdio.
     /// Returns 0 on clean shutdown (EOF/cancellation), 2 on startup
     /// validation failure, 1 on an unexpected transport failure.
     /// Startup errors go to stderr and never echo values or secrets.
@@ -105,27 +104,23 @@ public static class McpHost
 
         McpProcessContext process;
         var config = SqlHarnessConfigLoader.Load();
-        IReadOnlyList<string> knownSecrets = Array.Empty<string>();
+        string instructions;
         try
         {
-            var profiles = loadProfiles();
-            knownSecrets = ResolveKnownSecrets(options, profiles);
-            process = McpProcessContext.Create(options, () => profiles, config.Config.Compare, config.Config, dashboardReachability);
+            process = McpProcessContext.Create(options, loadProfiles, config.Config, static () => SqlHarnessConfigLoader.Load(), dashboardReachability);
+            instructions = McpServerInstructions.Build(process);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // Pre-handshake failures are useful to the operator. Keep them on
-            // stderr and redact the password values held by the selected profile(s).
-            log.WriteLine($"sqlharness-mcp: {SecretRedactor.Redact(exception, knownSecrets)}");
+            // stderr. Messages name only options, input roots and targets.json entries.
+            log.WriteLine($"sqlharness-mcp: {SecretRedactor.Redact(exception, [])}");
             return (int)SqlHarnessExitCode.Safety;
         }
 
-        // Composition reads only the frozen profile snapshot and opens no
-        // database connection.
-
-        var loggerFactory = new McpStderrLoggerFactory(log, knownSecrets);
+        var loggerFactory = new McpStderrLoggerFactory(log, () => process.KnownSecrets);
         var clientIdentity = new McpClientIdentity();
-        var serverOptions = CreateServerOptions(clientIdentity);
+        var serverOptions = CreateServerOptions(clientIdentity, instructions);
         // Explicit EOF binding (T5 fix R1): the SDK does not propagate stdin
         // EOF to in-flight handler tokens, so the host watches the
         // transport's own reads and folds EOF into the shutdown token every
@@ -133,8 +128,8 @@ public static class McpHost
         using var eofShutdown = new CancellationTokenSource();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, eofShutdown.Token);
         using var eofInput = new EofShutdownInput(input, eofShutdown);
-        using var guardedInput = process.RequestScope ? new McpDuplicateJsonFieldGuardInput(eofInput) : null;
-        using var rewrittenInput = new McpProtocolVersionRewriteInput((Stream?)guardedInput ?? eofInput);
+        using var guardedInput = new McpDuplicateJsonFieldGuardInput(eofInput);
+        using var rewrittenInput = new McpProtocolVersionRewriteInput(guardedInput);
         // Activity journal: content-free stderr diagnostics only; stdout stays protocol-only.
         if (config.Warning is not null)
             log.WriteLine(config.Warning);
@@ -142,14 +137,13 @@ public static class McpHost
             () => ActivityJournal.Open(config.Config.Journal, log),
             LazyThreadSafetyMode.ExecutionAndPublication);
         var sessionKey = mutationSessionKey ?? process.MutationSessionKey;
-        var mcpMode = process.RequestScope ? "request" : "fixed";
         ModelContextProtocol.Server.McpServer? running = null;
         // The session key stays fixed for this serve process, while client info can first
         // arrive on a later request (2026-07-28 has no initialize handshake).
         // Resolve each journaled call so ActivityJournal can fill its first non-null fields.
         // Process facts do not change during a serve process, so the tree is walked once.
         var processIdentity = new Lazy<SessionIdentity>(
-            () => SessionIdentities.Mcp(ProcessInfo.Current, sessionKey, null, null, mcpMode),
+            () => SessionIdentities.Mcp(ProcessInfo.Current, sessionKey, null, null, "targets"),
             LazyThreadSafetyMode.ExecutionAndPublication);
         Func<SessionIdentity> identity = () => SessionIdentities.WithMcpClient(
                 processIdentity.Value,
@@ -220,7 +214,7 @@ public static class McpHost
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            log.WriteLine($"sqlharness-mcp: {SecretRedactor.Redact(exception, knownSecrets)}");
+            log.WriteLine($"sqlharness-mcp: {SecretRedactor.Redact(exception, process.KnownSecrets)}");
             return 1;
         }
         finally
@@ -232,27 +226,7 @@ public static class McpHost
         }
     }
 
-    private static IReadOnlyList<string> ResolveKnownSecrets(
-        McpServerOptions options,
-        IReadOnlyDictionary<string, TargetProfile> profiles)
-    {
-        var selectedProfiles = options.RequestScope
-            ? options.AllowedProfiles ?? Array.Empty<string>()
-            : string.IsNullOrWhiteSpace(options.Profile) ? Array.Empty<string>() : [options.Profile];
-        var knownSecrets = new List<string>();
-        foreach (var name in selectedProfiles)
-        {
-            if (name is null || !profiles.TryGetValue(name, out var profile) || profile is null ||
-                string.IsNullOrWhiteSpace(profile.PasswordEnvVar))
-                continue;
-
-            if (Environment.GetEnvironmentVariable(profile.PasswordEnvVar) is { Length: > 0 } password)
-                knownSecrets.Add(password);
-        }
-        return knownSecrets;
-    }
-
-    internal sealed class McpStderrLoggerFactory(TextWriter writer, IReadOnlyList<string> knownSecrets) : ILoggerFactory
+    internal sealed class McpStderrLoggerFactory(TextWriter writer, Func<IReadOnlyList<string>> knownSecrets) : ILoggerFactory
     {
         public void AddProvider(ILoggerProvider provider) { }
 
@@ -260,7 +234,7 @@ public static class McpHost
 
         public void Dispose() { }
 
-        internal sealed class McpStderrLogger(TextWriter writer, string category, IReadOnlyList<string> knownSecrets) : ILogger
+        internal sealed class McpStderrLogger(TextWriter writer, string category, Func<IReadOnlyList<string>> knownSecrets) : ILogger
         {
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
@@ -278,10 +252,11 @@ public static class McpHost
                 if (!IsEnabled(logLevel))
                     return;
 
-                var message = SecretRedactor.Redact(formatter(state, exception), knownSecrets);
+                var secrets = knownSecrets();
+                var message = SecretRedactor.Redact(formatter(state, exception), secrets);
                 writer.WriteLine($"sqlharness-mcp[{category}]: {logLevel} (event {eventId.Id}) {message}");
                 if (exception is not null)
-                    writer.WriteLine($"sqlharness-mcp[{category}]: {SecretRedactor.Redact(exception, knownSecrets)}");
+                    writer.WriteLine($"sqlharness-mcp[{category}]: {SecretRedactor.Redact(exception, secrets)}");
             }
         }
     }

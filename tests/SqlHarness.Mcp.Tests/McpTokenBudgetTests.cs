@@ -115,11 +115,10 @@ public sealed class McpTokenBudgetTests
 
     private static McpProcessContext RequestProcess() => McpProcessContext.Create(new McpServerOptions
     {
-        RequestScope = true,
-        AllowedProfiles = ["sample-country"],
+        Targets = ["test/sample-country/**"],
     }, () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
     {
-        ["sample-country"] = new("server.invalid", "sampledb",
+        ["test/sample-country/{tenant}"] = new("server.invalid", "sampledb",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "^[a-z]+$" }, "integrated"),
     });
 
@@ -135,8 +134,8 @@ public sealed class McpTokenBudgetTests
         Task serverTask = Task.CompletedTask;
         try
         {
-            var profileName = "artifact-variant-default";
-            var scope = McpScope.Create(new McpServerOptions { Profile = profileName }, new Dictionary<string, TargetProfile>
+            var profileName = "test/artifact-variant-default";
+            var scope = McpTest.Scope(new McpServerOptions { Targets = [profileName] }, new Dictionary<string, TargetProfile>
             {
                 [profileName] = new("offline.invalid", "fixture", new Dictionary<string, string>(), "integrated"),
             });
@@ -161,7 +160,7 @@ public sealed class McpTokenBudgetTests
                 ServerInfo = new Implementation { Name = McpHost.ServerName, Version = "artifact-variant-test" },
                 ProtocolVersion = McpHost.FallbackProtocolVersion,
             };
-            McpToolCatalog.Wire(serverOptions, scope, scope.CreateModule());
+            McpTest.Wire(serverOptions, scope, McpTest.Module(scope));
             var server = McpServer.Create(
                 new StreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "artifact-variant-server", NullLoggerFactory.Instance),
                 serverOptions, NullLoggerFactory.Instance, serviceProvider: null);
@@ -178,6 +177,7 @@ public sealed class McpTokenBudgetTests
             {
                 var result = await client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
                 {
+                    ["target"] = "test/artifact-variant-default",
                     ["id"] = "omitted-variant-" + artifactKind,
                     ["section"] = "plan",
                 }, cancellationToken: cts.Token);
@@ -188,6 +188,7 @@ public sealed class McpTokenBudgetTests
 
             var compareResult = await client.CallToolAsync("sqlharness_artifact", new Dictionary<string, object?>
             {
+                ["target"] = "test/artifact-variant-default",
                 ["id"] = "omitted-variant-compare",
                 ["section"] = "plan",
             }, cancellationToken: cts.Token);
@@ -1261,12 +1262,12 @@ public sealed class McpTokenBudgetTests
     {
         var profiles = new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t4-budget"] = new TargetProfile(
+            ["test/mcp-t4-budget"] = new TargetProfile(
                 "mcp-unreachable.invalid", "reportdb",
                 new Dictionary<string, string>(), "integrated"),
         };
-        var scope = McpScope.Create(
-            new McpServerOptions { Profile = "mcp-t4-budget" }, profiles);
+        var scope = McpTest.Scope(
+            new McpServerOptions { Targets = ["test/mcp-t4-budget"] }, profiles);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
@@ -1275,7 +1276,7 @@ public sealed class McpTokenBudgetTests
             ServerInfo = new Implementation { Name = McpHost.ServerName, Version = "t4-test" },
             ProtocolVersion = McpHost.FallbackProtocolVersion,
         };
-        McpToolCatalog.Wire(serverOptions, scope, scope.CreateModule());
+        McpTest.Wire(serverOptions, scope, McpTest.Module(scope));
         await using var server = McpServer.Create(
             new StreamServerTransport(
                 clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "t4-test-server", NullLoggerFactory.Instance),
@@ -1308,6 +1309,7 @@ public sealed class McpTokenBudgetTests
             "sqlharness_query",
             new Dictionary<string, object?>
             {
+                ["target"] = "test/artifact-variant-default",
                 ["sql"] = "SELECT 1",
                 ["bogus"] = "rejected-value-marker",
             },

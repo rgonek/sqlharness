@@ -819,7 +819,7 @@ public class SqlHarnessCompareTests
             ];
             var output = new StringWriter();
             var exit = await SqlHarnessCli.Create(Module(session), output).RunAsync([
-                "compare", "test", "--var", "env=a",
+                "compare", "test/a",
                 "--baseline", baseline,
                 "--candidate", candidate,
                 "--subject", "test-query",
@@ -1157,12 +1157,12 @@ public class SqlHarnessCompareTests
         { Context = new CompareContext("test-query", "whole") };
 
     private static SqlTargetRequest Target() =>
-        new("test", new Dictionary<string, string> { ["env"] = "a" });
+        new("test/{env}", new Dictionary<string, string> { ["env"] = "a" });
 
     private static IReadOnlyDictionary<string, TargetProfile> Profiles() =>
         new Dictionary<string, TargetProfile>
         {
-            ["test"] = new("test-server", "testdb-{env}", new Dictionary<string, string> { ["env"] = "^(a|b)$" }, "integrated"),
+            ["test/{env}"] = new("test-server", "testdb-{env}", new Dictionary<string, string> { ["env"] = "^(a|b)$" }, "integrated"),
         };
 
     private sealed class FakeAzureCli : IAzureCli

@@ -56,13 +56,13 @@ describe("client", () => {
   })
 })
 
-test("updateProfile sends a guarded revision and editable profile", async () => {
+test("updateProfile sends a guarded revision and target entry", async () => {
   let seen: RequestInit | undefined
   globalThis.fetch = (async (_: RequestInfo | URL, init?: RequestInit) => { seen = init; return new Response(JSON.stringify({ status: "valid" })) }) as typeof fetch
-  await updateProfile({ name: "pg", expectedRevision: "rev", profile: { server: "host", database: "db", vars: {}, auth: "sql" } })
+  await updateProfile({ name: "pg", expectedRevision: "rev", target: { connection: "main", database: "db" } })
   expect(seen?.method).toBe("PUT")
   expect(new Headers(seen?.headers).get("X-SqlHarness-Dashboard")).toBe("1")
-  expect(JSON.parse(seen!.body as string)).toMatchObject({ name: "pg", expectedRevision: "rev", profile: { server: "host" } })
+  expect(JSON.parse(seen!.body as string)).toMatchObject({ name: "pg", expectedRevision: "rev", target: { connection: "main" } })
 })
 
 

@@ -153,11 +153,10 @@ internal sealed class WatchRunner(ISqlSessionFactory sessions, IWatchClock clock
             if (raw is not null)
                 rawFootprint = raw.SnapshotFootprint();
             var secrets = knownSecrets as IReadOnlyList<string> ?? knownSecrets.ToArray();
+            var message = SecretRedactor.Redact(exception, secrets);
             return (
-                new SqlHarnessOutcome(
-                    OperationFailureMapper.Map(exception, phase),
-                    null,
-                    SecretRedactor.Redact(exception, secrets)),
+                new SqlHarnessOutcome(OperationFailureMapper.Map(exception, phase), null, message,
+                    Error: OperationFailureMapper.Describe(exception, message, secrets)),
                 rawFootprint);
         }
         finally
@@ -264,8 +263,9 @@ internal sealed class WatchRunner(ISqlSessionFactory sessions, IWatchClock clock
             var secrets = knownSecrets as IReadOnlyList<string> ?? knownSecrets.ToArray();
             var exitCode = OperationFailureMapper.Map(exception, phase);
             var message = SecretRedactor.Redact(exception, secrets);
-            EmitFailed(stream, start, exitCode, SqlHarnessError.From(exitCode, message, PhaseName(phase)));
-            return (new SqlHarnessOutcome(exitCode, null, message), rawFootprint);
+            var error = OperationFailureMapper.Describe(exception, message, secrets);
+            EmitFailed(stream, start, exitCode, error ?? SqlHarnessError.From(exitCode, message, PhaseName(phase)));
+            return (new SqlHarnessOutcome(exitCode, null, message, Error: error), rawFootprint);
         }
         finally
         {

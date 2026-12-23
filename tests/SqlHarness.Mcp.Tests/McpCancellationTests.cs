@@ -28,19 +28,21 @@ namespace SqlHarness.Mcp.Tests;
 /// </summary>
 public sealed class McpCancellationTests
 {
+    private const string Target = "test/mcp-t5";
+
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
 
     private static IReadOnlyDictionary<string, TargetProfile> TestProfiles() =>
         new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t5"] = new TargetProfile(
+            ["test/mcp-t5"] = new TargetProfile(
                 "mcp-unreachable.invalid", "reportdb",
                 new Dictionary<string, string>(), "integrated"),
         };
 
     private static McpScope TestScope(McpServerOptions? options = null) =>
-        McpScope.Create(
-            options ?? new McpServerOptions { Profile = "mcp-t5" },
+        McpTest.Scope(
+            options ?? new McpServerOptions { Targets = ["test/mcp-t5"] },
             TestProfiles());
 
     private sealed class CancellingModule : ISqlHarnessModule
@@ -115,13 +117,13 @@ public sealed class McpCancellationTests
     public async Task Precanceled_db_calls_report_cancelled_never_exit7()
     {
         var module = new CancellingModule();
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         var precancelled = new CancellationToken(canceled: true);
 
-        var query = await handlers.QueryAsync(null!, "SELECT 1", ct: precancelled);
+        var query = await handlers.QueryAsync(null!, Target, "SELECT 1", ct: precancelled);
         AssertCancelled(query, "sqlharness_query");
 
-        var watch = await handlers.WatchAsync(null!, "SELECT 1", ct: precancelled);
+        var watch = await handlers.WatchAsync(null!, Target, "SELECT 1", ct: precancelled);
         AssertCancelled(watch, "sqlharness_watch");
     }
 
@@ -139,7 +141,7 @@ public sealed class McpCancellationTests
     public async Task Target_free_failure_under_a_cancelled_token_reports_cancelled()
     {
         using var cts = new CancellationTokenSource(Budget);
-        var handlers = new McpToolHandlers(TestScope(), new FailingAfterCancelModule(cts));
+        var handlers = McpTest.Handlers(TestScope(), new FailingAfterCancelModule(cts));
 
         var result = await handlers.PlanAsync(null!, "<ShowPlanXML/>", ct: cts.Token);
 
@@ -150,11 +152,11 @@ public sealed class McpCancellationTests
     public async Task Midflight_cancel_reaches_the_module()
     {
         var module = new CancellingModule();
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
         var inflight = handlers.MeasureAsync(
-            null!, new McpSqlSourceArgument { Sql = "SELECT 2" }, ct: cts.Token);
+            null!, Target, new McpSqlSourceArgument { Sql = "SELECT 2" }, ct: cts.Token);
         await module.Entered.Task.WaitAsync(Budget, CancellationToken.None);
 
         await cts.CancelAsync();
@@ -168,7 +170,7 @@ public sealed class McpCancellationTests
         // Cleanup ran: the next call on a fresh token executes normally.
         module.BlockCall = call => call == 1;
         using var fresh = new CancellationTokenSource(Budget);
-        var next = await handlers.QueryAsync(null!, "SELECT 1", ct: fresh.Token);
+        var next = await handlers.QueryAsync(null!, Target, "SELECT 1", ct: fresh.Token);
         Assert.False(next.IsError == true, Text(next));
         Assert.Equal(2, module.Operations.Count);
     }
@@ -177,25 +179,25 @@ public sealed class McpCancellationTests
     public async Task Request_scope_A_cancellation_disposes_its_session_and_allows_B()
     {
         var process = McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = ["scope-a", "scope-b"] },
+            new McpServerOptions { Targets = ["test/scope-a/**", "test/scope-b/**"] },
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["scope-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
-                ["scope-b"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
+                ["test/scope-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+                ["test/scope-b/{tenant}"] = new("server-b.invalid", "database-b", new Dictionary<string, string> { ["tenant"] = "^b$" }, "integrated"),
             });
         var sessions = new CoreSessionFactory(blockFirstSession: true);
-        var handlers = new McpRequestToolHandlers(process, moduleFactory: scope =>
-            new SqlHarnessModule(sessions, scope.ProfileProvider));
+        var handlers = new McpToolHandlers(process, moduleFactory: scope =>
+            new SqlHarnessModule(sessions, () => scope.Profiles));
         using var cancelA = new CancellationTokenSource(Budget);
 
-        var a = handlers.QueryAsync(null!, new McpRequestScopeArgument("scope-a", new() { ["tenant"] = "a" }), "SELECT 1", ct: cancelA.Token);
+        var a = handlers.QueryAsync(null!, "test/scope-a/a", "SELECT 1", ct: cancelA.Token);
         await sessions.FirstExecuteEntered.Task.WaitAsync(Budget);
         await cancelA.CancelAsync();
 
         AssertCancelled(await a.WaitAsync(Budget), "sqlharness_query");
         await sessions.FirstSessionDisposed.Task.WaitAsync(Budget);
 
-        var b = await handlers.QueryAsync(null!, new McpRequestScopeArgument("scope-b", new() { ["tenant"] = "b" }), "SELECT 2");
+        var b = await handlers.QueryAsync(null!, "test/scope-b/b", "SELECT 2");
         Assert.False(b.IsError == true, Text(b));
         Assert.Equal(2, sessions.ConnectedSessions);
         Assert.Equal(["database-a", "database-b"], sessions.Targets.Select(target => target.Database));
@@ -207,28 +209,27 @@ public sealed class McpCancellationTests
         var process = McpProcessContext.Create(
             new McpServerOptions
             {
-                RequestScope = true,
-                AllowedProfiles = ["scope-a"],
+                Targets = ["test/scope-a/**"],
                 MaxOperationSeconds = 1,
             },
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["scope-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+                ["test/scope-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
             });
         var sessions = new CoreSessionFactory(blockFirstSession: true);
-        var handlers = new McpRequestToolHandlers(process, moduleFactory: scope =>
-            new SqlHarnessModule(sessions, scope.ProfileProvider));
+        var handlers = new McpToolHandlers(process, moduleFactory: scope =>
+            new SqlHarnessModule(sessions, () => scope.Profiles));
         using var guard = new CancellationTokenSource(Budget);
 
         var result = await handlers.QueryAsync(
-            null!, new McpRequestScopeArgument("scope-a", new() { ["tenant"] = "a" }), "SELECT 1", ct: guard.Token);
+            null!, "test/scope-a/a", "SELECT 1", ct: guard.Token);
 
         AssertCancelled(result, "sqlharness_query");
         await sessions.FirstExecuteEntered.Task.WaitAsync(Budget);
         await sessions.FirstSessionDisposed.Task.WaitAsync(Budget);
     }
 
-    private static Dictionary<string, object?> QueryArgs(string sql) => new() { ["sql"] = sql };
+    private static Dictionary<string, object?> QueryArgs(string sql) => new() { ["target"] = Target, ["sql"] = sql };
 
     /// <summary>
     /// Real protocol path: the fixed-scope catalog on the SDK stream transport,
@@ -249,7 +250,7 @@ public sealed class McpCancellationTests
             var serverToClient = new Pipe();
             var options = McpHost.CreateServerOptions();
             var scope = TestScope();
-            McpToolCatalog.Wire(options, scope, new SqlHarnessModule(sessions, scope.ProfileProvider), hostShutdown: started._lifetime.Token);
+            McpTest.Wire(options, scope, new SqlHarnessModule(sessions, () => scope.Profiles), hostShutdown: started._lifetime.Token);
             started._server = McpServer.Create(
                 new StreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "t5-concurrency", NullLoggerFactory.Instance),
                 options, NullLoggerFactory.Instance, serviceProvider: null);
@@ -297,13 +298,13 @@ public sealed class McpCancellationTests
     {
         var sessions = new CoreSessionFactory(blockedSessions: 2);
         var scope = TestScope();
-        var handlers = new McpToolHandlers(scope, new SqlHarnessModule(sessions, scope.ProfileProvider));
+        var handlers = McpTest.Handlers(scope, new SqlHarnessModule(sessions, () => scope.Profiles));
         using var cancelFirst = new CancellationTokenSource(Budget);
         using var keepSecond = new CancellationTokenSource(Budget);
 
-        var first = handlers.QueryAsync(null!, "SELECT 1 AS A", ct: cancelFirst.Token);
+        var first = handlers.QueryAsync(null!, Target, "SELECT 1 AS A", ct: cancelFirst.Token);
         await sessions.SessionEntered(1).WaitAsync(Budget);
-        var second = handlers.QueryAsync(null!, "SELECT 2 AS A", ct: keepSecond.Token);
+        var second = handlers.QueryAsync(null!, Target, "SELECT 2 AS A", ct: keepSecond.Token);
         // A second call that returns before reaching Core was rejected, not run.
         await Task.WhenAny(sessions.SessionEntered(2), second).WaitAsync(Budget);
         Assert.False(second.IsCompleted, second.IsCompleted ? Text(await second) : null);
@@ -325,12 +326,12 @@ public sealed class McpCancellationTests
     [Fact]
     public async Task Process_deadline_cancels_a_long_call()
     {
-        var scope = TestScope(new McpServerOptions { Profile = "mcp-t5", MaxOperationSeconds = 1 });
+        var scope = TestScope(new McpServerOptions { Targets = ["test/mcp-t5"], MaxOperationSeconds = 1 });
         var module = new CancellingModule();
-        var handlers = new McpToolHandlers(scope, module);
+        var handlers = McpTest.Handlers(scope, module);
         using var cts = new CancellationTokenSource(Budget);
 
-        var result = await handlers.QueryAsync(null!, "SELECT 1", ct: cts.Token);
+        var result = await handlers.QueryAsync(null!, Target, "SELECT 1", ct: cts.Token);
 
         AssertCancelled(result, "sqlharness_query");
         await module.CancelObserved.Task.WaitAsync(Budget, CancellationToken.None);
@@ -340,21 +341,21 @@ public sealed class McpCancellationTests
     public async Task Per_call_deadline_lowers_the_process_maximum_only()
     {
         var module = new CancellingModule();
-        var handlers = new McpToolHandlers(TestScope(), module);
+        var handlers = McpTest.Handlers(TestScope(), module);
         using var cts = new CancellationTokenSource(Budget);
 
         // Out-of-range per-call requests fail closed before executing.
         AssertInvalidBudget(
-            await handlers.QueryAsync(null!, "SELECT 1", maxOperationSeconds: 0, ct: cts.Token),
+            await handlers.QueryAsync(null!, Target, "SELECT 1", maxOperationSeconds: 0, ct: cts.Token),
             "sqlharness_query");
         AssertInvalidBudget(
-            await handlers.QueryAsync(null!, "SELECT 1", maxResultBytes: 1000, ct: cts.Token),
+            await handlers.QueryAsync(null!, Target, "SELECT 1", maxResultBytes: 1000, ct: cts.Token),
             "sqlharness_query");
         Assert.Empty(module.Operations);
 
         // Lowering the deadline below the process maximum cancels the call.
         AssertCancelled(
-            await handlers.QueryAsync(null!, "SELECT 1", maxOperationSeconds: 1, ct: cts.Token),
+            await handlers.QueryAsync(null!, Target, "SELECT 1", maxOperationSeconds: 1, ct: cts.Token),
             "sqlharness_query");
     }
 
@@ -365,20 +366,20 @@ public sealed class McpCancellationTests
         // budget, so a natural stop stays a controlled exit 7 inside it.
         var captured = new List<SqlHarnessOperation>();
         var capturing = new CapturingModule(captured);
-        var handlers = new McpToolHandlers(TestScope(), capturing);
+        var handlers = McpTest.Handlers(TestScope(), capturing);
         using var cts = new CancellationTokenSource(Budget);
 
         // Process maximum (900 s) caps a 2 h watch.
-        var capped = await handlers.WatchAsync(null!, "SELECT 1", maxDuration: "2h", ct: cts.Token);
+        var capped = await handlers.WatchAsync(null!, Target, "SELECT 1", maxDuration: "2h", ct: cts.Token);
         Assert.False(capped.IsError == true, Text(capped));
         Assert.Equal(TimeSpan.FromSeconds(900), Assert.IsType<SqlHarnessWatchOperation>(captured[0]).MaxDuration);
 
         // A per-call request lowers it further; above-maximum clamps to it.
-        var lowered = await handlers.WatchAsync(null!, "SELECT 1", maxDuration: "2h", maxOperationSeconds: 30, ct: cts.Token);
+        var lowered = await handlers.WatchAsync(null!, Target, "SELECT 1", maxDuration: "2h", maxOperationSeconds: 30, ct: cts.Token);
         Assert.False(lowered.IsError == true, Text(lowered));
         Assert.Equal(TimeSpan.FromSeconds(30), Assert.IsType<SqlHarnessWatchOperation>(captured[1]).MaxDuration);
 
-        var clamped = await handlers.WatchAsync(null!, "SELECT 1", maxDuration: "2h", maxOperationSeconds: 3600, ct: cts.Token);
+        var clamped = await handlers.WatchAsync(null!, Target, "SELECT 1", maxDuration: "2h", maxOperationSeconds: 3600, ct: cts.Token);
         Assert.False(clamped.IsError == true, Text(clamped));
         Assert.Equal(TimeSpan.FromSeconds(900), Assert.IsType<SqlHarnessWatchOperation>(captured[2]).MaxDuration);
     }
@@ -401,8 +402,8 @@ public sealed class McpCancellationTests
 
         // The stub returns what Core returns on a natural watch deadline.
         var natural = new SqlHarnessOutcome(SqlHarnessExitCode.WatchMaxDuration, null, null);
-        var handlers = new McpToolHandlers(TestScope(), new FixedModule(natural));
-        var result = await handlers.WatchAsync(null!, "SELECT 1", ct: cts.Token);
+        var handlers = McpTest.Handlers(TestScope(), new FixedModule(natural));
+        var result = await handlers.WatchAsync(null!, Target, "SELECT 1", ct: cts.Token);
 
         Assert.False(result.IsError == true, Text(result));
         var envelope = Envelope(result);

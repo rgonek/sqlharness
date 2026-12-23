@@ -195,11 +195,11 @@ public sealed class AnnotateToolTests
     {
         var profiles = new Dictionary<string, SqlHarness.Core.Targets.TargetProfile>(StringComparer.Ordinal)
         {
-            ["profile"] = new("server.invalid", "db", new Dictionary<string, string>(), "integrated"),
+            ["test/profile"] = new("server.invalid", "db", new Dictionary<string, string>(), "integrated"),
         };
-        var scope = McpScope.Create(new McpServerOptions { Profile = "profile" }, profiles);
-        var off = McpToolCatalog.CreateTools(scope, scope.CreateModule());
-        var on = McpToolCatalog.CreateTools(scope, scope.CreateModule(), operationAnnotationsEnabled: true);
+        var scope = McpTest.Scope(new McpServerOptions { Targets = ["test/profile"] }, profiles);
+        var off = McpTest.Tools(scope, McpTest.Module(scope));
+        var on = McpTest.Tools(scope, McpTest.Module(scope), annotations: true);
 
         Assert.Equal(9, off.Count);
         Assert.DoesNotContain(off, tool => tool.ProtocolTool.Name == "sqlharness_annotate");

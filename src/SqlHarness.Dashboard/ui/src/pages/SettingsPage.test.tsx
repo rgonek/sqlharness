@@ -15,7 +15,7 @@ const response = (over: Partial<SettingsResponse> = {}): SettingsResponse => ({
     diagnostics: { enabled: false },
     mutations: { defaultMode: "never", verification: "click", approvalTimeoutSeconds: 120 },
     connection: { timeoutSeconds: 30 },
-    execution: { defaultTimeoutSeconds: 30 },
+    execution: { defaultTimeoutSeconds: 30 }, concurrency: { maxPerConnection: 0, queueSeconds: 5 },
   },
   ...over,
 })
@@ -103,6 +103,17 @@ test("numeric settings save on commit and preserve the other settings", async ()
   }
 })
 
+test("concurrency is unlimited until the operator sets a limit", async () => {
+  const puts = stubSettings(response())
+  renderApp("/settings")
+  const field = await screen.findByRole("spinbutton", { name: "Concurrent operations per connection" })
+  expect(field).toHaveValue(0)
+  await userEvent.clear(field)
+  await userEvent.type(field, "4{Enter}")
+  await waitFor(() => expect(puts).toHaveLength(1))
+  expect(puts[0].body).toMatchObject({ concurrency: { maxPerConnection: 4, queueSeconds: 5 } })
+})
+
 test("SQL execution settings show API field errors", async () => {
   stubSettingsPageFetch({
     "/api/settings": response(),
@@ -131,7 +142,7 @@ test("storing sensitive data requires confirmation only when enabling it", async
   await userEvent.click(within(dialog).getByRole("button", { name: "Enable" }))
   await waitFor(() => expect(puts).toHaveLength(1))
   expect((puts[0].body as Put).journal.storeSensitive).toBe(true)
-  expect(await screen.findByText(/restart running/)).toBeInTheDocument()
+  expect(await screen.findByText(/restart them to apply/)).toBeInTheDocument()
 
   await userEvent.click(screen.getByRole("switch", { name: "Store sensitive data" }))
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument()

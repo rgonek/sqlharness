@@ -19,7 +19,7 @@ namespace SqlHarness.Mcp.Tests;
 [Collection("McpScopeHome")]
 public sealed class McpMutationToolTests
 {
-    private const string Profile = "mutation-test";
+    private const string Profile = "test/mutation-test";
     private const string Sql = "INSERT INTO dbo.Items (Name) VALUES (@name);";
 
     private static IReadOnlyDictionary<string, TargetProfile> Profiles() => new Dictionary<string, TargetProfile>
@@ -38,7 +38,7 @@ public sealed class McpMutationToolTests
         await host.CallMutationAsync(Args());
 
         Assert.NotNull(message);
-        Assert.StartsWith("[test] Data change approval\n\nDatabase: testdb\nServer: localhost\nProfile: mutation-test\n", message);
+        Assert.StartsWith("[test] Data change approval\n\nDatabase: testdb\nServer: localhost\nTarget: test/mutation-test\n", message);
         Assert.Contains("Parameters:\n", message, StringComparison.Ordinal);
         Assert.EndsWith("SQL:\n" + Sql, message);
         Assert.DoesNotContain("Choose Approve or Deny", message, StringComparison.Ordinal);
@@ -49,7 +49,7 @@ public sealed class McpMutationToolTests
     public void Catalog_exposes_nine_tools_with_mutation_within_tools_list_budget()
     {
         var scope = FixedScope();
-        var tools = McpToolCatalog.CreateTools(scope, new SqlHarnessModule())
+        var tools = McpTest.Tools(scope, new SqlHarnessModule())
             .Select(tool => tool.ProtocolTool)
             .ToArray();
         var json = JsonSerializer.Serialize(tools);
@@ -294,12 +294,12 @@ public sealed class McpMutationToolTests
     public async Task Request_scope_requires_and_validates_target_before_broker_submission()
     {
         var process = McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = [Profile] },
+            new McpServerOptions { Targets = [Profile] },
             Profiles);
         var broker = new FakeBroker(_ => throw new Xunit.Sdk.XunitException("The broker must not be called."));
         await using var host = await HostedServer.CreateAsync(process, broker);
         var args = Args();
-        args["target"] = new { profile = "outside-allowlist", vars = new { } };
+        args["target"] = "test/outside-allowlist";
 
         var result = await host.CallMutationAsync(args);
 
@@ -311,12 +311,12 @@ public sealed class McpMutationToolTests
     public async Task Request_scope_mutation_uses_the_validated_target()
     {
         var process = McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = [Profile] },
+            new McpServerOptions { Targets = [Profile] },
             Profiles);
         var broker = new FakeBroker(_ => Task.FromResult(new MutationBrokerResult(MutationStatus.Success, null, QueryResult())));
         await using var host = await HostedServer.CreateAsync(process, broker);
         var args = Args();
-        args["target"] = new { profile = Profile, vars = new { } };
+        args["target"] = Profile;
 
         var result = await host.CallMutationAsync(args);
 
@@ -325,14 +325,30 @@ public sealed class McpMutationToolTests
         Assert.Equal(Profile, Assert.Single(broker.Requests).Profile);
     }
 
+    [Fact]
+    public async Task Table_and_list_parameters_are_refused_before_broker_submission()
+    {
+        var broker = new FakeBroker(_ => throw new Xunit.Sdk.XunitException("The broker must not be called."));
+        await using var host = await HostedServer.CreateAsync(FixedScope(), broker);
+        var args = Args();
+        args["parameters"] = new[] { new { name = "Ids", kind = "tvp", type = "dbo.IdList", rows = new[] { new[] { "1" } } } };
+
+        var result = await host.CallMutationAsync(args);
+
+        Assert.True(result.IsError == true);
+        Assert.Contains("kind", Envelope(result).RootElement.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Empty(broker.Requests);
+    }
+
     private static Dictionary<string, object?> Args() => new()
     {
+        ["target"] = Profile,
         ["sql"] = Sql,
         ["parameters"] = new[] { new { name = "name", type = "nvarchar", value = "saved" } },
     };
 
-    private static McpScope FixedScope() => McpScope.Create(
-        new McpServerOptions { Profile = Profile }, Profiles());
+    private static McpScope FixedScope() => McpTest.Scope(
+        new McpServerOptions { Targets = [Profile] }, Profiles());
 
     private static SqlHarnessQueryReport QueryResult() => new(
         new SqlHarnessTargetIdentityReport("req-srv", "req-db", "localhost", "testdb", Profile),
@@ -422,7 +438,7 @@ public sealed class McpMutationToolTests
         }
 
         public static Task<HostedServer> CreateAsync(McpScope scope, IMutationBrokerClient broker, bool form = false, string? decision = null, string? version = null, IMcpClock? clock = null, Action<ElicitRequestParams?>? onElicit = null) =>
-            CreateAsync(options => McpToolCatalog.Wire(options, scope, scope.CreateModule(),
+            CreateAsync(options => McpTest.Wire(options, scope, McpTest.Module(scope),
                 clock: clock, mutationBroker: broker, mutationSessionKey: "mcp:stable-test"), form, decision, version, onElicit);
 
         public static Task<HostedServer> CreateAsync(McpProcessContext process, IMutationBrokerClient broker) =>

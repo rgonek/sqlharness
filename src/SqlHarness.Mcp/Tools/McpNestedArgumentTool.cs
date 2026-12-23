@@ -14,23 +14,38 @@ internal sealed class McpNestedArgumentTool(McpServerTool inner) : DelegatingMcp
         RequestContext<CallToolRequestParams> request, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (TargetProblem(request.Params?.Arguments) is { } problem)
+            return ValueTask.FromResult(Reject(problem));
         if (request.Params?.Arguments is { } arguments &&
             ProtocolTool.InputSchema.TryGetProperty("properties", out var properties))
         {
             foreach (var (name, value) in arguments)
             {
-                // Request target shape and variable names have their own scoped validation.
-                if (!name.Equals("target", StringComparison.OrdinalIgnoreCase) &&
-                    TryGetProperty(properties, name, out var property) &&
+                if (TryGetProperty(properties, name, out var property) &&
                     FindUnknown(value, property.Value, property.Name) is { } message)
-                {
-                    var outcome = new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, message);
-                    var budget = new McpResultBudget(McpLimits.MinCallToolResultBudgetBytes);
-                    return ValueTask.FromResult(McpResultAdapter.Adapt(outcome, ProtocolTool.Name, budget));
-                }
+                    return ValueTask.FromResult(Reject(message));
             }
         }
         return base.InvokeAsync(request, cancellationToken);
+    }
+
+    private CallToolResult Reject(string message) => McpResultAdapter.Adapt(
+        new SqlHarnessOutcome(SqlHarnessExitCode.Safety, null, message),
+        ProtocolTool.Name, new McpResultBudget(McpLimits.MinCallToolResultBudgetBytes));
+
+    /// <summary>The SDK reports a missing or mistyped argument without saying which one or how to fix it.</summary>
+    private string? TargetProblem(IDictionary<string, JsonElement>? arguments)
+    {
+        if (!ProtocolTool.InputSchema.TryGetProperty("required", out var required) ||
+            !required.EnumerateArray().Any(name => name.ValueEquals("target")))
+            return null;
+        var supplied = (arguments ?? new Dictionary<string, JsonElement>())
+            .FirstOrDefault(argument => argument.Key.Equals("target", StringComparison.OrdinalIgnoreCase));
+        if (supplied.Key is null)
+            return "The target argument is required. Get exact addresses from sqlharness_capabilities.";
+        return supplied.Value.ValueKind == JsonValueKind.String
+            ? null
+            : "The target argument must be one address string, for example \"uat/orders\". Get exact addresses from sqlharness_capabilities.";
     }
 
     private static string? FindUnknown(JsonElement value, JsonElement schema, string path)

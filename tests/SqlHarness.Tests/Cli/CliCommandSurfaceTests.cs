@@ -11,11 +11,11 @@ public sealed class CliCommandSurfaceTests
 {
     private static readonly string[] Remaining =
     [
-        "artifact", "capabilities", "compare", "dashboard", "doctor", "mcp", "measure", "mutation", "plan", "query", "snapshot", "watch",
+        "artifact", "capabilities", "compare", "dashboard", "doctor", "mcp", "measure", "mutation", "plan", "query", "snapshot", "targets", "watch",
     ];
 
     [Theory]
-    [InlineData("", "bin:", "profiles:")]
+    [InlineData("", "bin:", "targets:")]
     [InlineData("query --unknown --help", "sqlharness query", "--max-rows")]
     public async Task Home_and_requested_help_are_available_without_a_command_invocation(
         string arguments, string firstMarker, string secondMarker)
@@ -47,13 +47,13 @@ public sealed class CliCommandSurfaceTests
         try
         {
             await File.WriteAllTextAsync(sql, "SELECT 1");
-            await File.WriteAllTextAsync(profiles, """
-                {"probe":{"server":"sqlharness-test.invalid","database":"probe","auth":"integrated","vars":{}}}
-                """);
+            await File.WriteAllTextAsync(profiles, TestTargets.Document("""
+                {"dev/probe":{"server":"sqlharness-test.invalid","database":"probe","auth":"integrated","vars":{}}}
+                """));
             await File.WriteAllTextAsync(config, """{"journal":{"enabled":false}}""");
             var start = new ProcessStartInfo("dotnet")
             {
-                ArgumentList = { Path.Combine(AppContext.BaseDirectory, "sqlharness.dll"), "query", "probe",
+                ArgumentList = { Path.Combine(AppContext.BaseDirectory, "sqlharness.dll"), "query", "dev/probe",
                     "--file", sql, "--timeout", "900", "--dry-run" },
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

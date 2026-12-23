@@ -8,7 +8,7 @@ namespace SqlHarness.Mcp;
 /// MCP agent envelope v3. Required fields are <c>schemaVersion</c>,
 /// <c>status</c>, and <c>result</c>. <c>error</c> and <c>truncation</c> are
 /// omitted when empty. <c>operationRef</c> is present only for journaled,
-/// annotation-enabled eligible calls. Optional help and nextCall fit within the result budget.
+/// annotation-enabled eligible calls. <c>target</c> survives every budget. Optional help and nextCall fit within the result budget.
 /// </summary>
 public sealed record McpAgentEnvelope(
     int SchemaVersion,
@@ -22,6 +22,10 @@ public sealed record McpAgentEnvelope(
 {
     /// <summary>MCP envelope schema version. Independent of the CLI envelope.</summary>
     public const int Version = 3;
+
+    /// <summary>Present on every result, success or failure, once the call resolved its target.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SqlHarnessTargetEcho? Target { get; init; }
 }
 
 public sealed record McpNextCall(string Tool, IReadOnlyDictionary<string, object?> Arguments);

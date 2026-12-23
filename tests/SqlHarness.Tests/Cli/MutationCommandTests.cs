@@ -25,7 +25,7 @@ public sealed class MutationCommandTests : IDisposable
     {
         var report = QueryReport();
         var broker = new RecordingBroker(new(MutationStatus.Success, null, report));
-        var run = await Run(broker, "mutation", "ss", "--var", "tenant=alpha", "--file", Sql("DELETE FROM dbo.T;"),
+        var run = await Run(broker, "mutation", "ss/alpha", "--file", Sql("DELETE FROM dbo.T;"),
             "--param", "code:int=42", "--timeout", "45", "--max-rows", "7", "--expect-database", "db", "--output", "agent");
 
         Assert.True(run.Exit == 0, run.Output);
@@ -33,7 +33,7 @@ public sealed class MutationCommandTests : IDisposable
         Assert.Contains("success", run.Output, StringComparison.Ordinal);
         Assert.Contains("db", run.Output, StringComparison.Ordinal);
         Assert.Equal("DELETE FROM dbo.T;", broker.Request!.Sql);
-        Assert.Equal("alpha", broker.Request.Vars["tenant"]);
+        Assert.Equal("ss/alpha", broker.Request.Profile);
         Assert.Equal(new SqlHarnessParameterInput("code", "int", "42"), Assert.Single(broker.Request.Parameters));
         Assert.Equal(45, broker.Request.TimeoutSeconds);
         Assert.Equal(7, broker.Request.MaxRows);

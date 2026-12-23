@@ -43,7 +43,7 @@ public sealed record AuthSpec(
         return new AuthSpec(strategy, sqlUser, passwordEnvVar, trustServerCertificate);
     }
 
-    internal string BuildConnectionString(string server, string database, int connectTimeoutSeconds)
+    internal string BuildConnectionString(string server, string database, int connectTimeoutSeconds, bool isFabric = false)
     {
         var builder = new SqlConnectionStringBuilder
         {
@@ -56,7 +56,7 @@ public sealed record AuthSpec(
         if (TrustServerCertificate)
             builder.TrustServerCertificate = true;
 
-        if (FabricEndpoint.IsFabricSqlEndpoint(server))
+        if (isFabric || FabricEndpoint.IsFabricSqlEndpoint(server))
             builder.Pooling = false;
 
         switch (Strategy)

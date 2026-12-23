@@ -8,6 +8,8 @@ namespace SqlHarness.Mcp.Tests;
 
 public sealed class McpCallRegistryTests : IDisposable
 {
+    private const string Target = "test/mcp-t5";
+
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sqlharness-mcp-cancel-" + Guid.NewGuid().ToString("N"));
 
@@ -44,11 +46,11 @@ public sealed class McpCallRegistryTests : IDisposable
         Assert.Null(McpCallRegistry.Classify(new CancellationToken(canceled: true)));
     }
 
-    private static McpScope Scope(int maxOperationSeconds = 300) => McpScope.Create(
-        new McpServerOptions { Profile = "mcp-t5", MaxOperationSeconds = maxOperationSeconds },
+    private static McpScope Scope(int maxOperationSeconds = 300) => McpTest.Scope(
+        new McpServerOptions { Targets = ["test/mcp-t5"], MaxOperationSeconds = maxOperationSeconds },
         new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
+            ["test/mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
         });
 
     private sealed class BlockingModule : ISqlHarnessModule
@@ -76,7 +78,7 @@ public sealed class McpCallRegistryTests : IDisposable
             () => journal,
             () => new SessionIdentity("mcp:test", "claude", "mcp-clientinfo", JournalTransport.Mcp, "c", "1", "fixed", null, null, 1, null, null),
             McpCallRegistry.Classify);
-        return (new McpToolHandlers(Scope(maxOperationSeconds), module, hostShutdown: hostShutdown), inner, database);
+        return (McpTest.Handlers(Scope(maxOperationSeconds), module, hostShutdown: hostShutdown), inner, database);
     }
 
     private static string? ReasonOf(string database, string operation)
@@ -96,7 +98,7 @@ public sealed class McpCallRegistryTests : IDisposable
         var (handlers, inner, database) = Create(CancellationToken.None);
         using var request = new CancellationTokenSource(Budget);
 
-        var call = handlers.QueryAsync(null!, "SELECT 1", ct: request.Token);
+        var call = handlers.QueryAsync(null!, Target, "SELECT 1", ct: request.Token);
         await inner.Entered.Task.WaitAsync(Budget);
         await request.CancelAsync();
         await call.WaitAsync(Budget);
@@ -111,7 +113,7 @@ public sealed class McpCallRegistryTests : IDisposable
         var (handlers, inner, database) = Create(shutdown.Token);
         using var request = new CancellationTokenSource(Budget);
 
-        var call = handlers.QueryAsync(null!, "SELECT 1", ct: request.Token);
+        var call = handlers.QueryAsync(null!, Target, "SELECT 1", ct: request.Token);
         await inner.Entered.Task.WaitAsync(Budget);
         await shutdown.CancelAsync();
         await request.CancelAsync();
@@ -126,7 +128,7 @@ public sealed class McpCallRegistryTests : IDisposable
         var (handlers, _, database) = Create(CancellationToken.None, maxOperationSeconds: 1);
         using var request = new CancellationTokenSource(Budget);
 
-        await handlers.QueryAsync(null!, "SELECT 1", ct: request.Token).WaitAsync(Budget);
+        await handlers.QueryAsync(null!, Target, "SELECT 1", ct: request.Token).WaitAsync(Budget);
 
         Assert.Equal("deadline", ReasonOf(database, "query"));
     }
@@ -137,7 +139,7 @@ public sealed class McpCallRegistryTests : IDisposable
         var (handlers, inner, database) = Create(CancellationToken.None);
         using var request = new CancellationTokenSource(Budget);
 
-        var call = handlers.QueryAsync(null!, "SELECT 1", ct: request.Token);
+        var call = handlers.QueryAsync(null!, Target, "SELECT 1", ct: request.Token);
         await inner.Entered.Task.WaitAsync(Budget);
         await request.CancelAsync();
         await handlers.PlanAsync(null!, "<ShowPlanXML/>", ct: CancellationToken.None).WaitAsync(Budget);

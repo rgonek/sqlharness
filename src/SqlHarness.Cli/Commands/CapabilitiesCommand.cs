@@ -9,14 +9,18 @@ using SqlHarness.Dashboard;
 
 namespace SqlHarness.Cli.Commands;
 
-[Description("Describe the local SQLHarness command contract, including query and mutation, and the engine contract plus active compare-context and sensitive plan-storage state; with a profile, add that engine's parameter types, limits and engineGuidance (offline, never connects).")]
-public sealed class CapabilitiesCommand(OutputContext output, Renderer renderer, CompareConfig compareConfig, SqlHarnessConfig config) : AsyncCommand<CapabilitiesCommand.Settings>
+[Description("Describe the local SQLHarness command contract, including query and mutation, and the engine contract plus active compare-context and sensitive plan-storage state; with a target or platform, add its parameter types, limits and engineGuidance (offline, never connects).")]
+public sealed class CapabilitiesCommand(OutputContext output, Renderer renderer, SqlHarnessConfig config) : AsyncCommand<CapabilitiesCommand.Settings>
 {
     public sealed class Settings : CommandSettings
     {
-        [CommandArgument(0, "[profile]")]
-        [Description("Optional target profile: scope the document to its engine. Read offline; secrets and variables are not needed.")]
-        public string? Profile { get; set; }
+        [CommandArgument(0, "[target]")]
+        [Description("Optional target address: describe it and scope the document to its platform. Read offline; secrets are not needed.")]
+        public string? Target { get; set; }
+
+        [CommandOption("--platform <PLATFORM>")]
+        [Description("Scope the document to sqlserver, fabric or postgres. Exclusive with a target.")]
+        public string? Platform { get; set; }
 
         [CommandOption("--json")]
         [Description("Write one JSON capabilities document.")]
@@ -28,25 +32,42 @@ public sealed class CapabilitiesCommand(OutputContext output, Renderer renderer,
         if (!settings.Json)
             return Task.FromResult(Reject("capabilities requires --json."));
 
+        if (settings.Target is not null && settings.Platform is not null)
+            return Task.FromResult(RejectTarget("safety_rejected", "Use a target address or --platform, not both."));
+
+        var dashboardReachable = DashboardLock.ReadRunning(SqlHarnessPaths.Home, ProcessInfo.Current) is not null;
         SqlHarnessCapabilities capabilities;
-        if (string.IsNullOrWhiteSpace(settings.Profile))
+        if (settings.Platform is not null)
         {
-            capabilities = SqlHarnessCapabilitiesProvider.Get(compareConfig, config.Mutations,
-                DashboardLock.ReadRunning(SqlHarnessPaths.Home, ProcessInfo.Current) is not null, config.Journal, config.Connection);
+            if (!TargetPlatformNames.TryParse(settings.Platform, out var platform))
+                return Task.FromResult(RejectTarget("safety_rejected", "--platform must be sqlserver, fabric or postgres."));
+            capabilities = SqlHarnessCapabilitiesProvider.Get(platform, null, config, dashboardReachable);
+        }
+        else if (string.IsNullOrWhiteSpace(settings.Target))
+        {
+            capabilities = SqlHarnessCapabilitiesProvider.Get(config, dashboardReachable);
         }
         else
         {
             try
             {
                 var profiles = ProfileStore.Load();
-                if (!profiles.TryGetValue(settings.Profile, out var profile))
-                    return Task.FromResult(RejectProfile("profile_unknown", UnknownProfileMessage(settings.Profile, profiles.Keys)));
-                capabilities = SqlHarnessCapabilitiesProvider.Get(settings.Profile, profile.Engine, compareConfig, profile, config.Mutations,
-                    DashboardLock.ReadRunning(SqlHarnessPaths.Home, ProcessInfo.Current) is not null, config.Journal, config.Connection);
+                var request = TargetResolver.Bind(new SqlTargetRequest(settings.Target, new Dictionary<string, string>()), profiles);
+                var profile = profiles[request.Profile!];
+                // A template is accepted too: guidance does not depend on the variable values.
+                var address = profile.Vars.Count == 0 || request.Vars.Count == 0
+                    ? null
+                    : TargetResolver.Resolve(request, profiles).Address;
+                capabilities = SqlHarnessCapabilitiesProvider.Get(
+                    profile.Platform, SqlHarnessCapabilitiesProvider.DescribeTarget(request.Profile!, profile, config, address), config, dashboardReachable);
+            }
+            catch (UnknownTargetException exception)
+            {
+                return Task.FromResult(RejectTarget(exception.Code, exception.Message, exception.Hint));
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return Task.FromResult(RejectProfile("profile_unavailable", $"Profile '{settings.Profile}' could not be resolved: {exception.Message}"));
+                return Task.FromResult(RejectTarget("target_unavailable", exception.Message));
             }
         }
 
@@ -55,17 +76,9 @@ public sealed class CapabilitiesCommand(OutputContext output, Renderer renderer,
         return Task.FromResult((int)SqlHarnessExitCode.Success);
     }
 
-    private static string UnknownProfileMessage(string profile, IEnumerable<string> configured)
+    private int RejectTarget(string code, string message, string? hint = null)
     {
-        var names = configured.Order(StringComparer.Ordinal).ToArray();
-        return names.Length == 0
-            ? $"Unknown profile '{profile}'. No profiles are configured in {SqlHarnessPaths.TargetsFile}."
-            : $"Unknown profile '{profile}'. Configured profiles: {string.Join(", ", names)}.";
-    }
-
-    private int RejectProfile(string code, string message)
-    {
-        renderer.RenderError(SqlHarnessExitCode.Safety, message, OutputMode.Json, "capabilities", output.Capture, new SqlHarnessError(code, "profile", message));
+        renderer.RenderError(SqlHarnessExitCode.Safety, message, OutputMode.Json, "capabilities", output.Capture, new SqlHarnessError(code, "validation", message, hint));
         output.Capture.Flush();
         return (int)SqlHarnessExitCode.Safety;
     }

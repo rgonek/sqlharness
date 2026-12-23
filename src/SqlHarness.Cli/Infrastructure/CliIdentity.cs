@@ -21,10 +21,11 @@ internal static class CliIdentity
         output.WriteLine($"bin: {path}");
         output.WriteLine("description: Run bounded SQL, compare performance, and inspect plans.");
         output.WriteLine($"version: {Version}");
-        output.WriteLine($"profiles: {(File.Exists(SqlHarnessPaths.TargetsFile) ? "available" : "file missing")}");
+        output.WriteLine($"targets: {(File.Exists(SqlHarnessPaths.TargetsFile) ? "available" : "file missing")}");
         output.WriteLine($"journal: {(config.Journal.Enabled ? "enabled" : "disabled")}");
         output.WriteLine("help:");
         output.WriteLine("  sqlharness doctor --json");
         output.WriteLine("  sqlharness capabilities --json");
+        output.WriteLine("  sqlharness targets list");
     }
 }

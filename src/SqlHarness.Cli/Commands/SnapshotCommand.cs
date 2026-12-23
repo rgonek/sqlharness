@@ -61,7 +61,10 @@ public sealed class SnapshotCommand(ISqlHarnessModule module, OutputContext outp
                     settings.MaxRows,
                     settings.Name,
                     settings.Diff,
-                    settings.Force),
+                    settings.Force)
+                {
+                    UsesDefaultTimeout = settings.Timeout is null,
+                },
                 ResolveOutputMode(settings.Json, output: settings.Output),
                 ct);
         }

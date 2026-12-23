@@ -43,6 +43,11 @@ internal static class OperationFailureMapper
             {
                 Hint = MissingSqlParametersException.RecoveryHint,
             },
+            DescribedSafetyException described => SqlHarnessError.From(Map(exception, OperationPhase.Validation), safeMessage) with
+            {
+                Code = described.Code,
+                Hint = described.Hint,
+            },
             ArtifactStoragePreflightException storage => storage.ToError(knownSecrets),
             _ => null,
         };
@@ -56,6 +61,7 @@ internal static class OperationFailureMapper
         {
             ArtifactStoragePreflightException => SqlHarnessExitCode.LocalStorage,
             SqlTargetMismatchException => SqlHarnessExitCode.TargetMismatch,
+            ConnectionBusyException => SqlHarnessExitCode.Busy,
             SqlHarnessSafetyException => SqlHarnessExitCode.Safety,
             IOException or UnauthorizedAccessException when phase == OperationPhase.Validation => SqlHarnessExitCode.LocalStorage,
             AzureCliException => SqlHarnessExitCode.Authentication,

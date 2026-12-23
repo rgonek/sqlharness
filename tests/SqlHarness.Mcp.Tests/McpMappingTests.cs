@@ -11,6 +11,7 @@ using ModelContextProtocol.Server;
 using SqlHarness.Core;
 using SqlHarness.Core.Targets;
 using SqlHarness.Mcp.Tools;
+using SqlHarness.Tests;
 
 namespace SqlHarness.Mcp.Tests;
 
@@ -27,8 +28,10 @@ namespace SqlHarness.Mcp.Tests;
 [Collection("McpScopeHome")]
 public sealed class McpMappingTests : IDisposable
 {
-    private const string ProfileName = "mcp-t3-map";
-    private const string PgProfileName = "mcp-t3-map-pg";
+    private const string ProfileName = "test/mcp-t3-map/{tenant}";
+    private const string Target = "test/mcp-t3-map/frozen";
+    private const string PgProfileName = "test/mcp-t3-map-pg/{tenant}";
+    private const string PgTarget = "test/mcp-t3-map-pg/frozen";
     private const string CrossDatabaseSql = "SELECT * FROM [otherdb].dbo.T";
     private const string UnicodeValue = "zażółć gęślą jaźń €";
     private const string SecretValue = "t0p-s3cret-value";
@@ -49,14 +52,14 @@ public sealed class McpMappingTests : IDisposable
         _targetsFile = Path.Combine(_home, "targets.json");
         File.WriteAllText(
             _targetsFile,
-            "{\""
+            TestTargets.Document("{\""
             + ProfileName
             + "\": {\"server\": \"mcp-unreachable.invalid\", \"database\": \"reportdb\", "
             + "\"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}, \""
             + PgProfileName
             + "\": {\"server\": \"mcp-unreachable.invalid\", \"database\": \"pgdb\", "
             + "\"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"sql\", "
-            + "\"sqlUser\": \"mcp\", \"passwordEnvVar\": \"SQLHARNESS_MCP_TEST_PW\", \"engine\": \"postgres\"}}");
+            + "\"sqlUser\": \"mcp\", \"passwordEnvVar\": \"SQLHARNESS_MCP_TEST_PW\", \"engine\": \"postgres\"}}"));
     }
 
     public void Dispose()
@@ -74,22 +77,20 @@ public sealed class McpMappingTests : IDisposable
         }
     }
 
-    private McpScope Scope(string? profile = null) => McpScope.Create(
+    private McpScope Scope(string target = Target) => McpTest.Scope(
         new McpServerOptions
         {
-            Profile = profile ?? ProfileName,
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+            Targets = [target],
         },
         ProfileStore.Load(_targetsFile));
 
     [Fact]
-    public void Request_capabilities_only_exposes_operator_allowlist_and_process_limits()
+    public void Capabilities_expose_only_the_allowlist_and_process_limits()
     {
         var fixedScope = Scope();
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
+            Targets = [Target],
             MaxResultBytes = 8192,
             MaxOperationSeconds = 30,
         }, () => fixedScope.Profiles);
@@ -97,29 +98,27 @@ public sealed class McpMappingTests : IDisposable
         var document = McpOperationMapper.BuildCapabilities(process, includeDiagnostics: false);
         var json = JsonSerializer.Serialize(document);
 
-        Assert.Equal("request", document.ScopeMode);
-        Assert.Equal([ProfileName], document.AllowedProfiles);
-        Assert.Equal(["sqlserver"], document.Engines);
+        Assert.Equal([Target], document.TargetPatterns);
+        Assert.Equal(ProfileName, Assert.Single(document.Targets).Template);
         Assert.Equal(new McpProcessLimits(8192, 30, 30), document.ProcessLimits);
         Assert.Equal(new McpArtifactPageLimits(1, 512, 32, 32, 128, 128, 128), document.ArtifactPages);
-        Assert.DoesNotContain("frozen", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("^frozen$", json, StringComparison.Ordinal);
         Assert.DoesNotContain(PgProfileName, json, StringComparison.Ordinal);
         using var capabilityJson = JsonDocument.Parse(JsonSerializer.Serialize(document, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         Assert.Equal("never", capabilityJson.RootElement.GetProperty("mutations").GetProperty("defaultMode").GetString());
-        var policy = Assert.Single(capabilityJson.RootElement.GetProperty("allowedProfileMutations").EnumerateArray());
-        Assert.Equal(ProfileName, policy.GetProperty("profile").GetString());
-        Assert.Equal("never", policy.GetProperty("mode").GetString());
-        Assert.False(policy.GetProperty("writerConfigured").GetBoolean());
+        var target = Assert.Single(capabilityJson.RootElement.GetProperty("targets").EnumerateArray());
+        Assert.Equal("never", target.GetProperty("mutationMode").GetString());
+        Assert.False(target.GetProperty("writerConfigured").GetBoolean());
+        Assert.Equal(["tenant"], target.GetProperty("vars").EnumerateArray().Select(name => name.GetString()));
         Assert.DoesNotContain("passwordEnvVar", json, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void Request_capabilities_reports_live_global_mutation_policy_and_only_allowlisted_profile_modes()
+    public void Capabilities_report_global_mutation_policy_and_only_exposed_targets()
     {
         var process = McpProcessContext.Create(new McpServerOptions
         {
-            RequestScope = true,
-            AllowedProfiles = [ProfileName],
+            Targets = [Target],
         }, () => ProfileStore.Load(_targetsFile), config: new SqlHarnessConfig
         {
             Mutations = new MutationsConfig { DefaultMode = "operator", Verification = "click", ApprovalTimeoutSeconds = 240 },
@@ -132,27 +131,11 @@ public sealed class McpMappingTests : IDisposable
         Assert.Equal(240, document.GetProperty("mutations").GetProperty("approvalTimeoutSeconds").GetInt32());
         Assert.True(document.GetProperty("mutations").GetProperty("dashboardReachable").GetBoolean());
         Assert.Equal(75, document.GetProperty("connectionTimeoutSeconds").GetInt32());
-        Assert.Equal([ProfileName], document.GetProperty("allowedProfiles").EnumerateArray().Select(item => item.GetString()));
-        var profile = Assert.Single(document.GetProperty("allowedProfileMutations").EnumerateArray());
-        Assert.Equal(ProfileName, profile.GetProperty("profile").GetString());
-        Assert.Equal("operator", profile.GetProperty("mode").GetString());
-        Assert.False(profile.GetProperty("writerConfigured").GetBoolean());
-        Assert.False(document.TryGetProperty("profileMutations", out _));
+        var target = Assert.Single(document.GetProperty("targets").EnumerateArray());
+        Assert.Equal(ProfileName, target.GetProperty("template").GetString());
+        Assert.Equal("operator", target.GetProperty("mutationMode").GetString());
+        Assert.False(target.GetProperty("writerConfigured").GetBoolean());
         Assert.DoesNotContain("passwordEnvVar", document.GetRawText(), StringComparison.OrdinalIgnoreCase);
-
-        var fixedProcess = McpProcessContext.Create(new McpServerOptions
-        {
-            Profile = ProfileName,
-            Vars = new Dictionary<string, string> { ["tenant"] = "frozen" },
-        }, () => ProfileStore.Load(_targetsFile), config: new SqlHarnessConfig
-        {
-            Mutations = new MutationsConfig { DefaultMode = "operator" },
-        }, dashboardReachability: () => false);
-        var fixedDocument = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(fixedProcess, includeDiagnostics: false), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var activeProfile = fixedDocument.GetProperty("profileMutations");
-        Assert.Equal(ProfileName, activeProfile.GetProperty("name").GetString());
-        Assert.Equal("operator", activeProfile.GetProperty("mutationMode").GetString());
-        Assert.False(activeProfile.GetProperty("writerConfigured").GetBoolean());
     }
 
     [Fact]
@@ -160,27 +143,28 @@ public sealed class McpMappingTests : IDisposable
     {
         var profiles = ProfileStore.Load(_targetsFile).ToDictionary(pair => pair.Key, pair => pair.Value);
         profiles[ProfileName] = profiles[ProfileName] with { Mutations = new ProfileMutations(null, new MutationWriter(SameAsReader: true)) };
-        var process = McpProcessContext.Create(new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] },
+        var process = McpProcessContext.Create(new McpServerOptions { Targets = [Target] },
             () => profiles, config: new SqlHarnessConfig { Mutations = new MutationsConfig { DefaultMode = "yolo" } });
         var document = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(process, includeDiagnostics: false), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var profile = Assert.Single(document.GetProperty("allowedProfileMutations").EnumerateArray());
-        Assert.Equal("yolo", profile.GetProperty("mode").GetString());
+        var profile = Assert.Single(document.GetProperty("targets").EnumerateArray());
+        Assert.Equal("yolo", profile.GetProperty("mutationMode").GetString());
         Assert.True(profile.GetProperty("writerConfigured").GetBoolean());
     }
 
     [Fact]
-    public void Running_process_keeps_inherited_policy_and_writer_from_startup()
+    public void Running_process_reports_the_policy_of_the_current_files()
     {
         var profiles = ProfileStore.Load(_targetsFile).ToDictionary(pair => pair.Key, pair => pair.Value);
         profiles[ProfileName] = profiles[ProfileName] with { Mutations = new ProfileMutations(null, new MutationWriter(SameAsReader: true)) };
-        var process = McpProcessContext.Create(new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] },
+        var process = McpProcessContext.Create(new McpServerOptions { Targets = [Target] },
             () => profiles, config: new SqlHarnessConfig { Mutations = new MutationsConfig { DefaultMode = "operator" } });
+        Assert.Equal("operator", Assert.Single(McpOperationMapper.BuildCapabilities(process).Targets).MutationMode);
+
         profiles[ProfileName] = profiles[ProfileName] with { Mutations = new ProfileMutations("never", null) };
 
-        var document = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(process, includeDiagnostics: false), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var profile = Assert.Single(document.GetProperty("allowedProfileMutations").EnumerateArray());
-        Assert.Equal("operator", profile.GetProperty("mode").GetString());
-        Assert.True(profile.GetProperty("writerConfigured").GetBoolean());
+        var target = Assert.Single(McpOperationMapper.BuildCapabilities(process).Targets);
+        Assert.Equal("never", target.MutationMode);
+        Assert.False(target.WriterConfigured);
     }
 
     private static readonly string[] BroadFieldNames =
@@ -191,42 +175,32 @@ public sealed class McpMappingTests : IDisposable
 
     private McpProcessContext RequestProcess() =>
         McpProcessContext.Create(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = [ProfileName] },
+            new McpServerOptions { Targets = [Target] },
             () => ProfileStore.Load(_targetsFile));
 
     [Fact]
-    public void Default_capabilities_are_runtime_configuration_only_in_both_modes()
+    public void Default_capabilities_are_runtime_configuration_only()
     {
-        var fixedDocument = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(Scope(), includeDiagnostics: false), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var requestDocument = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(RequestProcess(), includeDiagnostics: false), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var document = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(RequestProcess()), new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
-        foreach (var document in new[] { fixedDocument, requestDocument })
-        {
-            foreach (var name in BroadFieldNames)
-                Assert.False(document.TryGetProperty(name, out _), name);
-            Assert.False(document.TryGetProperty("diagnostics", out _));
-            Assert.StartsWith("cfg_", document.GetProperty("configurationRef").GetString(), StringComparison.Ordinal);
-            Assert.True(document.GetProperty("processLimits").GetProperty("maxResultBytes").GetInt32() > 0);
-            Assert.True(document.GetProperty("processLimits").GetProperty("maxOperationSeconds").GetInt32() > 0);
-            Assert.True(document.TryGetProperty("inputRoots", out _));
-        }
-
-        Assert.Equal("fixed", fixedDocument.GetProperty("scopeMode").GetString());
-        Assert.True(fixedDocument.GetProperty("compareContext").GetProperty("requireContext").GetBoolean());
-        Assert.Equal("whole", fixedDocument.GetProperty("compareContext").GetProperty("wholeScope").GetString());
-        Assert.False(fixedDocument.TryGetProperty("allowedProfiles", out _));
-        Assert.Equal("request", requestDocument.GetProperty("scopeMode").GetString());
-        Assert.True(requestDocument.GetProperty("compareContext").GetProperty("requireContext").GetBoolean());
-        Assert.Equal([ProfileName], requestDocument.GetProperty("allowedProfiles").EnumerateArray().Select(item => item.GetString()));
-        Assert.Equal([ProfileName], requestDocument.GetProperty("allowedProfileMutations").EnumerateArray().Select(item => item.GetProperty("profile").GetString()));
-        Assert.False(requestDocument.TryGetProperty("profileMutations", out _));
+        foreach (var name in BroadFieldNames)
+            Assert.False(document.TryGetProperty(name, out _), name);
+        Assert.False(document.TryGetProperty("diagnostics", out _));
+        Assert.False(document.TryGetProperty("engineGuidance", out _));
+        Assert.StartsWith("cfg_", document.GetProperty("configurationRef").GetString(), StringComparison.Ordinal);
+        Assert.True(document.GetProperty("processLimits").GetProperty("maxResultBytes").GetInt32() > 0);
+        Assert.True(document.GetProperty("processLimits").GetProperty("maxOperationSeconds").GetInt32() > 0);
+        Assert.True(document.TryGetProperty("inputRoots", out _));
+        Assert.True(document.GetProperty("compareContext").GetProperty("requireContext").GetBoolean());
+        Assert.Equal("whole", document.GetProperty("compareContext").GetProperty("wholeScope").GetString());
+        Assert.Equal([ProfileName], document.GetProperty("targets").EnumerateArray().Select(item => item.GetProperty("template").GetString()));
     }
 
     [Fact]
     public void Capabilities_omit_versioning_instructions_when_compare_context_is_disabled()
     {
         var document = JsonSerializer.SerializeToElement(
-            McpOperationMapper.BuildCapabilities(Scope(), includeDiagnostics: false, compareConfig: new CompareConfig { RequireContext = false }),
+            McpOperationMapper.BuildCapabilities(McpTest.Process(Scope(), new CompareConfig { RequireContext = false }), includeDiagnostics: false),
             new JsonSerializerOptions(JsonSerializerDefaults.Web));
         var context = document.GetProperty("compareContext");
 
@@ -237,8 +211,8 @@ public sealed class McpMappingTests : IDisposable
     [Fact]
     public void Diagnostics_add_only_the_nonsecret_local_fields()
     {
-        var plain = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(Scope(), includeDiagnostics: false), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var diagnosed = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(Scope(), includeDiagnostics: true), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var plain = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(McpTest.Process(Scope()), includeDiagnostics: false), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var diagnosed = JsonSerializer.SerializeToElement(McpOperationMapper.BuildCapabilities(McpTest.Process(Scope()), includeDiagnostics: true), new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
         var added = diagnosed.EnumerateObject().Select(property => property.Name)
             .Except(plain.EnumerateObject().Select(property => property.Name)).ToArray();
@@ -253,31 +227,17 @@ public sealed class McpMappingTests : IDisposable
     {
         var root = CreateRoot("ref-root-" + Guid.NewGuid().ToString("N"));
         var process = RequestProcessWithRoots([root]);
-        var scope = ScopeWithRoots([root]);
 
         var first = McpOperationMapper.BuildCapabilities(process, includeDiagnostics: false).ConfigurationRef;
         var again = McpOperationMapper.BuildCapabilities(process, includeDiagnostics: true, inputRootCursor: 1).ConfigurationRef;
         Assert.Equal(first, again);
         Assert.NotEqual(first, McpOperationMapper.BuildCapabilities(RequestProcessWithRoots([root]), includeDiagnostics: false).ConfigurationRef);
-        Assert.Equal(
-            McpOperationMapper.BuildCapabilities(scope, includeDiagnostics: false).ConfigurationRef,
-            McpOperationMapper.BuildCapabilities(scope, includeDiagnostics: false, inputRootCursor: 1).ConfigurationRef);
-        Assert.NotEqual(
-            scope.ConfigurationRef,
-            ScopeWithRoots([root]).ConfigurationRef);
-        Assert.Equal(first, process.ResolveScope(new McpRequestScope(ProfileName, new Dictionary<string, string> { ["tenant"] = "frozen" })).ConfigurationRef);
-
-        foreach (var value in new[] { first, scope.ConfigurationRef })
+        foreach (var value in new[] { first })
         {
             Assert.DoesNotContain(Path.GetFileName(root), value, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(ProfileName, value, StringComparison.OrdinalIgnoreCase);
             Assert.Matches("^cfg_[0-9a-f]{24}$", value);
         }
-
-        var fixedViaProcess = McpProcessContext.Create(
-            new McpServerOptions { Profile = ProfileName, Vars = new Dictionary<string, string> { ["tenant"] = "frozen" } },
-            () => ProfileStore.Load(_targetsFile));
-        Assert.Equal(fixedViaProcess.FixedScope!.ConfigurationRef, McpOperationMapper.BuildCapabilities(fixedViaProcess, includeDiagnostics: false).ConfigurationRef);
     }
 
     [Fact]
@@ -297,7 +257,7 @@ public sealed class McpMappingTests : IDisposable
     public void Mutation_capabilities_fit_the_minimum_call_result_budget()
     {
         var scope = Scope();
-        var compact = McpOperationMapper.BuildCapabilities(scope, includeDiagnostics: false, compareConfig: new CompareConfig { RequireContext = false });
+        var compact = McpOperationMapper.BuildCapabilities(McpTest.Process(scope, new CompareConfig { RequireContext = false }), includeDiagnostics: false);
         var result = McpResultAdapter.Adapt(
             new SqlHarnessOutcome(SqlHarnessExitCode.Success, compact, null),
             "sqlharness_capabilities",
@@ -308,11 +268,10 @@ public sealed class McpMappingTests : IDisposable
     }
 
     private McpScope ScopeWithRoots(IReadOnlyList<string> roots, int maxResultBytes = McpLimits.DefaultProcessResultCeilingBytes) =>
-        McpScope.Create(
+        McpTest.Scope(
             new McpServerOptions
             {
-                Profile = ProfileName,
-                Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+                Targets = [Target],
                 InputRoots = roots,
                 MaxResultBytes = maxResultBytes,
             },
@@ -322,8 +281,7 @@ public sealed class McpMappingTests : IDisposable
         McpProcessContext.Create(
             new McpServerOptions
             {
-                RequestScope = true,
-                AllowedProfiles = [ProfileName],
+                Targets = [Target],
                 InputRoots = roots,
                 MaxResultBytes = maxResultBytes,
             },
@@ -345,12 +303,11 @@ public sealed class McpMappingTests : IDisposable
     {
         if (requestMode)
         {
-            var handlers = new McpRequestToolHandlers(RequestProcessWithRoots(roots, maxResultBytes));
+            var handlers = new McpToolHandlers(RequestProcessWithRoots(roots, maxResultBytes));
             return cursor => handlers.CapabilitiesAsync(null!, includeDiagnostics: true, inputRootCursor: cursor);
         }
 
-        var scope = ScopeWithRoots(roots, maxResultBytes);
-        var fixedHandlers = new McpToolHandlers(scope, scope.CreateModule());
+        var fixedHandlers = new McpToolHandlers(McpTest.Process(ScopeWithRoots(roots, maxResultBytes), maxResultBytes: maxResultBytes));
         return cursor => fixedHandlers.CapabilitiesAsync(null!, includeDiagnostics: true, inputRootCursor: cursor);
     }
 
@@ -399,7 +356,7 @@ public sealed class McpMappingTests : IDisposable
         var second = CreateRoot("beta");
         var scope = ScopeWithRoots([second + Path.DirectorySeparatorChar, first]);
 
-        var document = McpOperationMapper.BuildCapabilities(scope, includeDiagnostics: false);
+        var document = McpOperationMapper.BuildCapabilities(McpTest.Process(scope), includeDiagnostics: false);
 
         Assert.Equal(scope.InputRoots, document.InputRoots);
         Assert.Equal([second, first], document.InputRoots);
@@ -562,7 +519,8 @@ public sealed class McpMappingTests : IDisposable
         int timeout,
         int maxRows)
     {
-        Assert.Same(target, actual.Target);
+        Assert.Equal(target.Profile, actual.Target.Profile);
+        Assert.Equal(target.Vars, actual.Target.Vars);
         Assert.Equal(sql, actual.Sql);
         Assert.Empty(actual.Parameters);
         Assert.Equal(parameters, actual.TypedParameters);
@@ -588,8 +546,8 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording);
-        var result = await handlers.QueryAsync(null!, "SELECT 1", null, [P("customerId", "int", "42")], 30, 50, dryRun: true);
+        var handlers = McpTest.Handlers(scope, recording);
+        var result = await handlers.QueryAsync(null!, Target, "SELECT 1", null, [P("customerId", "int", "42")], 30, 50, dryRun: true);
         Assert.False(result.IsError == true);
         var operation = Assert.IsType<SqlHarnessQueryOperation>(Assert.Single(recording.Operations));
         AssertQueryOperation(
@@ -605,9 +563,9 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording, defaultExecutionTimeoutSeconds: 47);
+        var handlers = McpTest.Handlers(scope, recording, defaultTimeoutSeconds: 47);
 
-        var result = await handlers.QueryAsync(null!, "SELECT 1", timeout: timeout);
+        var result = await handlers.QueryAsync(null!, Target, "SELECT 1", timeout: timeout);
 
         Assert.False(result.IsError == true);
         Assert.Equal(expected, Assert.IsType<SqlHarnessQueryOperation>(Assert.Single(recording.Operations)).TimeoutSeconds);
@@ -620,9 +578,9 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording, defaultExecutionTimeoutSeconds: 47);
+        var handlers = McpTest.Handlers(scope, recording, defaultTimeoutSeconds: 47);
 
-        var result = await handlers.QueryAsync(null!, "SELECT 1", timeout: timeout);
+        var result = await handlers.QueryAsync(null!, Target, "SELECT 1", timeout: timeout);
 
         Assert.True(result.IsError == true);
         Assert.Empty(recording.Operations);
@@ -633,16 +591,16 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording, defaultExecutionTimeoutSeconds: 47);
+        var handlers = McpTest.Handlers(scope, recording, defaultTimeoutSeconds: 47);
         var source = new McpSqlSourceArgument { Sql = "SELECT 1" };
 
-        await handlers.QueryAsync(null!, "SELECT 1");
-        await handlers.MutationAsync(null!, "DELETE FROM dbo.T", dryRun: true);
-        await handlers.MeasureAsync(null!, source, timeout: null);
-        await handlers.CompareAsync(null!, source, source, "timeout-test", "whole", timeout: null);
-        await handlers.CompareWithoutContextAsync(null!, source, source, timeout: null);
-        await handlers.WatchAsync(null!, "SELECT 1");
-        await handlers.SnapshotAsync(null!, "capture", "timeout-test", "SELECT 1");
+        await handlers.QueryAsync(null!, Target, "SELECT 1");
+        await handlers.MutationAsync(null!, Target, "DELETE FROM dbo.T", dryRun: true);
+        await handlers.MeasureAsync(null!, Target, source, timeout: null);
+        await handlers.CompareAsync(null!, Target, source, source, "timeout-test", "whole", timeout: null);
+        await handlers.CompareWithoutContextAsync(null!, Target, source, source, timeout: null);
+        await handlers.WatchAsync(null!, Target, "SELECT 1");
+        await handlers.SnapshotAsync(null!, Target, "capture", "timeout-test", "SELECT 1");
 
         Assert.Equal(7, recording.Operations.Count);
         Assert.All(recording.Operations, operation => Assert.Equal(47, operation switch
@@ -703,11 +661,10 @@ public sealed class McpMappingTests : IDisposable
         var setB = Path.Combine(root, "b.sqljson");
         File.WriteAllText(setA, "{\"name\":\"a\",\"parameters\":[\"id:int=1\"]}");
         File.WriteAllText(setB, "{\"name\":\"b\",\"parameters\":[\"id:int=2\"]}");
-        var rooted = McpScope.Create(
+        var rooted = McpTest.Scope(
             new McpServerOptions
             {
-                Profile = ProfileName,
-                Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+                Targets = [Target],
                 InputRoots = [root],
             },
             ProfileStore.Load(_targetsFile));
@@ -769,11 +726,11 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording, compareConfig: new CompareConfig { RequireContext = true });
+        var handlers = McpTest.Handlers(scope, recording, compareConfig: new CompareConfig { RequireContext = true });
 
         var result = await handlers.MeasureAsync(
             null!,
-            new McpSqlSourceArgument { Sql = "SELECT 1" },
+            Target, new McpSqlSourceArgument { Sql = "SELECT 1" },
             subject: "orders-report",
             scope: "whole");
 
@@ -821,7 +778,7 @@ public sealed class McpMappingTests : IDisposable
         Assert.Equal("int", operation.TypedMatrix.Type);
         Assert.Equal(new string?[] { "1", null }, operation.TypedMatrix.Values.ToArray());
 
-        var outcome = await scope.CreateModule().ExecuteAsync(operation);
+        var outcome = await McpTest.Module(scope).ExecuteAsync(operation);
         Assert.Equal(SqlHarnessExitCode.Success, outcome.ExitCode);
         Assert.Equal(2, Assert.IsType<SqlHarnessDryRunReport>(outcome.Report).ParameterSets);
     }
@@ -831,7 +788,7 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var sessions = new CoreSessionFactory(blockFirstSession: false);
-        var module = new SqlHarnessModule(sessions, scope.ProfileProvider);
+        var module = new SqlHarnessModule(sessions, () => scope.Profiles);
         var operation = await McpOperationMapper.MapMeasureAsync(
             scope,
             new McpSqlSourceArgument { Sql = "SELECT @n" },
@@ -855,7 +812,7 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var sessions = new CoreSessionFactory(blockFirstSession: false);
-        var module = new SqlHarnessModule(sessions, scope.ProfileProvider);
+        var module = new SqlHarnessModule(sessions, () => scope.Profiles);
         var matrix = new McpMatrixArgument { Name = "n", Type = "int", Values = ["1", "01"] };
         var measure = await McpOperationMapper.MapMeasureAsync(
             scope, new McpSqlSourceArgument { Sql = "SELECT @n" }, null, null, null,
@@ -889,7 +846,7 @@ public sealed class McpMappingTests : IDisposable
     public async Task Measure_matrix_reuses_compare_matrix_value_and_fixed_overlap_validation()
     {
         var scope = Scope();
-        var module = scope.CreateModule();
+        var module = McpTest.Module(scope);
         var cases = new[]
         {
             (new McpMatrixArgument { Name = "n", Type = "int", Values = ["1", "bad"] }, (IReadOnlyList<McpParameterArgument>?)null),
@@ -1076,13 +1033,13 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording);
+        var handlers = McpTest.Handlers(scope, recording);
         var matrix = JsonSerializer.Deserialize<McpMatrixArgument>(
             "{\"name\":\"Label\",\"type\":\"nvarchar(20)\",\"values\":" + valuesJson + "}")!;
 
         var result = await handlers.CompareAsync(
             null!,
-            new McpSqlSourceArgument { Sql = "SELECT @Label" },
+            Target, new McpSqlSourceArgument { Sql = "SELECT @Label" },
             new McpSqlSourceArgument { Sql = "SELECT @Label" },
             "label-query",
             "whole",
@@ -1104,11 +1061,11 @@ public sealed class McpMappingTests : IDisposable
         const string typeName = "PrivateTableTypeSentinel";
         const string value = "privateValueSentinel9384";
         var scope = Scope();
-        var handlers = new McpToolHandlers(scope, scope.CreateModule(new CompareConfig { RequireContext = false }));
+        var handlers = McpTest.Handlers(scope, McpTest.Module(scope, new CompareConfig { RequireContext = false }));
 
         var result = await handlers.CompareWithoutContextAsync(
             null!,
-            new McpSqlSourceArgument { Sql = "SELECT 1" },
+            Target, new McpSqlSourceArgument { Sql = "SELECT 1" },
             new McpSqlSourceArgument { Sql = "SELECT 1" },
             setup: new McpSqlSourceArgument
             {
@@ -1132,11 +1089,11 @@ public sealed class McpMappingTests : IDisposable
         const string variableName = "requestVariableScopeSentinel";
         const string value = "valueScopeSentinel9384";
         var scope = Scope();
-        var handlers = new McpToolHandlers(scope, scope.CreateModule(new CompareConfig { RequireContext = false }));
+        var handlers = McpTest.Handlers(scope, McpTest.Module(scope, new CompareConfig { RequireContext = false }));
 
         var result = await handlers.CompareWithoutContextAsync(
             null!,
-            new McpSqlSourceArgument { Sql = $"SELECT @{variableName}" },
+            Target, new McpSqlSourceArgument { Sql = $"SELECT @{variableName}" },
             new McpSqlSourceArgument { Sql = "SELECT 1" },
             setup: new McpSqlSourceArgument { Sql = $"DECLARE @{variableName} int = 47913; SELECT '{value}'" });
 
@@ -1170,7 +1127,7 @@ public sealed class McpMappingTests : IDisposable
                 subject: "mapping-test",
                 optimizationScope: "whole");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var outcome = await scope.CreateModule().ExecuteAsync(operation, cts.Token);
+        var outcome = await McpTest.Module(scope).ExecuteAsync(operation, cts.Token);
         Assert.Equal(SqlHarnessExitCode.Safety, outcome.ExitCode);
         Assert.Equal("The --matrix option for SQL parameter '@Label' duplicates a fixed parameter.", outcome.SafeError);
     }
@@ -1194,7 +1151,7 @@ public sealed class McpMappingTests : IDisposable
             subject: "mapping-test",
             optimizationScope: "whole");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var outcome = await scope.CreateModule().ExecuteAsync(operation, cts.Token);
+        var outcome = await McpTest.Module(scope).ExecuteAsync(operation, cts.Token);
         Assert.Equal(SqlHarnessExitCode.Safety, outcome.ExitCode);
         Assert.Equal(expected, outcome.SafeError);
     }
@@ -1244,7 +1201,7 @@ public sealed class McpMappingTests : IDisposable
     public async Task Plan_mapping_carries_text_and_footprint()
     {
         var scope = Scope();
-        var operation = await McpOperationMapper.MapPlanAsync(scope, "<a/>", null, CancellationToken.None);
+        var operation = await McpOperationMapper.MapPlanAsync(scope.InputRoots, "<a/>", null, CancellationToken.None);
         Assert.Equal("<a/>", operation.ShowplanXml);
         Assert.Equal(System.Text.Encoding.UTF8.GetByteCount("<a/>"), operation.RawFootprint.Bytes);
         Assert.Equal(1, operation.RawFootprint.Lines);
@@ -1351,23 +1308,6 @@ public sealed class McpMappingTests : IDisposable
     }
 
     [Fact]
-    public async Task Mutation_mapping_rejects_table_and_list_parameters_with_the_contract_message()
-    {
-        var exception = await Assert.ThrowsAsync<McpMappingException>(() => McpOperationMapper.MapMutationAsync(
-            Scope(),
-            "UPDATE dbo.Target SET Enabled = 0",
-            null,
-            [new McpParameterArgument { Name = "Ids", Kind = "tvp", Type = "dbo.IdList", Rows = [["1"]] }],
-            30,
-            50,
-            "db",
-            "session",
-            CancellationToken.None));
-
-        Assert.Equal("table-valued and list parameters are not supported by mutation", exception.Message);
-    }
-
-    [Fact]
     public async Task Watch_and_snapshot_mapping_carry_typed_parameters()
     {
         var scope = Scope();
@@ -1386,7 +1326,7 @@ public sealed class McpMappingTests : IDisposable
     public async Task Duplicate_and_unknown_type_parameters_fail_in_core_without_value_echo()
     {
         var scope = Scope();
-        var module = scope.CreateModule();
+        var module = McpTest.Module(scope);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         var duplicate = await McpOperationMapper.MapQueryAsync(
@@ -1411,7 +1351,7 @@ public sealed class McpMappingTests : IDisposable
         var operation = await McpOperationMapper.MapQueryAsync(
             scope, CrossDatabaseSql, null, null, 5, 50, CancellationToken.None);
         Assert.Equal(CrossDatabaseSql, operation.Sql);
-        var outcome = await scope.CreateModule().ExecuteAsync(
+        var outcome = await McpTest.Module(scope).ExecuteAsync(
             operation, new CancellationTokenSource(TimeSpan.FromSeconds(30)).Token);
         Assert.Equal(SqlHarnessExitCode.Safety, outcome.ExitCode);
         Assert.Contains("safety rejection", outcome.SafeError, StringComparison.OrdinalIgnoreCase);
@@ -1430,7 +1370,7 @@ public sealed class McpMappingTests : IDisposable
             CancellationToken.None,
             subject: "mapping-test",
             optimizationScope: "whole");
-        var outcome = await scope.CreateModule().ExecuteAsync(
+        var outcome = await McpTest.Module(scope).ExecuteAsync(
             operation, new CancellationTokenSource(TimeSpan.FromSeconds(30)).Token);
         Assert.Equal(SqlHarnessExitCode.Safety, outcome.ExitCode);
         Assert.Equal(
@@ -1441,14 +1381,13 @@ public sealed class McpMappingTests : IDisposable
     [Fact]
     public void Capabilities_report_engine_availability_without_connecting()
     {
-        var pg = Scope(PgProfileName);
+        var pg = Scope(PgTarget);
         Assert.Equal(SqlEngine.Postgres, pg.ResolvedTarget.Engine);
-        var capabilities = McpOperationMapper.BuildCapabilities(pg, includeDiagnostics: false);
-        Assert.Equal(["postgres"], capabilities.Engines);
-        Assert.Equal("fixed", capabilities.ScopeMode);
+        var capabilities = McpOperationMapper.BuildCapabilities(McpTest.Process(pg));
+        Assert.Equal("postgres", Assert.Single(capabilities.Targets).Platform);
 
-        var sqlserver = McpOperationMapper.BuildCapabilities(Scope(), includeDiagnostics: false);
-        Assert.Equal(["sqlserver"], sqlserver.Engines);
+        var sqlserver = McpOperationMapper.BuildCapabilities(McpTest.Process(Scope()));
+        Assert.Equal("sqlserver", Assert.Single(sqlserver.Targets).Platform);
     }
 
     [Fact]
@@ -1516,14 +1455,14 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording);
-        var capture = await handlers.SnapshotAsync(null!, "capture", "n1", "SELECT 1");
+        var handlers = McpTest.Handlers(scope, recording);
+        var capture = await handlers.SnapshotAsync(null!, Target, "capture", "n1", "SELECT 1");
         Assert.False(capture.IsError == true);
         var operation = Assert.IsType<SqlHarnessSnapshotOperation>(Assert.Single(recording.Operations));
         Assert.False(operation.Force);
         Assert.False(operation.Diff);
 
-        var rejected = await handlers.SnapshotAsync(null!, "capture", "bad name!");
+        var rejected = await handlers.SnapshotAsync(null!, Target, "capture", "bad name!");
         Assert.True(rejected.IsError == true);
         Assert.Single(recording.Operations);
     }
@@ -1533,8 +1472,8 @@ public sealed class McpMappingTests : IDisposable
     {
         var scope = Scope();
         var recording = new RecordingModule();
-        var handlers = new McpToolHandlers(scope, recording);
-        var result = await handlers.ArtifactAsync(null!, "anything", "raw");
+        var handlers = McpTest.Handlers(scope, recording);
+        var result = await handlers.ArtifactAsync(null!, Target, "anything", "raw");
         Assert.True(result.IsError == true);
         Assert.Empty(recording.Operations);
     }
@@ -1544,27 +1483,26 @@ public sealed class McpMappingTests : IDisposable
     // them with isError=false, so refusal tests fail until T3 enforces the
     // manifest owner from the frozen scope in Core.
 
-    private const string ArtifactScopeProfile = "mcp-artifact-own";
-    private const string ArtifactForeignProfile = "mcp-artifact-foreign";
+    private const string ArtifactTarget = "test/mcp-artifact-own/frozen";
+    private const string ArtifactScopeProfile = "test/mcp-artifact-own/{tenant}";
+    private const string ArtifactForeignProfile = "test/mcp-artifact-foreign/{tenant}";
 
     private void WriteArtifactTargetsFile() => File.WriteAllText(
         _targetsFile,
-        "{\""
+        TestTargets.Document("{\""
         + ArtifactScopeProfile + "\": {\"server\": \"artifact-own.invalid\", \"database\": \"artifactdb\", \"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}, \""
-        + ArtifactForeignProfile + "\": {\"server\": \"artifact-foreign.invalid\", \"database\": \"artifactdb\", \"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}}");
+        + ArtifactForeignProfile + "\": {\"server\": \"artifact-foreign.invalid\", \"database\": \"artifactdb\", \"vars\": {\"tenant\": \"^frozen$\"}, \"auth\": \"integrated\"}}"));
 
-    private McpScope ArtifactScope(string profile) => McpScope.Create(
+    private McpScope ArtifactScope(string profile) => McpTest.Scope(
         new McpServerOptions
         {
-            Profile = profile,
-            Vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tenant"] = "frozen" },
+            Targets = [profile.Replace("{tenant}", "frozen", StringComparison.Ordinal)],
         },
         ProfileStore.Load(_targetsFile));
 
     private static string ArtifactOwnerJson(McpScope scope) =>
-        "{\"profile\": " + JsonSerializer.Serialize(scope.TargetRequest.Profile)
-        + ", \"vars\": {\"tenant\": \"frozen\"}"
-        + ", \"engine\": \"sqlserver\""
+        "{\"target\": " + JsonSerializer.Serialize(scope.Echo.Address)
+        + ", \"platform\": \"sqlserver\""
         + ", \"server\": " + JsonSerializer.Serialize(scope.ResolvedTarget.Server)
         + ", \"database\": " + JsonSerializer.Serialize(scope.ResolvedTarget.Database) + "}";
 
@@ -1613,9 +1551,9 @@ public sealed class McpMappingTests : IDisposable
         WriteArtifactTargetsFile();
         var scope = ArtifactScope(ArtifactScopeProfile);
         var id = WriteMappingArtifact("handler-own-artifact", ArtifactOwnerJson(scope));
-        var handlers = new McpToolHandlers(scope, new SqlHarnessModule());
+        var handlers = McpTest.Handlers(scope, new SqlHarnessModule());
 
-        var result = await handlers.ArtifactAsync(null!, id, "summary");
+        var result = await handlers.ArtifactAsync(null!, ArtifactTarget, id, "summary");
 
         Assert.False(result.IsError == true);
     }
@@ -1626,9 +1564,9 @@ public sealed class McpMappingTests : IDisposable
         WriteArtifactTargetsFile();
         var scope = ArtifactScope(ArtifactScopeProfile);
         var id = WriteMappingArtifact("handler-own-statements-artifact", ArtifactOwnerJson(scope));
-        var handlers = new McpToolHandlers(scope, new SqlHarnessModule());
+        var handlers = McpTest.Handlers(scope, new SqlHarnessModule());
 
-        var result = await handlers.ArtifactAsync(null!, id, "statements");
+        var result = await handlers.ArtifactAsync(null!, ArtifactTarget, id, "statements");
         var payload = string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
 
         Assert.False(result.IsError == true);
@@ -1658,9 +1596,9 @@ public sealed class McpMappingTests : IDisposable
             repetition = 1,
             planJsonFiles = new[] { planName },
         }));
-        var handlers = new McpToolHandlers(scope, new SqlHarnessModule());
+        var handlers = McpTest.Handlers(scope, new SqlHarnessModule());
 
-        var result = await handlers.ArtifactAsync(null!, id, "plan", variant: "baseline", statement: 0,
+        var result = await handlers.ArtifactAsync(null!, ArtifactTarget, id, "plan", variant: "baseline", statement: 0,
             repetition: 1, includeText: true);
         var payload = TextOf(result);
         Assert.False(result.IsError == true);
@@ -1668,7 +1606,7 @@ public sealed class McpMappingTests : IDisposable
         Assert.Contains("knownpred", payload, StringComparison.Ordinal);
         Assert.Contains("SELECT plan", payload, StringComparison.Ordinal);
 
-        var invalid = await handlers.ArtifactAsync(null!, id, "summary", variant: "baseline");
+        var invalid = await handlers.ArtifactAsync(null!, ArtifactTarget, id, "summary", variant: "baseline");
         Assert.True(invalid.IsError == true);
     }
 
@@ -1679,9 +1617,9 @@ public sealed class McpMappingTests : IDisposable
         var owner = ArtifactScope(ArtifactScopeProfile);
         var foreign = ArtifactScope(ArtifactForeignProfile);
         var id = WriteMappingArtifact("handler-foreign-artifact", ArtifactOwnerJson(owner));
-        var handlers = new McpToolHandlers(foreign, new SqlHarnessModule());
+        var handlers = McpTest.Handlers(foreign, new SqlHarnessModule());
 
-        var result = await handlers.ArtifactAsync(null!, id, "summary");
+        var result = await handlers.ArtifactAsync(null!, "test/mcp-artifact-foreign/frozen", id, "summary");
 
         Assert.True(result.IsError == true);
         var foreignPayload = string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
@@ -1694,9 +1632,9 @@ public sealed class McpMappingTests : IDisposable
         WriteArtifactTargetsFile();
         var scope = ArtifactScope(ArtifactScopeProfile);
         var id = WriteMappingArtifact("handler-legacy-artifact", ownerJson: null);
-        var handlers = new McpToolHandlers(scope, new SqlHarnessModule());
+        var handlers = McpTest.Handlers(scope, new SqlHarnessModule());
 
-        var result = await handlers.ArtifactAsync(null!, id, "metrics");
+        var result = await handlers.ArtifactAsync(null!, ArtifactTarget, id, "metrics");
 
         Assert.True(result.IsError == true);
         var legacyPayload = string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
@@ -1741,7 +1679,7 @@ public sealed class McpMappingTests : IDisposable
             ServerInfo = new Implementation { Name = McpHost.ServerName, Version = "overlap-test" },
             ProtocolVersion = McpHost.FallbackProtocolVersion,
         };
-        McpToolCatalog.Wire(serverOptions, scope, scope.CreateModule());
+        McpTest.Wire(serverOptions, scope, McpTest.Module(scope));
         await using var server = McpServer.Create(
             new StreamServerTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "overlap-server", NullLoggerFactory.Instance),
             serverOptions,
@@ -1763,6 +1701,7 @@ public sealed class McpMappingTests : IDisposable
                 "sqlharness_artifact",
                 new Dictionary<string, object?>
                 {
+                    ["target"] = ArtifactTarget,
                     ["id"] = id,
                     ["section"] = "plan",
                     ["variant"] = "baseline",

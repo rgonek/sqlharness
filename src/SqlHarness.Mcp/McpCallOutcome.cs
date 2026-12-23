@@ -47,14 +47,15 @@ public static class McpCallOutcome
     /// <c>IsError</c> is true. A cancelled call is never reported with the
     /// natural watch-deadline exit code 7.
     /// </summary>
-    public static CallToolResult CancelledResult(string command, McpResultBudget? budget = null) =>
+    public static CallToolResult CancelledResult(string command, McpResultBudget? budget = null, SqlHarnessTargetEcho? target = null) =>
         McpResultAdapter.Adapt(
             new SqlHarnessOutcome(
                 SqlHarnessExitCode.SqlExecution,
                 null,
                 null,
                 null,
-                new SqlHarnessError(CancelledCode, "execution", CancelledMessage)),
+                new SqlHarnessError(CancelledCode, "execution", CancelledMessage))
+            { Target = target },
             command,
             budget ?? new McpResultBudget());
 }

@@ -826,20 +826,20 @@ public sealed class DashboardServerTests
     public async Task Stats_and_operation_list_share_profile_and_dimension_filter_contract()
     {
         using var home = new TempHome();
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db-{region}","vars":{"region":".*"},"auth":"sql"}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app/{region}":{"server":"srv","database":"db-{region}","vars":{"region":".*"},"auth":"sql"}}
+            """));
         var seed = new JournalSeed(home.DatabasePath);
-        seed.Operation(JournalSeed.Session("cli:matching"), profile: "app",
+        seed.Operation(JournalSeed.Session("cli:matching"), profile: "dev/app/{region}",
             variables: new Dictionary<string, string> { ["region"] = "eu:west", ["component"] = "api" });
-        seed.Operation(JournalSeed.Session("cli:other"), profile: "app",
+        seed.Operation(JournalSeed.Session("cli:other"), profile: "dev/app/{region}",
             variables: new Dictionary<string, string> { ["region"] = "us", ["component"] = "portal" });
         await using var dashboard = await StartAuthenticated(home);
         var (_, client) = dashboard;
         var encodedDimensions = Uri.EscapeDataString("""{"region":"eu:west"}""");
 
-        using var stats = JsonDocument.Parse(await client.GetStringAsync("/api/stats?profile=app&rowDimension=region&columnDimension=component"));
-        using var operations = JsonDocument.Parse(await client.GetStringAsync($"/api/operations?profile=app&dimensions={encodedDimensions}"));
+        using var stats = JsonDocument.Parse(await client.GetStringAsync("/api/stats?profile=dev%2Fapp%2F%7Bregion%7D&rowDimension=region&columnDimension=component"));
+        using var operations = JsonDocument.Parse(await client.GetStringAsync($"/api/operations?profile=dev%2Fapp%2F%7Bregion%7D&dimensions={encodedDimensions}"));
 
         Assert.Equal(2, stats.RootElement.GetProperty("profileDimensions").GetProperty("operations").GetInt32());
         var matrix = stats.RootElement.GetProperty("profileDimensions").GetProperty("matrix");

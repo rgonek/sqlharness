@@ -20,10 +20,14 @@ static async Task<int> RunCliAsync(string[] args)
         Console.Error.WriteLine(config.Warning);
 
     var module = new JournalingModule(
-        new SqlHarnessModule(() => ProfileStore.Load(), config.Config.Compare, config.Config.Connection, OperationLimits.CliQueryTimeoutSecondsMax),
+        new SqlHarnessModule(() => ProfileStore.Load(), config.Config.Compare, config.Config.Connection, OperationLimits.CliQueryTimeoutSecondsMax)
+        {
+            LoadConcurrency = () => config.Config.Concurrency,
+        },
         () => ActivityJournal.Open(config.Config.Journal, Console.Error),
         () => SessionIdentities.Cli(ProcessInfo.Current),
-        diagnostics: config.Config.Diagnostics);
+        diagnostics: config.Config.Diagnostics,
+        bindTarget: request => TargetResolver.Bind(request, ProfileStore.Load()));
 
     // TOON emits literal Unicode. Use UTF-8 even when Windows stdout inherits an OEM code page.
     var toon = OutputContext.RequestsToon(args) && !SqlHarnessCli.PrintsOwnConfigWarning(args);

@@ -42,6 +42,8 @@ public sealed record OperationStart(
     string? OperationRef = null,
     bool DryRun = false)
 {
+    /// <summary>First address segment, stored as it was when the operation ran; null for a direct target.</summary>
+    public string? Environment { get; init; }
     public CompareContext? Context { get; init; }
     public string? SetupSqlText { get; init; }
     public string? AgentLabel { get; init; }

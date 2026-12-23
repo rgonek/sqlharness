@@ -202,7 +202,8 @@ function OperationView({ id, returnSearch }: { id: number; returnSearch: Operati
             <Fact label="Finished">{formatTimestamp(op.finishedAt)}</Fact>
             <Fact label="Duration">{formatDuration(op.durationMs)}</Fact>
             <Fact label="Exit code">{op.exitCode ?? "—"}{op.errorKind ? ` (${op.errorKind}${op.cancelReason ? `: ${op.cancelReason}` : ""})` : ""}</Fact>
-            <Fact label="Profile">{op.profile ?? "—"}</Fact>
+            <Fact label="Target">{op.profile ?? "—"}</Fact>
+            {op.environment && <Fact label="Environment">{op.environment}</Fact>}
             <Fact label="Engine">{op.engine ?? "—"}</Fact>
             <Fact label="Server / database">{[op.server, op.database].filter(Boolean).join(" / ") || "—"}</Fact>
             {op.operation === "query" && <Fact label="Rows">{formatNumber(op.rowsReturned)}</Fact>}

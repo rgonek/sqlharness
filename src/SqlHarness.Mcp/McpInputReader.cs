@@ -51,12 +51,6 @@ public static partial class McpInputReader
     }
 
     /// <summary>Resolves exactly one of an inline plan document or a rooted file, for the plan tool.</summary>
-    public static Task<string> ReadPlanAsync(string? content, string? file, McpScope scope, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        return ReadPlanAsync(content, file, scope.InputRoots, ct);
-    }
-
     public static Task<string> ReadPlanAsync(string? content, string? file, IReadOnlyList<string> inputRoots, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(inputRoots);

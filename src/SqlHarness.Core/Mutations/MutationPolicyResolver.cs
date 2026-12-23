@@ -15,12 +15,17 @@ public static class MutationPolicyResolver
             !string.Equals(mode, "operator", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(mode, "yolo", StringComparison.OrdinalIgnoreCase))
             throw new SqlHarnessSafetyException("The mutation mode is invalid.");
-        var production = string.Equals(profile.Environment, "prod", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(profile.Environment, "production", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(profile.Environment, "staging", StringComparison.OrdinalIgnoreCase);
+        var production = IsProtected(profile.Environment, profile.Protection);
         return new(configured, mode.ToLowerInvariant(), configured is null ? "global" : "profile",
             profile.Mutations?.Writer is not null,
             production && string.Equals(mode, "yolo", StringComparison.OrdinalIgnoreCase) &&
             !(profile.Mutations?.AcknowledgeProductionYolo ?? false));
     }
+
+    /// <summary>Environments where unattended DML needs an explicit acknowledgement.</summary>
+    internal static bool IsProtected(string? environment, TargetProtection protection) =>
+        protection == TargetProtection.Guarded ||
+        string.Equals(environment, "prod", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(environment, "production", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(environment, "staging", StringComparison.OrdinalIgnoreCase);
 }

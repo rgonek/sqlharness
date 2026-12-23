@@ -17,6 +17,8 @@ namespace SqlHarness.Mcp.Tests;
 [Collection("McpScopeHome")]
 public sealed class McpJournalTests : IDisposable
 {
+    private const string Target = "test/mcp-t5";
+
     private static readonly string PlanXml = File.ReadAllText(McpStdioProcessHarness.FindRepositoryFile(
         "tests", "SqlHarness.Tests", "Fixtures", "distiller-sample.sqlplan"));
 
@@ -37,21 +39,20 @@ public sealed class McpJournalTests : IDisposable
         Directory.Delete(_home, true);
     }
 
-    public static TheoryData<string> Modes => new() { "fixed", "request" };
 
     [Fact]
     public async Task Invalid_annotation_request_is_journaled_without_target_or_reference()
     {
         var profile = new TargetProfile("annotation-host.invalid", "annotation-db", new Dictionary<string, string>(), "integrated");
-        var scope = McpScope.Create(new McpServerOptions { Profile = "annotation-profile" },
-            new Dictionary<string, TargetProfile> { ["annotation-profile"] = profile });
+        var scope = McpTest.Scope(new McpServerOptions { Targets = ["test/annotation-profile"] },
+            new Dictionary<string, TargetProfile> { ["test/annotation-profile"] = profile });
         var journal = ActivityJournal.Open(new JournalConfig(), TextWriter.Null);
         const string callerKey = "mcp:annotation-invalid-test";
         var module = new JournalingModule(new SqlHarnessModule(), () => journal,
             () => new SessionIdentity(callerKey, "codex", "mcp-clientinfo", JournalTransport.Mcp,
-                "codex-test", "1", "fixed", Environment.ProcessId, DateTimeOffset.UtcNow,
+                "codex-test", "1", "targets", Environment.ProcessId, DateTimeOffset.UtcNow,
                 Environment.ProcessId, DateTimeOffset.UtcNow, Directory.GetCurrentDirectory()));
-        var handlers = new McpToolHandlers(scope, module, mutationSessionKey: callerKey, operationAnnotationsEnabled: true);
+        var handlers = McpTest.Handlers(scope, module, mutationSessionKey: callerKey, annotations: true);
 
         var response = await handlers.AnnotateAsync(null!, [new AnnotationItemArgument("invalid-reference")]);
 
@@ -75,25 +76,25 @@ public sealed class McpJournalTests : IDisposable
     public async Task Artifact_tool_journals_own_and_parent_references_for_success_and_failure()
     {
         var profile = new TargetProfile("artifact-host.invalid", "artifact-db", new Dictionary<string, string>(), "integrated");
-        var scope = McpScope.Create(new McpServerOptions { Profile = "artifact-profile" },
-            new Dictionary<string, TargetProfile> { ["artifact-profile"] = profile });
+        var scope = McpTest.Scope(new McpServerOptions { Targets = ["test/artifact-profile"] },
+            new Dictionary<string, TargetProfile> { ["test/artifact-profile"] = profile });
         var successId = WriteArtifact("journal-artifact-success", scope.Owner, "artifact-producer-success");
-        var failureId = WriteArtifact("journal-artifact-failure", scope.Owner with { Profile = "other-profile" }, "artifact-producer-secret");
+        var failureId = WriteArtifact("journal-artifact-failure", scope.Owner with { Target = "test/other-profile" }, "artifact-producer-secret");
         var journal = ActivityJournal.Open(new JournalConfig(), TextWriter.Null);
         var module = new JournalingModule(new SqlHarnessModule(), () => journal,
             () => new SessionIdentity("mcp:artifact-test", "codex", "mcp-clientinfo", JournalTransport.Mcp,
-                "codex-test", "1", "fixed", Environment.ProcessId, DateTimeOffset.UtcNow,
+                "codex-test", "1", "targets", Environment.ProcessId, DateTimeOffset.UtcNow,
                 Environment.ProcessId, DateTimeOffset.UtcNow, Directory.GetCurrentDirectory()));
-        var handlers = new McpToolHandlers(scope, module);
+        var handlers = McpTest.Handlers(scope, module);
 
-        var success = await handlers.ArtifactAsync(null!, successId, "matrix-cells");
+        var success = await handlers.ArtifactAsync(null!, "test/artifact-profile", successId, "matrix-cells");
         var successEnvelope = JsonDocument.Parse(McpText(success));
         Assert.False(success.IsError == true);
         Assert.False(successEnvelope.RootElement.TryGetProperty("operationRef", out _));
         Assert.False(successEnvelope.RootElement.TryGetProperty("parentOperationRef", out _));
         Assert.DoesNotContain("artifact-producer-success", McpText(success), StringComparison.Ordinal);
 
-        var failure = await handlers.ArtifactAsync(null!, failureId, "matrix-cells");
+        var failure = await handlers.ArtifactAsync(null!, "test/artifact-profile", failureId, "matrix-cells");
         var failureEnvelope = JsonDocument.Parse(McpText(failure));
         Assert.True(failure.IsError == true);
         Assert.False(failureEnvelope.RootElement.TryGetProperty("operationRef", out _));
@@ -135,17 +136,13 @@ public sealed class McpJournalTests : IDisposable
         return id;
     }
 
-    [Theory]
-    [MemberData(nameof(Modes))]
-    public async Task Tool_call_meta_is_recorded_on_the_operation(string mode)
+    [Fact]
+    public async Task Tool_call_meta_is_recorded_on_the_operation()
     {
-        var options = mode == "fixed"
-            ? new McpServerOptions { Profile = "mcp-t5" }
-            : new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a"] };
+        var options = new McpServerOptions { Targets = ["test/sample-a/**"] };
         Func<IReadOnlyDictionary<string, TargetProfile>> profiles = () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
-            ["sample-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+            ["test/sample-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
         };
         using var cts = new CancellationTokenSource(Budget);
         var clientToServer = new Pipe();
@@ -177,17 +174,13 @@ public sealed class McpJournalTests : IDisposable
         Assert.Equal(("exec-9", "gpt-6-sol", "high", "turn-9"), (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
     }
 
-    [Theory]
-    [MemberData(nameof(Modes))]
-    public async Task Tool_call_records_session_from_client_info(string mode)
+    [Fact]
+    public async Task Tool_call_records_session_from_client_info()
     {
-        var options = mode == "fixed"
-            ? new McpServerOptions { Profile = "mcp-t5" }
-            : new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a"] };
+        var options = new McpServerOptions { Targets = ["test/sample-a/**"] };
         Func<IReadOnlyDictionary<string, TargetProfile>> profiles = () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
         {
-            ["mcp-t5"] = new TargetProfile("mcp-unreachable.invalid", "reportdb", new Dictionary<string, string>(), "integrated"),
-            ["sample-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+            ["test/sample-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
         };
         using var cts = new CancellationTokenSource(Budget);
         var clientToServer = new Pipe();
@@ -227,7 +220,7 @@ public sealed class McpJournalTests : IDisposable
         Assert.Equal("mcp-clientinfo", reader.GetString(2));
         Assert.Equal("claude-code", reader.GetString(3));
         Assert.Equal("9.9.9", reader.GetString(4));
-        Assert.Equal(mode, reader.GetString(5));
+        Assert.Equal("targets", reader.GetString(5));
         Assert.StartsWith("mcp:", reader.GetString(6));
         Assert.Equal("plan", reader.GetString(7));
         Assert.Equal("succeeded", reader.GetString(8));

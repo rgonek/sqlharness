@@ -70,7 +70,7 @@ function NumberField({ id, label, value, min, max, error, onCommit, description,
   )
 }
 
-type CardKey = "journal" | "dashboard" | "compare" | "diagnostics" | "mutations" | "connection" | "execution"
+type CardKey = "journal" | "dashboard" | "compare" | "diagnostics" | "mutations" | "connection" | "execution" | "concurrency"
 type Status = { state: "saving" } | { state: "saved" } | { state: "error"; message: string }
 
 function StatusLine({ status }: { status?: Status }) {
@@ -213,6 +213,7 @@ export function SettingsPage() {
   const setMutations = (next: Partial<Settings["mutations"]>) => commit({ ...draft, mutations: { ...draft.mutations, ...next } }, "mutations")
   const setConnection = (next: Partial<Settings["connection"]>) => commit({ ...draft, connection: { ...draft.connection, ...next } }, "connection")
   const setExecution = (next: Partial<Settings["execution"]>) => commit({ ...draft, execution: { ...draft.execution, ...next } }, "execution")
+  const setConcurrency = (next: Partial<Settings["concurrency"]>) => commit({ ...draft, concurrency: { ...draft.concurrency, ...next } }, "concurrency")
 
   function apply(next: Settings, card: CardKey) {
     setEdited(next)
@@ -262,14 +263,16 @@ export function SettingsPage() {
           </AlertDescription>
         </Alert>
       )}
-      <p className="text-sm text-muted-foreground">Changes save as you make them. New processes use these settings; restart running <code>mcp serve</code> sessions to apply them.</p>
+      <p className="text-sm text-muted-foreground">Changes save as you make them. Running <code>mcp serve</code> sessions use new timeouts and concurrency limits on their next call; restart them to apply the other settings.</p>
 <section id="settings-database" aria-label="Database" className="settings-card"><h2>Database</h2><p>How SQLHarness connects and how long statements may run.</p>
   <NumberField id="connection-timeout" label="Connection timeout (seconds)" unit="sec" description="Time to open a SQL Server or PostgreSQL connection, including driver-managed authentication. Azure CLI token acquisition has its own budget." value={draft.connection.timeoutSeconds} min={1} max={300} error={fieldErrors["connection.timeoutSeconds"]} onCommit={value => setConnection({ timeoutSeconds: value })} /><StatusLine status={status.connection} />
   <NumberField id="execution-default-timeout" label="Default execution timeout (seconds)" unit="sec" description="Used by queries, mutations, benchmarks and watches when no explicit timeout is passed." value={draft.execution.defaultTimeoutSeconds} min={1} max={300} error={fieldErrors["execution.defaultTimeoutSeconds"]} onCommit={value => setExecution({ defaultTimeoutSeconds: value })} /><StatusLine status={status.execution} />
+  <NumberField id="concurrency-max" label="Concurrent operations per connection" description="Shared by every SQLHarness process on this computer. 0 means unlimited. An environment or target in targets.json can set its own maxConcurrency." value={draft.concurrency.maxPerConnection} min={0} max={64} error={fieldErrors["concurrency.maxPerConnection"]} onCommit={value => setConcurrency({ maxPerConnection: value })} />
+  <NumberField id="concurrency-queue" label="Queue time (seconds)" unit="sec" description="How long a call waits for a free slot before it returns busy. Waiting does not count toward the SQL timeout." value={draft.concurrency.queueSeconds} min={0} max={60} error={fieldErrors["concurrency.queueSeconds"]} onCommit={value => setConcurrency({ queueSeconds: value })} /><StatusLine status={status.concurrency} />
   <SettingRow controlId="diagnostics-enabled" title="Connection diagnostics" description="Record safe metadata about database connection attempts. Credentials and target names are excluded."><Toggle id="diagnostics-enabled" label="Connection diagnostics" checked={draft.diagnostics.enabled} onChange={value => setDiagnostics({ enabled: value })} /></SettingRow><StatusLine status={status.diagnostics} />
 </section>
 <section id="settings-mutations" aria-label="Mutations" className="settings-card"><h2>Mutations</h2><p>Default approval behavior for write operations.</p>
-  <SettingRow title="Default mode" description="Applies when a profile does not set its own mode."><div><SegmentedRadioGroup label="Default mutation mode" value={draft.mutations.defaultMode} options={[{ value: "never", label: "Never" }, { value: "operator", label: "Operator approval" }, { value: "yolo", label: "YOLO" }]} onValueChange={value => { if (value === "never" || value === "operator" || value === "yolo") setMutations({ defaultMode: value }) }} /><p className="setting-mode-hint max-w-72">{draft.mutations.defaultMode === "operator" ? "Each mutation waits for approval here." : draft.mutations.defaultMode === "never" ? "Write operations are rejected by default." : "Write operations do not wait for operator approval."}</p></div></SettingRow>
+  <SettingRow title="Default mode" description="Applies when neither the target nor its environment sets a mode. Guarded environments default to never."><div><SegmentedRadioGroup label="Default mutation mode" value={draft.mutations.defaultMode} options={[{ value: "never", label: "Never" }, { value: "operator", label: "Operator approval" }, { value: "yolo", label: "YOLO" }]} onValueChange={value => { if (value === "never" || value === "operator" || value === "yolo") setMutations({ defaultMode: value }) }} /><p className="setting-mode-hint max-w-72">{draft.mutations.defaultMode === "operator" ? "Each mutation waits for approval here." : draft.mutations.defaultMode === "never" ? "Write operations are rejected by default." : "Write operations do not wait for operator approval."}</p></div></SettingRow>
   <NumberField id="mutation-approval-timeout" label="Approval timeout (seconds)" unit="sec" description="How long an approval request stays open before it is rejected." value={draft.mutations.approvalTimeoutSeconds} min={1} max={3600} error={fieldErrors["mutations.approvalTimeoutSeconds"]} onCommit={value => setMutations({ approvalTimeoutSeconds: value })} />
   <SettingRow title="Verification" description="Approve or reject each request with a deliberate click."><code className="rounded bg-muted px-2 py-1">{draft.mutations.verification}</code></SettingRow>
   {draft.mutations.verification !== "click" && <p role="alert" className="text-sm text-destructive">Verification value “{draft.mutations.verification}” is unsupported. This plan supports click verification only; the value was retained without changing it.</p>}

@@ -56,15 +56,15 @@ public sealed class MutationEndpointsTests
     {
         using var home = new TempHome();
         ConfigureHome(home);
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """));
         var calls = 0;
         await using var dashboard = await StartMutationDashboard(home, onExecute: () => Interlocked.Increment(ref calls));
         var (server, client) = dashboard;
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
 
-        var request = new MutationRequest("app", new Dictionary<string, string>(), "sqlserver", "srv", "db",
+        var request = new MutationRequest("dev/app", new Dictionary<string, string>(), "sqlserver", "srv", "db",
             "UPDATE dbo.Sample SET Value = 1", [], 10, 1, "opaque", [], "session",
             new RollbackBenchmarkReview(3, "UPDATE dbo.Sample SET Value = 2", Guid.NewGuid().ToString("N")));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -171,13 +171,13 @@ public sealed class MutationEndpointsTests
         using var home = new TempHome();
         ConfigureHome(home);
         File.WriteAllText(Path.Combine(home.Path, "config.json"), """{ "mutations": { "defaultMode": "yolo" } }""");
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"environment":"production","mutations":{"writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"production/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"writer":{"sameAsReader":true}}}}
+            """));
         await using var dashboard = await StartMutationDashboard(home);
         var (server, client) = dashboard;
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
-        using var response = await client.PostAsJsonAsync("/api/mutations", Wire(Request()));
+        using var response = await client.PostAsJsonAsync("/api/mutations", Wire(Request(profile: "production/app")));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("production_yolo_acknowledgement_required", await response.Content.ReadAsStringAsync());
     }
@@ -224,16 +224,16 @@ public sealed class MutationEndpointsTests
     {
         using var home = new TempHome();
         ConfigureHome(home);
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """));
         await using var dashboard = await StartMutationDashboard(home);
         var (server, client) = dashboard;
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
         var journal = ActivityJournal.Open(home.DatabasePath, new JournalConfig(), TextWriter.Null, TimeProvider.System);
         var session = new SessionIdentity("prepare-evidence", "test", "test", JournalTransport.Cli, null, null, null, null, null, Environment.ProcessId, null, null);
         var module = new JournalingModule(new SqlHarnessModule(() => ProfileStore.Load(Path.Combine(home.Path, "targets.json"))), () => journal, () => session);
-        var operation = new SqlHarnessMutationOperation(new SqlTargetRequest("app", new Dictionary<string, string>()),
+        var operation = new SqlHarnessMutationOperation(new SqlTargetRequest("dev/app", new Dictionary<string, string>()),
             "UPDATE dbo.T SET x = 1", [], 30, 10, "db")
         { SessionKey = "session" };
         var preparedOutcome = await module.ExecuteAsync(operation);
@@ -279,16 +279,16 @@ public sealed class MutationEndpointsTests
     {
         using var home = new TempHome();
         ConfigureHome(home);
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """));
         await using var dashboard = await StartMutationDashboard(home);
         var (server, client) = dashboard;
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
         var journal = ActivityJournal.Open(home.DatabasePath, new JournalConfig(), TextWriter.Null, TimeProvider.System);
         var session = new SessionIdentity("dry-evidence", "test", "test", JournalTransport.Cli, null, null, null, null, null, Environment.ProcessId, null, null);
         var module = new JournalingModule(new SqlHarnessModule(() => ProfileStore.Load(Path.Combine(home.Path, "targets.json"))), () => journal, () => session);
-        var outcome = await module.ExecuteAsync(new SqlHarnessMutationOperation(new SqlTargetRequest("app", new Dictionary<string, string>()),
+        var outcome = await module.ExecuteAsync(new SqlHarnessMutationOperation(new SqlTargetRequest("dev/app", new Dictionary<string, string>()),
             "UPDATE dbo.T SET x = 1", [], 30, 10, "db")
         { SessionKey = "session", DryRun = true });
         using var response = await client.PostAsJsonAsync("/api/mutations", Wire(Request() with { OperationRef = outcome.OperationRef, PreparationToken = PreparationToken }));
@@ -305,15 +305,15 @@ public sealed class MutationEndpointsTests
     {
         using var home = new TempHome();
         ConfigureHome(home);
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """));
         await using var dashboard = await StartMutationDashboard(home);
         var (server, client) = dashboard;
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
         var journal = ActivityJournal.Open(home.DatabasePath, new JournalConfig(), TextWriter.Null, TimeProvider.System);
         var session = new SessionIdentity("session-auto", "test", "test", JournalTransport.Cli, null, null, null, null, null, Environment.ProcessId, null, null);
-        var handle = journal.Begin(session, new OperationStart("mutation", "app", null, true, null, null, null, null, OperationRef: "ref-auto"))!;
+        var handle = journal.Begin(session, new OperationStart("mutation", "dev/app", null, true, null, null, null, null, OperationRef: "ref-auto"))!;
         MarkPrepared(journal, handle, Request());
         using var response = await client.PostAsJsonAsync("/api/mutations", Wire(Request() with { OperationRef = "ref-auto", PreparationToken = PreparationToken }));
         var detail = new JournalReader(home.DatabasePath, ProcessInfo.Current).Operation(handle.OperationId)!;
@@ -333,8 +333,8 @@ public sealed class MutationEndpointsTests
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
         var journal = ActivityJournal.Open(home.DatabasePath, new JournalConfig(), TextWriter.Null, TimeProvider.System);
         var session = new SessionIdentity("session-for-evidence", "test", "test", JournalTransport.Cli, null, null, null, null, null, Environment.ProcessId, null, null);
-        var first = journal.Begin(session, new OperationStart("mutation", "app", null, true, null, null, null, null, OperationRef: "ref-first"))!;
-        var joined = journal.Begin(session, new OperationStart("mutation", "app", null, true, null, null, null, null, OperationRef: "ref-joined"))!;
+        var first = journal.Begin(session, new OperationStart("mutation", "dev/app", null, true, null, null, null, null, OperationRef: "ref-first"))!;
+        var joined = journal.Begin(session, new OperationStart("mutation", "dev/app", null, true, null, null, null, null, OperationRef: "ref-joined"))!;
         MarkPrepared(journal, first, Request(sql: "UPDATE dbo.T SET x = 1; UPDATE dbo.T SET x = 2"));
         MarkPrepared(journal, joined, Request(sql: "UPDATE dbo.T SET x = 1; UPDATE dbo.T SET x = 2"));
         var firstSubmit = client.PostAsJsonAsync("/api/mutations", Wire(Request(sql: "UPDATE dbo.T SET x = 1; UPDATE dbo.T SET x = 2") with { OperationRef = "ref-first", PreparationToken = PreparationToken }));
@@ -366,7 +366,7 @@ public sealed class MutationEndpointsTests
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.Token);
         var journal = ActivityJournal.Open(home.DatabasePath, new JournalConfig(), TextWriter.Null, TimeProvider.System);
         var session = new SessionIdentity("session-denied", "test", "test", JournalTransport.Cli, null, null, null, null, null, Environment.ProcessId, null, null);
-        var handle = journal.Begin(session, new OperationStart("mutation", "app", null, true, null, null, null, null, OperationRef: "ref-denied"))!;
+        var handle = journal.Begin(session, new OperationStart("mutation", "dev/app", null, true, null, null, null, null, OperationRef: "ref-denied"))!;
         MarkPrepared(journal, handle, Request());
         var submission = client.PostAsJsonAsync("/api/mutations", Wire(Request() with { OperationRef = "ref-denied", PreparationToken = PreparationToken }));
         var requestId = await WaitForRequestId(client);
@@ -777,9 +777,9 @@ public sealed class MutationEndpointsTests
     {
         using var home = new TempHome();
         ConfigureHome(home);
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var calls = 0;
         await using var dashboard = await StartMutationDashboard(home, onExecute: () => Interlocked.Increment(ref calls),
@@ -804,9 +804,9 @@ public sealed class MutationEndpointsTests
     {
         using var home = new TempHome();
         ConfigureHome(home);
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"yolo","writer":{"sameAsReader":true}}}}
+            """));
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -870,15 +870,15 @@ public sealed class MutationEndpointsTests
         Assert.Equal("cancelled", await WaitForRequestState(client, firstId));
     }
 
-    private static MutationRequest Request(string database = "db", IReadOnlyList<string>? grantees = null, string sql = "UPDATE dbo.T SET x = 1") => new(
-        "app", new Dictionary<string, string>(), "sqlserver", "srv", database, sql,
+    private static MutationRequest Request(string database = "db", IReadOnlyList<string>? grantees = null, string sql = "UPDATE dbo.T SET x = 1", string profile = "dev/app") => new(
+        profile, new Dictionary<string, string>(), "sqlserver", "srv", database, sql,
         [], 30, 10, "dml", grantees ?? [], "session");
 
     private static void ConfigureHome(TempHome home)
     {
-        File.WriteAllText(Path.Combine(home.Path, "targets.json"), """
-            {"app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"operator","writer":{"sameAsReader":true}}}}
-            """);
+        File.WriteAllText(Path.Combine(home.Path, "targets.json"), TestTargets.Document("""
+            {"dev/app":{"server":"srv","database":"db","auth":"integrated","engine":"sqlserver","vars":{},"mutations":{"mode":"operator","writer":{"sameAsReader":true}}}}
+            """));
         File.WriteAllText(Path.Combine(home.Path, "config.json"), """
             {"mutations":{"defaultMode":"operator","approvalTimeoutSeconds":30},"journal":{"enabled":true,"storeSensitive":false}}
             """);
@@ -1003,7 +1003,7 @@ public sealed class MutationEndpointsTests
         }
 
         private static SqlHarnessQueryReport QueryReport() => new(
-            new SqlHarnessTargetIdentityReport("srv", "db", "srv", "db", "app", "sqlserver"), "update", [], [], 1, 1,
+            new SqlHarnessTargetIdentityReport("srv", "db", "srv", "db", "dev/app", "sqlserver"), "update", [], [], 1, 1,
             "hash", new OutputFootprint(0, 0));
     }
 

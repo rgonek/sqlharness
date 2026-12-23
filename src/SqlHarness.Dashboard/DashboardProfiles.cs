@@ -12,11 +12,12 @@ namespace SqlHarness.Dashboard;
 public sealed record ProfileVariable(string Name, string Rule);
 
 public sealed record ProfileView(
-    string Name, string Engine, string Server, string Database, string Auth, string? SqlUser, string? PasswordEnvVar,
+    string Name, string Platform, string Engine, string? Connection, string Server, string Database, string Auth, string? SqlUser, string? PasswordEnvVar,
     string? SslMode, bool TrustServerCertificate, string? RootCertificate, string Tls, IReadOnlyList<ProfileVariable> Vars,
-    string? Environment, string MutationMode, string? MutationWriterKind, bool AcknowledgeProductionYolo,
+    string? Environment, string Protection, IReadOnlyList<string> Can,
+    int? MaxQueryTimeoutSeconds, int? MaxOperationSeconds, int? MaxConcurrency, string MutationMode, string? MutationWriterKind, bool AcknowledgeProductionYolo,
     string? ConfiguredMode, string EffectiveMode, string ModeSource, bool WriterConfigured, bool ProductionAcknowledgementRequired,
-    TargetProfile? EditableProfile = null);
+    string InheritedMode, TargetDefinition? EditableTarget = null);
 
 public sealed record ProfilesResponse(string Status, IReadOnlyList<ProfileView> Profiles, string? Message, string? Revision = null)
 {
@@ -36,32 +37,34 @@ internal static class DashboardProfiles
     {
         if (!File.Exists(path))
             return new ProfilesResponse("missing", [], null);
+        TargetsDocument document;
         IReadOnlyDictionary<string, TargetProfile> profiles;
         byte[] bytes;
         try
         {
             bytes = File.ReadAllBytes(path);
-            profiles = ProfileStore.ParseForEditing(bytes);
+            document = TargetsDocument.Parse(bytes);
+            profiles = document.Compile();
         }
         catch (Exception exception) when (exception is SqlHarnessSafetyException or IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
-            // The loader's message names the path; the page gets a fixed sentence instead.
-            return new ProfilesResponse("invalid", [], InvalidMessage);
+            // Parser text can quote the file, so only the rule that our own validation names is added.
+            return new ProfilesResponse("invalid", [], InvalidMessage + ProfileStore.SafeDetail(exception));
         }
 
-        return FromSnapshot(profiles, ProfileWriter.Revision(bytes), config);
+        return FromSnapshot(document, profiles, ProfileWriter.Revision(bytes), config);
     }
 
-    private static ProfilesResponse FromSnapshot(IReadOnlyDictionary<string, TargetProfile> profiles, string revision, MutationsConfig? config)
+    private static ProfilesResponse FromSnapshot(TargetsDocument document, IReadOnlyDictionary<string, TargetProfile> profiles, string revision, MutationsConfig? config)
     {
         return new ProfilesResponse("valid", profiles
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => View(pair.Key, pair.Value, config ?? new MutationsConfig()))
+            .Select(pair => View(document, pair.Key, pair.Value, config ?? new MutationsConfig()))
             .ToArray(), null, revision);
     }
 
 
-    private sealed record PutRequest(string Name, string ExpectedRevision, TargetProfile Profile);
+    private sealed record PutRequest(string Name, string ExpectedRevision, TargetDefinition Target);
     private static readonly JsonSerializerOptions StrictJson = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -85,23 +88,23 @@ internal static class DashboardProfiles
             using var document = JsonDocument.Parse(buffer.ToArray());
             ProfileStore.RejectDuplicateProperties(document.RootElement);
             request = document.RootElement.Deserialize<PutRequest>(StrictJson);
-            if (request is null || string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.ExpectedRevision) || request.Profile is null)
+            if (request is null || string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.ExpectedRevision) || request.Target is null)
                 throw new JsonException();
         }
         catch (Exception e) when (e is JsonException or NotSupportedException)
         {
-            return Results.Json(new { errors = new[] { new { field = "$", message = "Invalid profile request." } } }, json, statusCode: 400);
+            return Results.Json(new { errors = new[] { new { field = "$", message = "Invalid target request." } } }, json, statusCode: 400);
         }
         context.RequestAborted.ThrowIfCancellationRequested();
-        var result = ProfileWriter.Update(path, request.Name, request.ExpectedRevision, request.Profile, context.RequestAborted);
+        var result = ProfileWriter.Update(path, request.Name, request.ExpectedRevision, request.Target, context.RequestAborted);
         return result.Status switch
         {
-            ProfileWriteStatus.Success => Results.Json(FromSnapshot(result.Profiles!, result.Revision!, config), json),
-            ProfileWriteStatus.Conflict => Results.Json(new { error = "Profiles changed; reload before saving." }, json, statusCode: 409),
-            ProfileWriteStatus.NotFound => Results.Json(new { error = "Profile not found." }, json, statusCode: 404),
-            ProfileWriteStatus.Invalid => Results.Json(new { errors = new[] { result.Error ?? new ProfileFieldError("$", "Invalid profile or profiles document.") } }, json, statusCode: 400),
+            ProfileWriteStatus.Success => Results.Json(FromSnapshot(result.Document!, result.Profiles!, result.Revision!, config), json),
+            ProfileWriteStatus.Conflict => Results.Json(new { error = "Targets changed; reload before saving." }, json, statusCode: 409),
+            ProfileWriteStatus.NotFound => Results.Json(new { error = "Target not found." }, json, statusCode: 404),
+            ProfileWriteStatus.Invalid => Results.Json(new { errors = new[] { result.Error ?? new ProfileFieldError("$", "Invalid target or targets document.") } }, json, statusCode: 400),
             ProfileWriteStatus.SecurityMetadata => Results.Json(new { error = ProfileWriter.EditingUnavailableReason }, json, statusCode: 500),
-            _ => Results.Json(new { error = "Could not save profiles." }, json, statusCode: 500),
+            _ => Results.Json(new { error = "Could not save the target." }, json, statusCode: 500),
         };
     }
 
@@ -131,12 +134,17 @@ internal static class DashboardProfiles
             ? profile.SslMode ?? (profile.TrustServerCertificate ? "disable (legacy)" : "require (legacy)")
             : profile.TrustServerCertificate ? "trust server certificate" : "verify";
 
-    private static ProfileView View(string name, TargetProfile profile, MutationsConfig config)
+    private static ProfileView View(TargetsDocument document, string name, TargetProfile profile, MutationsConfig config)
     {
         var policy = MutationPolicyResolver.Resolve(profile, config);
+        var definition = document.Targets![name];
+        var inherited = EffectiveTargetPolicy.MergeMutations(
+            profile.Protection, document.Environments![profile.Environment!].Policy?.Mutations, target: null)?.Mode ?? config.DefaultMode;
         return new(
             name,
+            TargetPlatformNames.Format(profile.Platform),
             EngineOf(profile),
+            profile.Connection,
             profile.Server,
             profile.Database,
             profile.Auth,
@@ -148,9 +156,15 @@ internal static class DashboardProfiles
             Tls(profile),
             profile.Vars.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new ProfileVariable(pair.Key, pair.Value)).ToArray(),
             profile.Environment,
+            TargetProtectionNames.Format(profile.Protection),
+            profile.Policy?.Can ?? [],
+            profile.Policy?.MaxQueryTimeoutSeconds,
+            profile.Policy?.MaxOperationSeconds,
+            profile.Policy?.MaxConcurrency,
             policy.EffectiveMode,
             profile.Mutations?.Writer is { } writer ? writer.SameAsReader ? "sameAsReader" : "separate" : null,
             profile.Mutations?.AcknowledgeProductionYolo ?? false,
-            policy.ConfiguredMode, policy.EffectiveMode, policy.ModeSource, policy.WriterConfigured, policy.ProductionAcknowledgementRequired, profile);
+            policy.ConfiguredMode, policy.EffectiveMode, policy.ModeSource, policy.WriterConfigured, policy.ProductionAcknowledgementRequired,
+            inherited.ToLowerInvariant(), definition);
     }
 }

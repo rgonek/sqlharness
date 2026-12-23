@@ -85,11 +85,11 @@ public sealed class McpDryRunMissingParameterTests : IDisposable
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
         var hostTask = McpHost.RunAsync(
-            new McpServerOptions { RequestScope = true, AllowedProfiles = ["sample-a"] },
+            new McpServerOptions { Targets = ["test/sample-a/**"] },
             clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), new StringWriter(),
             () => new Dictionary<string, TargetProfile>(StringComparer.Ordinal)
             {
-                ["sample-a"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
+                ["test/sample-a/{tenant}"] = new("server-a.invalid", "database-a", new Dictionary<string, string> { ["tenant"] = "^a$" }, "integrated"),
             },
             cts.Token);
         ToolCall missing;
@@ -99,7 +99,7 @@ public sealed class McpDryRunMissingParameterTests : IDisposable
             new McpClientOptions { ClientInfo = new Implementation { Name = "dry-run", Version = "1" } },
             NullLoggerFactory.Instance, cts.Token))
         {
-            var scope = new Dictionary<string, object?> { ["profile"] = "sample-a", ["vars"] = new Dictionary<string, string> { ["tenant"] = "a" } };
+            var scope = "test/sample-a/a";
 
             var missingResult = await client.CallToolAsync("sqlharness_query", new Dictionary<string, object?>
             {

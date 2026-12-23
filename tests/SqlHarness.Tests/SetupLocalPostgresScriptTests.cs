@@ -16,7 +16,7 @@ public sealed class SetupLocalPostgresScriptTests
         Assert.Contains("postgres:16", script, StringComparison.Ordinal);
         Assert.Contains("pagila", script, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("pg_isready", script, StringComparison.Ordinal);
-        Assert.Contains("engine", script, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("platform", script, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("postgres", script, StringComparison.OrdinalIgnoreCase);
     }
 
