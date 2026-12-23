@@ -4,6 +4,7 @@ import { postMutationDecision } from "@/api/client"
 import { Toast, ToastContent, ToastDescription, ToastPortal, ToastProvider, ToastTitle, ToastViewport, useToastManager } from "@/components/ui/toast"
 import { useNow } from "@/lib/useNow"
 import { mutationStore, type PendingMutation } from "./mutationStore"
+import { looksProtectedEnvironment } from "@/lib/environmentNames"
 
 function ToastDecision({ item, expired }: { item: PendingMutation; expired: boolean }) {
   const [busy, setBusy] = useState(false)
@@ -44,7 +45,7 @@ function ApprovalNotifications({ pending, hidden }: { pending: PendingMutation[]
       const remaining = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - now) / 1000))
       return <Toast key={notification.id} toast={notification} swipeDirection={[]}>
         <ToastContent><section className="flex min-w-0 flex-1 flex-col gap-2" aria-label="Pending change approval">
-          <ToastTitle className="text-base font-semibold">Approve change on <span className={/^(prod|production|staging)$/i.test(item.environment || "unknown") ? "text-destructive" : undefined}>{item.environment || "unknown"}</span>?</ToastTitle>
+          <ToastTitle className="text-base font-semibold">Approve change on <span className={looksProtectedEnvironment(item.environment) ? "text-destructive" : undefined}>{item.environment || "unknown"}</span>?</ToastTitle>
           <ToastDescription>{item.request.profile} | {item.request.database} | {item.request.tier}</ToastDescription>
           <pre className="line-clamp-2 whitespace-pre-wrap break-all font-mono text-xs">{item.request.sql.slice(0, 240)}{item.request.sql.length > 240 ? "..." : ""}</pre>
           <div className="flex items-center justify-between gap-3"><span className="text-xs text-muted-foreground">Expires in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")}{pending.length > 1 ? ` | ${pending.length} pending` : ""}</span></div><ToastDecision item={item} expired={remaining === 0} />

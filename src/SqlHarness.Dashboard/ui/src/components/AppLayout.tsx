@@ -13,6 +13,7 @@ import { mutationStore } from "@/mutations/mutationStore"
 import { useMutationEvents } from "@/mutations/useMutationEvents"
 import { SafetyNoticeToast, type SafetyNotice } from "@/components/SafetyNoticeToast"
 import { useLiveFeed, subscribeSafetyNotices } from "@/live/useLiveFeed"
+import { isProtectedTarget } from "@/lib/environmentNames"
 
 const links = [
   { to: "/", label: "Activity", exact: true },
@@ -37,7 +38,7 @@ export function AppLayout() {
   const mutationState = useSyncExternalStore(mutationStore.subscribe, mutationStore.getSnapshot, mutationStore.getSnapshot)
   useMutationEvents()
   useLiveFeed()
-  const productionYoloProfiles = profiles?.profiles.filter(profile => profile.mutationMode?.toLowerCase() === "yolo" && profile.acknowledgeProductionYolo && /^(prod|production|staging)$/i.test(profile.environment ?? "")) ?? []
+  const productionYoloProfiles = profiles?.profiles.filter(profile => profile.mutationMode?.toLowerCase() === "yolo" && profile.acknowledgeProductionYolo && isProtectedTarget(profile.environment, profile.protection)) ?? []
   return (
     <TooltipProvider><div className="min-h-screen">
       <a href="#main-content" className="sr-only rounded bg-background px-3 py-2 text-sm font-medium text-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:outline-2 focus:outline-offset-2 focus:outline-ring" onClick={event => {

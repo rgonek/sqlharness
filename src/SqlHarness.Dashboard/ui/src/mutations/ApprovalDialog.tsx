@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { agentLabel } from "@/lib/agents"
+import { looksProtectedEnvironment } from "@/lib/environmentNames"
 import { Link } from "@tanstack/react-router"
 import { SegmentedRadioGroup } from "@/components/SegmentedRadioGroup"
 import { inlineMutationSql } from "./sqlDisplay"
@@ -56,7 +57,7 @@ export function ApprovalDialog({ requestId }: { requestId: string | null }) {
   const benchmark = item?.request.rollbackBenchmark
   const remaining = item ? Math.max(0, Math.ceil((Date.parse(item.expiresAt) - now) / 1_000)) : 0
   const environment = item?.environment || "unknown"
-  const riskyEnvironment = /^(prod|production|staging)$/i.test(environment)
+  const riskyEnvironment = looksProtectedEnvironment(environment)
   const open = requestId !== null && (item !== undefined || Boolean(message))
   return (
     <Dialog open={open} onOpenChange={value => { if (!value) close() }}>

@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, test, vi } from "vitest"
 import { renderApp, stubFetch } from "@/test/render"
+import { looksProtectedEnvironment } from "@/lib/environmentNames"
 import * as sound from "./sound"
 
 class FakeEventSource {
@@ -261,14 +262,34 @@ test("expanded-preview fallback keeps original request and decision controls usa
   vi.useRealTimers()
 })
 
-test.each(["prod", "production", "staging", "STAGING", "development", ""])("toast presents the approval headline for environment %s", async environment => {
+test.each(["prod", "production", "staging", "STAGING", "prod-eu", "stg2", "live", "development", ""])("toast presents the approval headline for environment %s", async environment => {
   const { source } = await setup()
   act(() => source().emit("snapshot", [{ ...request, environment }]))
   const notification = await screen.findByLabelText("Pending change approval")
   const title = notification.querySelector('[data-slot="toast-title"]')!
   expect(title).toHaveTextContent(`Approve change on ${environment || "unknown"}?`)
-  expect(within(notification).getByText(environment || "unknown").classList.contains("text-destructive")).toBe(/^(prod|production|staging)$/i.test(environment))
+  expect(within(notification).getByText(environment || "unknown").classList.contains("text-destructive")).toBe(looksProtectedEnvironment(environment))
   expect(notification.querySelector('[data-slot="badge"]')).toBeNull()
   expect(within(notification).getByRole("button", { name: "Review" })).toBeEnabled()
   expect(within(notification).getByRole("button", { name: "Deny" })).toBeEnabled()
+})
+
+test("YOLO banner appears for token-matched prod-eu and for guarded targets regardless of environment name", async () => {
+  FakeEventSource.instances = []
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource
+  stubApprovalPageFetch({
+    "/api/profiles": {
+      status: "valid",
+      message: null,
+      profiles: [
+        { name: "prod-eu/app", environment: "prod-eu", protection: "open", mutationMode: "yolo", acknowledgeProductionYolo: true },
+        { name: "customer/app", environment: "customer", protection: "guarded", mutationMode: "yolo", acknowledgeProductionYolo: true },
+        { name: "uat/app", environment: "uat", protection: "open", mutationMode: "yolo", acknowledgeProductionYolo: true },
+      ],
+    },
+  })
+  renderApp("/")
+  expect(await screen.findByText("YOLO is on for production profile prod-eu/app")).toBeInTheDocument()
+  expect(screen.getByText("YOLO is on for production profile customer/app")).toBeInTheDocument()
+  expect(screen.queryByText("YOLO is on for production profile uat/app")).not.toBeInTheDocument()
 })

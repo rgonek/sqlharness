@@ -45,3 +45,19 @@ test("history requests the next snapshot page with the returned cursor", async (
   expect(await screen.findByRole("cell", { name: "reporting" })).toBeInTheDocument()
   expect(calls).toContain("/api/mutations?cursor=9&limit=50")
 })
+
+test("history warns for unasked YOLO executions on token-matched prod-eu and stg2 environments", async () => {
+  stubFetch({
+    "/api/mutations?limit=50": {
+      items: [
+        { ...row, id: 10, environment: "prod-eu" },
+        { ...row, id: 11, environment: "stg2" },
+        { ...row, id: 12, environment: "uat" },
+      ],
+      nextCursor: null,
+    },
+    "/api/profiles": { status: "valid", profiles: [], message: null },
+  })
+  renderApp("/mutations")
+  expect(await screen.findAllByText("ran without approval on production")).toHaveLength(2)
+})

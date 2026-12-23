@@ -3,9 +3,10 @@ import { ErrorState } from "@/components/ErrorState"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { looksProtectedEnvironment } from "@/lib/environmentNames"
 
 function ranWithoutProductionApproval(mode: string, verification: string | null, environment: string | null): boolean {
-  return mode.toLowerCase() === "yolo" && verification === null && /^(prod|production|staging)$/i.test(environment ?? "")
+  return mode.toLowerCase() === "yolo" && verification === null && looksProtectedEnvironment(environment)
 }
 
 export function MutationsPage() {
