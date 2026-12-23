@@ -317,10 +317,16 @@ internal sealed class SqlClientSessionFactory : ISqlSessionFactory
         }
         catch
         {
-            if (accessToken is not null)
-                await _tokens.InvalidateAsync(AccessTokenResource, accessToken);
-            if (session is not null)
-                await session.DisposeAsync();
+            try
+            {
+                if (session is not null)
+                    await session.DisposeAsync();
+            }
+            finally
+            {
+                if (accessToken is not null)
+                    _tokens.Invalidate(AccessTokenResource, accessToken);
+            }
             throw;
         }
     }

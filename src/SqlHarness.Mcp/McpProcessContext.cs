@@ -15,13 +15,13 @@ public sealed record McpPolicy(
 /// <summary>
 /// State shared by all MCP requests. Frozen at startup: the target allowlist, input roots, process
 /// limits and the settings that shape the tool list. Read again for each call: targets.json and
-/// config.json, where unreadable content refuses the call. An address keeps the server, database and
-/// authentication of its first use until the client reconnects.
+/// config.json, where unreadable content refuses the call. An address keeps the server, database,
+/// authentication and mutation writer of its first use until the client reconnects.
 /// </summary>
 public sealed class McpProcessContext
 {
     private readonly record struct TargetIdentity(
-        string Server, string Database, TargetPlatform Platform, AuthSpec Auth, PostgresTransport? Transport);
+        string Server, string Database, TargetPlatform Platform, AuthSpec Auth, PostgresTransport? Transport, MutationWriter? Writer);
 
     private readonly IReadOnlyList<TargetGlob> _targets;
     private readonly Func<IReadOnlyDictionary<string, TargetProfile>> _loadProfiles;
@@ -175,11 +175,12 @@ public sealed class McpProcessContext
             throw Refused("invalid_target", exception.Message, null);
         }
 
-        var identity = new TargetIdentity(target.Server, target.Database, target.Platform, target.Auth, target.Transport);
+        var identity = new TargetIdentity(target.Server, target.Database, target.Platform, target.Auth, target.Transport,
+            policy.Profiles[request.Profile!].Mutations?.Writer);
         if (_used.GetOrAdd(target.Address!, identity) != identity)
             throw new McpTargetException(
                 new SqlHarnessError("target_changed", "validation",
-                    $"The server, database or authentication behind target '{target.Address}' changed during this session.",
+                    $"The server, database, authentication or mutation writer behind target '{target.Address}' changed during this session.",
                     "Stop and tell the user. The target works again after the MCP client reconnects."),
                 SqlHarnessTargetEcho.From(target));
         return new McpScope(request, target, policy.Profiles, policy.Config, InputRoots, MaxOperationSeconds, MaxQueryTimeoutSeconds);

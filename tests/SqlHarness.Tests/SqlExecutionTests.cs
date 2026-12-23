@@ -187,6 +187,22 @@ public sealed class SqlExecutionTests
     }
 
     [Fact]
+    public async Task A_failed_login_disposes_the_session_and_then_drops_the_cached_token()
+    {
+        var cli = new FakeAzureCli("azure-token", DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
+        var connector = new FakeConnector("logical.database.windows.net", "other");
+        connector.Session.DisposeFailure = new IOException("connection reset");
+        var factory = new SqlClientSessionFactory(cli, connector.ConnectAsync);
+        var target = new ResolvedTarget("logical", "database", AuthSpec.Parse("azure-cli", null, null, false), "profile");
+
+        await Assert.ThrowsAsync<IOException>(() => factory.ConnectAsync(target, default));
+        Assert.True(connector.Session.Disposed);
+        await Assert.ThrowsAsync<IOException>(() => factory.ConnectAsync(target, default));
+
+        Assert.Equal(2, cli.RunCount);
+    }
+
+    [Fact]
     public async Task Remote_server_with_client_port_matches_machine_server_name()
     {
         // On-prem targets often use host,port while SERVERPROPERTY returns the host only.
@@ -507,7 +523,7 @@ public sealed class SqlExecutionTests
             "profile",
             SqlEngine.Postgres,
             transport);
-    private sealed class FakeAzureCli(string token) : IAzureCli
+    private sealed class FakeAzureCli(string token, long? expiresOn = null) : IAzureCli
     {
         public int RunCount { get; private set; }
         public IReadOnlyList<string>? LastArgs { get; private set; }
@@ -516,7 +532,7 @@ public sealed class SqlExecutionTests
         {
             RunCount++;
             LastArgs = args;
-            return Task.FromResult(JsonSerializer.SerializeToElement(new { accessToken = token }));
+            return Task.FromResult(JsonSerializer.SerializeToElement(new { accessToken = token, expires_on = expiresOn }));
         }
     }
 
@@ -548,6 +564,7 @@ public sealed class SqlExecutionTests
     {
         public List<SqlExecutionCommand> Commands { get; } = [];
         public bool Disposed { get; private set; }
+        public Exception? DisposeFailure { get; set; }
         public IReadOnlyList<SessionMessage> Messages => [];
         public SqlHarnessTargetIdentityReport Identity { get; set; } = null!;
 
@@ -560,7 +577,7 @@ public sealed class SqlExecutionTests
         public ValueTask DisposeAsync()
         {
             Disposed = true;
-            return ValueTask.CompletedTask;
+            return DisposeFailure is null ? ValueTask.CompletedTask : ValueTask.FromException(DisposeFailure);
         }
     }
 

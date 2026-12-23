@@ -118,7 +118,7 @@ public sealed class McpToolHandlers(
         return RunDbAsync("sqlharness_query", ctx, target, ["target", "sql", "file", "parameters", "timeout", "maxRows", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "resultSetOrdinals", "dryRun", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
             ValidateQueryResultSetOrdinals(resultSetOrdinals);
-            var operation = await McpOperationMapper.MapQueryAsync(call, sql, file, parameters, timeout, maxRows, token, dryRun, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapQueryAsync(call, sql, file, parameters, timeout, maxRows, token, dryRun, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: OperationBudget(call, callBudget));
             var outcome = await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
             if (resultSetOrdinals is null || outcome.ExitCode != SqlHarnessExitCode.Success)
                 return outcome;
@@ -226,9 +226,7 @@ public sealed class McpToolHandlers(
         try
         {
             var environment = review.Environment;
-            var warning = protection == TargetProtection.Guarded || environment.Equals("prod", StringComparison.OrdinalIgnoreCase) ||
-                environment.Equals("production", StringComparison.OrdinalIgnoreCase) ||
-                environment.Equals("staging", StringComparison.OrdinalIgnoreCase) ||
+            var warning = MutationPolicyResolver.IsProtected(environment, protection) ||
                 environment.Equals("unknown", StringComparison.OrdinalIgnoreCase);
             var change = review.Request.Tier switch
             {
@@ -494,7 +492,7 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
         RunDbAsync("sqlharness_measure", ctx, target, ["target", "query", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "subject", "scope", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
-            var operation = await McpOperationMapper.MapMeasureAsync(call, query, setup, parameters, parameterSetFiles, repeat, timeout, token, dryRun, parameterSets, matrix, subject, scope, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapMeasureAsync(call, query, setup, parameters, parameterSetFiles, repeat, timeout, token, dryRun, parameterSets, matrix, subject, scope, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: OperationBudget(call, callBudget));
             var rollback = BenchmarkRollbackOptions(rollbackDml, expectDatabase);
             if (rollback is not null)
                 operation = operation with { RollbackDml = rollback };
@@ -547,7 +545,7 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
         RunDbAsync("sqlharness_compare", ctx, target, ["target", "baseline", "candidate", "subject", "scope", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
-            var operation = await McpOperationMapper.MapCompareAsync(call, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, subject, scope, process.CompareConfig, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapCompareAsync(call, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, subject, scope, process.CompareConfig, call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: OperationBudget(call, callBudget));
             operation = WithCompareRollbackOptions(ctx, operation, rollbackDml, expectDatabase, compareResults, compareNullability);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
@@ -581,10 +579,14 @@ public sealed class McpToolHandlers(
         [Description(McpToolCatalog.RollbackDatabaseDescription)] string? expectDatabase = null) =>
         RunDbAsync("sqlharness_compare", ctx, target, ["target", "baseline", "candidate", "setup", "parameters", "parameterSets", "parameterSetFiles", "matrix", "repeat", "timeout", "compareResults", "compareNullability", "maxResultBytes", "maxCellChars", "maxOperationSeconds", "dryRun", "rollbackDml", "expectDatabase", .. AnnotationArgumentNames()], maxResultBytes, maxCellChars, maxOperationSeconds, async (call, module, token, callBudget) =>
         {
-            var operation = await McpOperationMapper.MapCompareAsync(call, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, compareConfig: new CompareConfig { RequireContext = false }, defaultTimeoutSeconds: call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: (int)callBudget.TotalSeconds);
+            var operation = await McpOperationMapper.MapCompareAsync(call, baseline, candidate, setup, parameters, repeat, timeout, compareResults, matrix, token, compareNullability, dryRun, parameterSets, parameterSetFiles, compareConfig: new CompareConfig { RequireContext = false }, defaultTimeoutSeconds: call.Config.Execution.DefaultTimeoutSeconds, operationBudgetSeconds: OperationBudget(call, callBudget));
             operation = WithCompareRollbackOptions(ctx, operation, rollbackDml, expectDatabase, compareResults, compareNullability);
             return await module.ExecuteAsync(McpOperationAnnotations.Apply(operation, label, keep, _operationAnnotationsEnabled), token);
         }, ct);
+
+    /// <summary>One SQL command can never outlast its operation, so a longer timeout is refused before connecting.</summary>
+    private static int OperationBudget(McpScope call, TimeSpan callBudget) =>
+        Math.Min((int)callBudget.TotalSeconds, call.ResolvedTarget.Policy?.MaxOperationSeconds ?? int.MaxValue);
 
     private SqlHarnessOperation WithCompareRollbackOptions(
         RequestContext<CallToolRequestParams> ctx, SqlHarnessOperation operation, bool rollbackDml,

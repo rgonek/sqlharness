@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 
@@ -7,10 +8,11 @@ namespace SqlHarness.Core.Auth;
 /// Keeps Azure CLI access tokens in memory for the life of the process, one per resource, so a
 /// long-lived MCP server does not start <c>az</c> for every query. Tokens are never written or logged;
 /// callers still register each token for redaction. A response without a readable expiry is not cached.
-/// The CLI account is process-wide, so the resource is the whole key: after <c>az login</c> or
-/// <c>az account set</c> the old token stays in use until it nears expiry or the process restarts.
+/// The CLI account is shared by every process of the OS user. <c>az login</c> and <c>az account set</c> rewrite
+/// the CLI profile file, so a token is used only while that file looks the same as before the token was
+/// requested. Without a readable profile file the resource is the whole key.
 /// </summary>
-internal sealed class AzureCliTokenCache(IAzureCli azureCli, TimeProvider? timeProvider = null)
+internal sealed class AzureCliTokenCache(IAzureCli azureCli, TimeProvider? timeProvider = null, Func<string?>? accountFingerprint = null)
 {
     /// <summary>A token this close to expiry is refreshed, so it cannot lapse between login and use.</summary>
     internal static readonly TimeSpan SafetyMargin = TimeSpan.FromMinutes(5);
@@ -20,7 +22,10 @@ internal sealed class AzureCliTokenCache(IAzureCli azureCli, TimeProvider? timeP
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<string, (string Token, DateTimeOffset ExpiresAt)> _tokens = new(StringComparer.Ordinal);
+    private readonly Func<string?> _fingerprint = accountFingerprint ?? CliProfileFingerprint;
+    private readonly ConcurrentDictionary<string, CachedToken> _tokens = new(StringComparer.Ordinal);
+
+    private sealed record CachedToken(string Token, DateTimeOffset ExpiresAt, string? Account);
 
     internal async Task<string> GetAsync(string resource, CancellationToken ct)
     {
@@ -28,13 +33,15 @@ internal sealed class AzureCliTokenCache(IAzureCli azureCli, TimeProvider? timeP
         await _gate.WaitAsync(ct);
         try
         {
-            if (_tokens.TryGetValue(resource, out var cached) && cached.ExpiresAt - SafetyMargin > _time.GetUtcNow())
+            // Read before az runs: a login during the call then makes the new entry stale, never the reverse.
+            var account = _fingerprint();
+            if (_tokens.TryGetValue(resource, out var cached) && cached.Account == account && cached.ExpiresAt - SafetyMargin > _time.GetUtcNow())
                 return cached.Token;
-            _tokens.Remove(resource);
+            _tokens.TryRemove(resource, out _);
             var response = await azureCli.RunJsonAsync(["account", "get-access-token", "--resource", resource], ct);
             var token = ReadToken(response);
             if (ReadExpiry(response) is { } expiresAt)
-                _tokens[resource] = (token, expiresAt);
+                _tokens[resource] = new CachedToken(token, expiresAt, account);
             return token;
         }
         finally
@@ -43,18 +50,27 @@ internal sealed class AzureCliTokenCache(IAzureCli azureCli, TimeProvider? timeP
         }
     }
 
-    /// <summary>Drops the token after a failed login, so a revoked token is not offered again.</summary>
-    internal async Task InvalidateAsync(string resource, string token)
+    /// <summary>Drops the token after a failed login, so a revoked token is not offered again. It never waits for a refresh.</summary>
+    internal void Invalidate(string resource, string token)
     {
-        await _gate.WaitAsync(CancellationToken.None);
+        if (_tokens.TryGetValue(resource, out var cached) && string.Equals(cached.Token, token, StringComparison.Ordinal))
+            _tokens.TryRemove(KeyValuePair.Create(resource, cached));
+    }
+
+    /// <summary>Changes when the CLI account changes. Only file metadata is read, never the content.</summary>
+    internal static string? CliProfileFingerprint()
+    {
         try
         {
-            if (_tokens.TryGetValue(resource, out var cached) && string.Equals(cached.Token, token, StringComparison.Ordinal))
-                _tokens.Remove(resource);
+            var directory = Environment.GetEnvironmentVariable("AZURE_CONFIG_DIR");
+            if (string.IsNullOrWhiteSpace(directory))
+                directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".azure");
+            var file = new FileInfo(Path.Combine(directory, "azureProfile.json"));
+            return file.Exists ? string.Create(CultureInfo.InvariantCulture, $"{file.LastWriteTimeUtc.Ticks}:{file.Length}") : null;
         }
-        finally
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            _gate.Release();
+            return null;
         }
     }
 

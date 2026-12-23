@@ -204,7 +204,8 @@ public static partial class McpOperationMapper
         };
         // The tool has no budget argument, so a page must fit the default call budget as well.
         var maximumBytes = Math.Min(context.MaxResultBytes, McpLimits.DefaultCallToolResultBudgetBytes);
-        document = WithTargetPage(document, targets, targetCursor, maximumBytes - maximumBytes / 4);
+        document = WithTargetPage(document, targets, targetCursor,
+            context.InputRoots.Count == 0 ? maximumBytes : maximumBytes - maximumBytes / 4);
         return WithInputRootPage(document, context.InputRoots, inputRootCursor, maximumBytes);
 
         SqlHarnessTargetCapability Describe(string template, TargetProfile profile, string? address) =>
@@ -231,8 +232,8 @@ public static partial class McpOperationMapper
     }
 
     /// <summary>
-    /// Fills one page of targets and leaves a quarter of the budget for input roots. A descriptor is
-    /// small and bounded, so a page always holds at least one and paging terminates.
+    /// Fills one page of targets. With input roots, the caller keeps a quarter of the budget for them. A
+    /// descriptor is small and bounded, so a page always holds at least one and paging terminates.
     /// </summary>
     private static McpCapabilitiesDocument WithTargetPage(
         McpCapabilitiesDocument document, IReadOnlyList<SqlHarnessTargetCapability> targets, int cursor, int maximumBytes)

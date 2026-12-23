@@ -51,10 +51,80 @@ public sealed class AzureCliTokenCacheTests
 
         Assert.Equal("token-1", await cache.GetAsync(Resource, CancellationToken.None));
         Assert.Equal("token-2", await cache.GetAsync("https://other/", CancellationToken.None));
-        await cache.InvalidateAsync(Resource, "an older token");
+        cache.Invalidate(Resource, "an older token");
         Assert.Equal("token-1", await cache.GetAsync(Resource, CancellationToken.None));
-        await cache.InvalidateAsync(Resource, "token-1");
+        cache.Invalidate(Resource, "token-1");
         Assert.Equal("token-3", await cache.GetAsync(Resource, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_login_with_another_account_replaces_the_token_at_once()
+    {
+        string? account = null;
+        var cli = new StubCli(call => Token($"token-{call}", Now.AddHours(1).ToUnixTimeSeconds()));
+        var cache = new AzureCliTokenCache(cli, new FixedTimeProvider(Now), () => account);
+
+        Assert.Equal("token-1", await cache.GetAsync(Resource, CancellationToken.None));
+        Assert.Equal("token-1", await cache.GetAsync(Resource, CancellationToken.None));
+        account = "another";
+        Assert.Equal("token-2", await cache.GetAsync(Resource, CancellationToken.None));
+        Assert.Equal("token-2", await cache.GetAsync(Resource, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_login_during_the_cli_call_makes_that_token_single_use()
+    {
+        var account = "before";
+        var cli = new StubCli(call =>
+        {
+            account = "after";
+            return Token($"token-{call}", Now.AddHours(1).ToUnixTimeSeconds());
+        });
+        var cache = new AzureCliTokenCache(cli, new FixedTimeProvider(Now), () => account);
+
+        Assert.Equal("token-1", await cache.GetAsync(Resource, CancellationToken.None));
+        Assert.Equal("token-2", await cache.GetAsync(Resource, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Invalidate_does_not_wait_for_a_running_refresh()
+    {
+        var cli = new StubCli(_ => Token("t", Now.AddHours(1).ToUnixTimeSeconds()), Timeout.InfiniteTimeSpan);
+        var cache = new AzureCliTokenCache(cli, new FixedTimeProvider(Now));
+        using var cancellation = new CancellationTokenSource();
+        var refresh = cache.GetAsync(Resource, cancellation.Token);
+        Assert.False(refresh.IsCompleted);
+
+        await Task.Run(() => cache.Invalidate(Resource, "old")).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.False(refresh.IsCompleted);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh);
+    }
+
+    [Fact]
+    public void Fingerprint_follows_the_cli_profile_file_and_is_absent_without_one()
+    {
+        var saved = Environment.GetEnvironmentVariable("AZURE_CONFIG_DIR");
+        var directory = Directory.CreateTempSubdirectory("sqlharness-azure-").FullName;
+        try
+        {
+            Environment.SetEnvironmentVariable("AZURE_CONFIG_DIR", directory);
+            Assert.Null(AzureCliTokenCache.CliProfileFingerprint());
+
+            var profile = Path.Combine(directory, "azureProfile.json");
+            File.WriteAllText(profile, "{}");
+            var first = AzureCliTokenCache.CliProfileFingerprint();
+            File.WriteAllText(profile, "{ }");
+
+            Assert.NotNull(first);
+            Assert.NotEqual(first, AzureCliTokenCache.CliProfileFingerprint());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AZURE_CONFIG_DIR", saved);
+            Directory.Delete(directory, true);
+        }
     }
 
     [Fact]

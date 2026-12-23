@@ -155,6 +155,58 @@ public sealed class McpLivePolicyTests : IDisposable
         Assert.False((await QueryAsync(process, "uat/app")).IsError == true);
     }
 
+    [Theory]
+    [InlineData("""{"sqlUser":"other","passwordEnvVar":"W"}""", true)]
+    [InlineData("""{"sameAsReader":true}""", true)]
+    [InlineData("""{"sqlUser":"writer","passwordEnvVar":"W"}""", false)]
+    public async Task A_changed_mutation_writer_stops_a_used_address_while_a_mode_change_applies_live(string writer, bool refused)
+    {
+        static string Target(string mode, string writer) => $$"""
+            {"uat/app":{"server":"app.invalid","database":"appdb","auth":"integrated","mutations":{"mode":"{{mode}}","writer":{{writer}} } } }
+            """;
+        WriteTargets(Target("operator", """{"sqlUser":"writer","passwordEnvVar":"W"}"""));
+        var process = Create(["uat/app"]);
+        Assert.False((await QueryAsync(process, "uat/app")).IsError == true);
+
+        WriteTargets(Target("yolo", writer));
+        var result = await QueryAsync(process, "uat/app");
+
+        Assert.Equal(refused, result.IsError == true);
+        if (refused)
+            Assert.Equal("target_changed", Error(result).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task A_timeout_above_the_target_operation_limit_is_refused_before_core()
+    {
+        WriteTargets("""{"uat/app":{"server":"app.invalid","database":"appdb","auth":"integrated","policy":{"maxOperationSeconds":20}}}""");
+        var handlers = Handlers(Create(["uat/app"]));
+        var source = new McpSqlSourceArgument { Sql = "SELECT 1" };
+
+        foreach (var result in new[]
+        {
+            await handlers.QueryAsync(null!, "uat/app", "SELECT 1", timeout: 21),
+            await handlers.MeasureAsync(null!, "uat/app", source, timeout: 21),
+            await handlers.CompareAsync(null!, "uat/app", source, source, "s", "whole", timeout: 21),
+            await handlers.CompareWithoutContextAsync(null!, "uat/app", source, source, timeout: 21),
+        })
+            Assert.Contains("between 1 and 20 seconds", Error(result).GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Empty(_module.Operations);
+
+        await handlers.QueryAsync(null!, "uat/app", "SELECT 1");
+        Assert.Equal(20, Assert.IsType<SqlHarnessQueryOperation>(Assert.Single(_module.Operations)).TimeoutSeconds);
+    }
+
+    [Fact]
+    public void Capabilities_reserve_budget_for_input_roots_only_when_there_are_any()
+    {
+        WriteTargets("{" + string.Join(",", Enumerable.Range(0, 60).Select(index => $"\"uat/app{index:00}\":{App}")) + "}");
+        static int Listed(params string[] roots) => McpOperationMapper.BuildCapabilities(McpProcessContext.Create(
+            new McpServerOptions { Targets = ["uat/**"], InputRoots = roots, MaxResultBytes = 8192 }, () => ProfileStore.Load())).Targets.Count;
+
+        Assert.True(Listed() > Listed(_home));
+    }
+
     [Fact]
     public async Task An_address_that_was_never_used_may_change()
     {
@@ -178,6 +230,8 @@ public sealed class McpLivePolicyTests : IDisposable
         var measure = await handlers.MeasureAsync(null!, "prod/app", new McpSqlSourceArgument { Sql = "SELECT 1" });
 
         Assert.Equal("target_policy_denied", Error(measure).GetProperty("code").GetString());
+        var mutation = await handlers.MutationAsync(null!, "prod/app", "UPDATE dbo.T SET x = 1", expectDatabase: "appdb", dryRun: true);
+        Assert.Equal("target_policy_denied", Error(mutation).GetProperty("code").GetString());
         AssertEcho(measure, "prod/app", "prod", "guarded", "appdb");
         var target = Assert.Single(Envelope(await handlers.CapabilitiesAsync(null!)).GetProperty("result").GetProperty("targets").EnumerateArray());
         var can = target.GetProperty("can").EnumerateArray().Select(value => value.GetString()).ToArray();

@@ -52,7 +52,7 @@ What the process keeps from startup, and what it reads again:
 
 - A new target becomes usable without a restart when the allowlist already covers its address.
 - An unreadable or invalid `targets.json` refuses every target call with `targets_invalid`, and an invalid `config.json` refuses it with `config_invalid`. The server never falls back to an earlier version. Calls work again as soon as the operator repairs the file.
-- An address keeps the server, database, platform and authentication of its first use in the process. If an edit changes one of them, calls to that address stop with `target_changed` until the client reconnects. Other targets are unaffected.
+- An address keeps the server, database, platform, authentication and mutation writer of its first use in the process. If an edit changes one of them, calls to that address stop with `target_changed` until the client reconnects. Other targets are unaffected.
 - A target outside the allowlist gets the same `unknown_target` answer as one that does not exist. Close matches are suggested from exposed targets of the same environment only.
 - An operation that the target does not allow is refused with `target_policy_denied` before connecting.
 
