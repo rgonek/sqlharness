@@ -20,14 +20,6 @@ public sealed record TargetsMigrationResult(
 /// <summary>One-shot conversion of the legacy profile map to connections, environments and targets.</summary>
 public static partial class TargetsMigration
 {
-    private static readonly string[] EnvironmentWords =
-    [
-        "dev", "development", "test", "tst", "testing", "qa", "sit", "uat", "int", "integration", "stage", "staging", "stg",
-        "preprod", "pre-prod", "prod", "prd", "production", "live", "sandbox", "demo",
-    ];
-
-    private static readonly string[] GuardedEnvironments = ["prod", "prd", "production", "live", "staging", "stage", "stg", "preprod", "pre-prod"];
-
     [GeneratedRegex("(^|[_-])(env|environment|stage|tier)([_-]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EnvironmentVariableName();
 
@@ -82,28 +74,31 @@ public static partial class TargetsMigration
 
             // One spelling per environment: names differing only by case would be rejected as duplicates.
             environment = environmentEntries.Keys.FirstOrDefault(key => key.Equals(environment, StringComparison.OrdinalIgnoreCase)) ?? environment;
-            var guarded = GuardedEnvironments.Contains(environment, StringComparer.OrdinalIgnoreCase);
-            if (environmentEntries.TryAdd(environment, new EnvironmentDefinition(guarded ? TargetProtectionNames.Guarded : TargetProtectionNames.Open)) && guarded)
-                notes.Add($"Environment '{environment}' is guarded: measure and compare are denied, mutations default to never, and timeouts are shorter. Set a policy to loosen it.");
+            var guarded = EnvironmentNames.LooksProtected(environment);
+            if (environmentEntries.TryAdd(environment, new EnvironmentDefinition(guarded ? TargetProtectionNames.Guarded : TargetProtectionNames.Open)))
+                notes.Add(guarded
+                    ? $"Environment '{environment}' is guarded: measure and compare are denied, mutations default to never, and timeouts are shorter. Set a policy to loosen it."
+                    : $"Environment '{environment}' is open: every operation is allowed, subject to the mutation mode. Set its protection to guarded if it holds production data.");
 
             var vars = profile.Vars ?? new Dictionary<string, string>();
             var address = string.Join('/', new[] { environment, ShortName(name, environment) }.Concat(vars.Keys.Select(variable => $"{{{variable}}}")));
-            if (targets.ContainsKey(address) || TargetAddress.TemplateError(address) is not null)
+            if (ShapeTaken(address) || TargetAddress.TemplateError(address) is not null)
                 address = string.Join('/', new[] { environment, Clean(name) }.Concat(vars.Keys.Select(variable => $"{{{variable}}}")));
             if (TargetAddress.TemplateError(address) is { } error)
             {
                 refused.Add(new RefusedProfile(name, $"The address '{address}' {error}. Rename the profile or its variables."));
                 continue;
             }
-            if (!targets.TryAdd(address, new TargetDefinition(
-                ConnectionFor(profile, connections), profile.Database!, vars.Count == 0 ? null : vars,
-                profile.Mutations is null ? null : new TargetPolicy(profile.Mutations))))
+            if (ShapeTaken(address))
             {
-                refused.Add(new RefusedProfile(name, $"The address '{address}' is already used by another profile. Rename one of them."));
+                refused.Add(new RefusedProfile(name, $"The address '{address}' has the same shape as the address of another profile. Rename one of them."));
                 continue;
             }
+            targets.Add(address, new TargetDefinition(
+                ConnectionFor(profile, connections), profile.Database!, vars.Count == 0 ? null : vars,
+                profile.Mutations is null ? null : new TargetPolicy(profile.Mutations)));
             migrated.Add(new MigratedTarget(name, address));
-            foreach (var (variable, rule) in vars.Where(pair => EnvironmentWords.Any(word => TargetResolver.VariableMatches(pair.Value, word))))
+            foreach (var (variable, rule) in vars.Where(pair => EnvironmentNames.All.Any(word => TargetResolver.VariableMatches(pair.Value, word))))
                 notes.Add($"Rule '{rule}' of variable '{variable}' in '{address}' is broad enough to accept an environment name. Check that it cannot select one.");
         }
 
@@ -120,13 +115,20 @@ public static partial class TargetsMigration
             throw new SqlHarnessSafetyException($"The converted file is not valid.{ProfileStore.SafeDetail(exception)}");
         }
         return new TargetsMigrationResult(document, migrated, refused, notes);
+
+        // Variable names do not distinguish addresses: uat/app/{a} and uat/app/{b} would match the same calls.
+        bool ShapeTaken(string address) => targets.Keys.Any(existing =>
+            TargetAddress.ShapeOf(existing).Equals(TargetAddress.ShapeOf(address), StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
     /// Replaces the file and keeps the original next to it. Returns the backup path. The caller passes
     /// the bytes it converted, so an edit made in between is never lost.
     /// </summary>
-    public static string Replace(string path, ReadOnlyMemory<byte> converted, byte[] original)
+    public static string Replace(string path, ReadOnlyMemory<byte> converted, byte[] original) =>
+        Replace(path, converted, original, onTempCreated: null);
+
+    internal static string Replace(string path, ReadOnlyMemory<byte> converted, byte[] original, Action<string>? onTempCreated)
     {
         ArgumentNullException.ThrowIfNull(original);
         var full = Path.GetFullPath(path);
@@ -136,11 +138,12 @@ public static partial class TargetsMigration
         var temp = Path.Combine(Path.GetDirectoryName(full)!, $".sqlharness-{Guid.NewGuid():N}.tmp");
         try
         {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-            if (!OperatingSystem.IsWindows())
-                options.UnixCreateMode = File.GetUnixFileMode(full);
-            using (var stream = new FileStream(temp, options))
+            // The temporary file is as private as the original from the moment it exists.
+            using (var stream = OperatingSystem.IsWindows()
+                ? ProfileWriter.CreateProtectedTemp(full, temp)
+                : new FileStream(temp, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = File.GetUnixFileMode(full) }))
             {
+                onTempCreated?.Invoke(temp);
                 stream.Write(converted.Span);
                 stream.Flush(true);
             }
@@ -189,16 +192,16 @@ public static partial class TargetsMigration
     }
 
     /// <summary>
-    /// A variable selects an environment when its name says so or when its rule lists environment
-    /// names. A rule that also accepts a meaningless word of the same length is a general pattern,
-    /// not a list, and is only reported.
+    /// A variable selects an environment when its name says so, when its rule names one, or when its rule
+    /// spells one out in a way the text does not show, like p(rod|rd). A rule that also accepts a
+    /// meaningless word of the same length is a general pattern, not a list, and is only reported.
     /// </summary>
     private static bool SelectsEnvironment(string variable, string? rule) =>
         EnvironmentVariableName().IsMatch(variable) ||
-        (rule is not null && EnvironmentWords.Any(word =>
+        (rule is not null && (EnvironmentNames.RuleNames(rule) || EnvironmentNames.All.Any(word =>
             new[] { word, word.ToUpperInvariant() }.Any(form =>
                 TargetResolver.VariableMatches(rule, form) &&
-                !TargetResolver.VariableMatches(rule, new string(char.IsUpper(form[0]) ? 'Z' : 'z', form.Length)))));
+                !TargetResolver.VariableMatches(rule, new string(char.IsUpper(form[0]) ? 'Z' : 'z', form.Length))))));
 
     private static string ConnectionFor(LegacyProfile profile, Dictionary<string, ConnectionDefinition> connections)
     {

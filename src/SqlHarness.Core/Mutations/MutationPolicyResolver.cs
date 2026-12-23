@@ -24,8 +24,5 @@ public static class MutationPolicyResolver
 
     /// <summary>Environments where unattended DML needs an explicit acknowledgement.</summary>
     internal static bool IsProtected(string? environment, TargetProtection protection) =>
-        protection == TargetProtection.Guarded ||
-        string.Equals(environment, "prod", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(environment, "production", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(environment, "staging", StringComparison.OrdinalIgnoreCase);
+        protection == TargetProtection.Guarded || EnvironmentNames.LooksProtected(environment);
 }

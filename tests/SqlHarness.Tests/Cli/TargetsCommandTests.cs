@@ -1,3 +1,4 @@
+using System.Security.AccessControl;
 using System.Text.Json;
 
 using SqlHarness.Cli;
@@ -58,6 +59,12 @@ public sealed class TargetsCommandTests : IDisposable
     [Theory]
     [InlineData("\"database\": \"app-{env}\", \"vars\": { \"env\": \"[a-z]+\" }", "Variable 'env' selects an environment. Split the profile")]
     [InlineData("\"database\": \"app-{slot}\", \"vars\": { \"slot\": \"^(uat|prod)$\" }", "Variable 'slot' selects an environment. Split the profile")]
+    [InlineData("\"database\": \"app-{slot}\", \"vars\": { \"slot\": \"Uat|Prod\" }", "Variable 'slot' selects an environment. Split the profile")]
+    [InlineData("\"database\": \"app-{slot}\", \"vars\": { \"slot\": \"uat-pl|prod-pl\" }", "Variable 'slot' selects an environment. Split the profile")]
+    [InlineData("\"database\": \"app-{slot}\", \"vars\": { \"slot\": \"uat1|prod1\" }", "Variable 'slot' selects an environment. Split the profile")]
+    [InlineData("\"database\": \"app-{slot}\", \"vars\": { \"slot\": \"pl_(?:UAT|x)\\\\.db\" }", "Variable 'slot' selects an environment. Split the profile")]
+    [InlineData("\"database\": \"app-{slot}\", \"vars\": { \"slot\": \"[Uu]at-pl\" }", "Variable 'slot' selects an environment. Split the profile")]
+    [InlineData("\"database\": \"app-{slot}\", \"vars\": { \"slot\": \"p(rod|rd)\" }", "Variable 'slot' selects an environment. Split the profile")]
     [InlineData("\"database\": \"app\", \"vars\": {}", "--environment p=")]
     public async Task Migrate_refuses_the_whole_file_when_one_profile_is_ambiguous(string fields, string reason)
     {
@@ -75,6 +82,83 @@ public sealed class TargetsCommandTests : IDisposable
         Assert.Contains(reason, output, StringComparison.Ordinal);
         Assert.Equal(legacy, File.ReadAllText(TargetsPath));
         Assert.Single(Directory.GetFiles(_home));
+    }
+
+    [Theory]
+    [InlineData("pl|ro|attest")]
+    [InlineData("(?!prod)[a-z]{3}")]
+    [InlineData("(?<test>[a-z]{2})[0-9]")]
+    public void Migrate_accepts_a_rule_whose_text_names_no_environment(string rule)
+    {
+        var result = TargetsMigration.Convert(System.Text.Encoding.UTF8.GetBytes($$"""
+            { "p": { "server": "s", "database": "d-{slot}", "vars": { "slot": "{{rule}}" }, "auth": "integrated", "environment": "uat" } }
+            """), new Dictionary<string, string>());
+
+        Assert.Empty(result.Refused);
+    }
+
+    [Theory]
+    [InlineData("prod-eu", "guarded")]
+    [InlineData("prod1", "guarded")]
+    [InlineData("EU_Live", "guarded")]
+    [InlineData("pre-prod", "guarded")]
+    [InlineData("uat", "open")]
+    [InlineData("product", "open")]
+    public async Task Migrate_prints_the_protection_it_chose_for_every_environment(string environment, string protection)
+    {
+        File.WriteAllText(TargetsPath, $$"""
+            { "p": { "server": "s", "database": "d", "vars": {}, "auth": "integrated", "environment": "{{environment}}" } }
+            """);
+
+        var (exitCode, output) = await Run("targets", "migrate");
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains($"note: Environment '{environment}' is {protection}:", output, StringComparison.Ordinal);
+        Assert.Equal(protection, TargetProtectionNames.Format(Assert.Single(ProfileStore.Load(TargetsPath)).Value.Protection));
+    }
+
+    [Fact]
+    public void Migrate_separates_addresses_that_differ_only_in_variable_names()
+    {
+        static string Profile(string name, string variable) =>
+            $$""" "{{name}}": { "server": "s", "database": "d-{{{variable}}}", "vars": { "{{variable}}": "[0-9]" }, "auth": "integrated", "environment": "uat" } """;
+        static TargetsMigrationResult Convert(params string[] profiles) => TargetsMigration.Convert(
+            System.Text.Encoding.UTF8.GetBytes("{" + string.Join(',', profiles) + "}"), new Dictionary<string, string>());
+
+        var renamed = Convert(Profile("uat-epic", "country"), Profile("epic-uat", "tenant"));
+        Assert.Equal(["uat/epic/{country}", "uat/epic-uat/{tenant}"], renamed.Migrated.Select(target => target.Address));
+
+        var refused = Convert(Profile("epic app", "country"), Profile("epic-app", "tenant"));
+        Assert.Null(refused.Document);
+        Assert.Contains("same shape", Assert.Single(refused.Refused).Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Migrate_never_writes_a_temporary_file_that_is_less_private_than_the_original()
+    {
+        File.WriteAllText(TargetsPath, Legacy);
+        if (OperatingSystem.IsWindows())
+        {
+            var security = new FileInfo(TargetsPath).GetAccessControl();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
+            new FileInfo(TargetsPath).SetAccessControl(security);
+        }
+        else
+            File.SetUnixFileMode(TargetsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var expected = Permissions(TargetsPath);
+        string? temporary = null;
+
+        TargetsMigration.Replace(TargetsPath, "{}"u8.ToArray(), File.ReadAllBytes(TargetsPath), temp => temporary = Permissions(temp));
+
+        Assert.Equal(expected, temporary);
+        Assert.Equal(expected, Permissions(TargetsPath));
+
+        static string Permissions(string path) => OperatingSystem.IsWindows()
+            // AI only records how the list was written; protection (P) and the entries decide who has access.
+            ? new FileInfo(path).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access).Replace("D:PAI", "D:P", StringComparison.Ordinal)
+            : File.GetUnixFileMode(path).ToString();
     }
 
     [Fact]

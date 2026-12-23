@@ -105,7 +105,7 @@ public static class ProfileWriter
         return null;
     }
 
-    private static FileStream CreateProtectedTemp(string path, string temp)
+    internal static FileStream CreateProtectedTemp(string path, string temp)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var security = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
